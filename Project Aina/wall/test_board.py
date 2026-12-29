@@ -1,0 +1,557 @@
+import io, json, os, random, stat, tempfile, threading, time, unittest, urllib.request, urllib.error
+from unittest import mock
+from http.server import ThreadingHTTPServer
+from PIL import Image
+import board as B
+OURS={"names":["Ana","Ben"],"station":"Palo Alto","days":{"met":{"date":"2019-04-06"},"court":{"date":"2020-07-20","text":"City hall"},"wedding":{"date":"2020-07-23"},"proposal":{"date":"2018-09-05"},"birthday":{"date":"2000-11-07","name":"Marisa"}}}
+_t=tempfile.mkdtemp()+"/personal.json"  # made-up people, whatever personal.json is next to board.py
+json.dump(OURS,open(_t,"w")); _src=open(B.__file__).read().replace('os.path.join(HERE, "personal.json")',repr(_t)); exec(compile(_src,B.__file__,"exec"),B.__dict__)
+def png(c):
+    o=io.BytesIO(); Image.new("RGB",(300,300),c).save(o,"JPEG"); return o.getvalue()
+JFK={"iata_code":"JFK","latitude":40.64,"longitude":-73.78}; LAX={"iata_code":"LAX","latitude":33.94,"longitude":-118.41}
+SONG={"is_playing":True,"progress_ms":60000,"item":{"name":"Tide","duration_ms":120000,"artists":[{"name":"A"}],
+ "album":{"images":[{"url":"http://i/640","width":640},{"url":"http://i/300","width":300},{"url":"http://i/64","width":64}]}}}
+class T(unittest.TestCase):
+    def setUp(s):
+        s.d=tempfile.TemporaryDirectory(); s.addCleanup(s.d.cleanup)
+        for p in (mock.patch.object(B,"CONFIG",s.d.name+"/c.json"),mock.patch.object(B,"fetch",s.net),mock.patch.object(B,"MEDIA",s.d.name+"/m"),mock.patch.object(B,"FINDS",s.d.name+"/f")): p.start(); s.addCleanup(p.stop)
+        s.calls=[]; s.wx={"temperature_2m":4.2,"weather_code":61,"is_day":1,"wind_speed_10m":9}; s.now=(200,SONG); s.ac=[{"flight":"DAL417 ","lat":39.0,"lon":-95.0,"alt_baro":36000,"gs":468.2}]; s.route=200
+        s.b=B.Board({**B.copy.deepcopy(B.SETTINGS),"pin":"4321","routine":False,"client_id":"x","refresh_token":"old"})
+    def net(s,u,data=None,headers=None):
+        s.calls.append(u)
+        if "token" in u: return 200,json.dumps({"access_token":"a","expires_in":3600,"refresh_token":"new"}).encode(),{}
+        if "divoom" in u: return 200,b'{"ReturnCode":0,"DeviceList":[{"DeviceName":"Pixoo64","DevicePrivateIP":"10.0.0.25"}]}',{}
+        if "currently" in u: return s.now[0],json.dumps(s.now[1]).encode(),{"Retry-After":"7"}
+        if "http://i" in u: return 200,png((200,30,30)),{}
+        if "adsbdb" in u: return s.route,json.dumps({"response":{"flightroute":{"callsign_icao":"DAL417","origin":JFK,"destination":LAX}} if s.route==200 else "unknown callsign"}).encode(),{}
+        if "open-meteo" in u: return 200,json.dumps({"current":s.wx,"daily":{"sunset":["2026-12-28T16:42"]}}).encode(),{}
+        return 200,json.dumps({"ac":s.ac}).encode(),{}
+    def test_music(s):
+        s.assertEqual(s.b.spotify.poll(),5); s.assertIn("http://i/300",s.calls); s.b.direct(); s.assertEqual(s.b.view(),"art")
+        s.assertEqual(json.load(open(B.CONFIG))["refresh_token"],"new"); s.assertEqual(stat.S_IMODE(os.stat(B.CONFIG).st_mode),0o600)
+        f=s.b.frames(); s.assertEqual(len(f),B.FRAMES); s.assertEqual(len(f[0].tobytes()),12288); s.assertGreater(f[0].getpixel((9,20))[0],150)
+        s.b.spotify.track["title"]="Señorita & a very long song title 愛"; s.b.frames(); s.assertEqual(B.plain("Señor 愛 x"),"SENOR X"); s.b.spotify.track["title"]="愛"; s.b.spotify.track["artist"]=""; s.b.frames()
+        s.b.spotify.track["playing"]=False; s.assertEqual(len(s.b.frames()),1)
+        s.b.spotify.poll(); s.assertEqual(s.calls.count("http://i/300"),1)
+        s.now=(429,{}); s.assertEqual(s.b.spotify.poll(),8)
+        s.now=(204,None); s.b.spotify.poll(); s.b.direct(); s.assertNotEqual(s.b.view(),"art")
+    def test_flight(s):
+        s.b.change({"flight":"dl 417","mode":"flight"}); s.b.flights.poll_one()
+        s.assertTrue(s.calls[-1].endswith("/callsign/DAL417")); f,left=s.b.flights.trip(); s.assertTrue(.4<f<.52 and 2000<left<2400,(f,left))
+        s.b.frame()
+        s.ac=[]; s.b.change({"flight":"UA82"}); s.route=404; s.b.flights.poll_one(); s.assertTrue(s.calls[-1].endswith("UAL82")); s.b.frame()
+        s.ac=[{"lat":1,"lon":1,"alt_baro":"ground"}]; s.b.flights.poll_one(); s.b.cache=None; s.b.frame()
+    def test_sky(s):
+        s.b.cfg.update(lat=40.7,lon=-74.0,mode="sky"); s.b.direct()
+        s.ac=[{"flight":"DAL1","lat":40.9,"lon":-74.0,"alt_baro":9000},{"lat":40.7,"lon":-74.2},{"flight":"G","lat":40.7,"lon":-74,"alt_baro":"ground"},{"flight":"FAR","lat":45,"lon":-74},{"flight":"X"}]
+        s.b.flights.poll_near(); s.assertEqual(len(s.b.flights.near),2); s.b.frame()
+        q=next(q for q in s.b.flights.near if q["name"]=="DAL1"); s.assertEqual((q["to"],s.calls.count(s.b.flights.ROUTES+"DAL1")),("LAX",1)); s.b.flights.poll_near(); s.assertEqual(s.calls.count(s.b.flights.ROUTES+"DAL1"),1)
+        s.b.flights.routes.clear(); s.route=404; s.b.flights.poll_near(); s.assertNotIn("to",next(q for q in s.b.flights.near if q["name"]=="DAL1"))
+        for tr in (None,10,270):
+            for n in range(3): s.b.flights.near[0]["track"]=tr; s.assertEqual(len(B.scene_sky(s.b.flights,s.b.weather.now(),n)),30)
+        s.b.flights.near=[]; B.scene_sky(s.b.flights,s.b.weather.now())
+    def test_http(s):
+        v=ThreadingHTTPServer(("127.0.0.1",0),B.handler(s.b)); threading.Thread(target=v.serve_forever,daemon=True).start(); s.addCleanup(v.server_close); s.addCleanup(v.shutdown)
+        u=f"http://127.0.0.1:{v.server_port}"; o=lambda p,d=None,h={}:urllib.request.urlopen(urllib.request.Request(u+p,d,h))
+        J={"Content-Type":"application/json"}; P={**J,"X-Pin":"4321"}
+        def bad(code,*a):
+            with s.assertRaises(urllib.error.HTTPError) as e: o(*a)
+            s.assertEqual(e.exception.code,code); return e.exception.read()
+        s.assertEqual(len(o("/frame.rgb").read()),12288); Image.open(o("/frame.png")).verify(); s.assertEqual(Image.open(o("/frame.gif")).size,(64,64))
+        s.assertIn(b"PIN",o("/").read()); s.assertIn(b"high score",o("/g").read())
+        for u2,d in (("/settings",b'{"mode":"fun"}'),("/review",b'{}'),("/photo",b'x'),("/unphoto",b'{}'),("/find",b'{"look":true}'),("/package",b'{"day":"x"}'),("/leave",b'{}'),("/focus",b'{}'),("/taken",b'{}'),("/party",b'{}'),("/spin",b'{}'),("/note",b'{}')): bad(403,u2,d,J); bad(403,u2,d,{**J,"X-Pin":"1"})
+        bad(403,"/status"); o("/settings",b'{"mode":"trippy","pin":"1","lat":5}',P); st=json.load(o("/status",None,{"X-Pin":"4321"}))
+        s.assertEqual((st["mode"],st["view"]),("trippy","trippy")); s.assertNotIn("4321",str(st)); s.assertEqual((s.b.cfg["pin"],s.b.cfg["lat"]),("4321",None))
+        bad(404,"/guest",b'{"text":"hi"}',{"Content-Type":"text/plain"}); bad(400,"/settings",b"[1]",P); bad(400,"/settings",b"{",P); bad(413,"/guest",b"x"*41000,J)
+        for p in("/config.json","/../config.json","/media/../config.json"): bad(404,p)
+        import base64
+        pic=base64.b64encode(bytes(range(256))*108).decode()
+        r=json.load(o("/guest",json.dumps({"name":"Zo\u00eb<b>","image":pic}).encode(),J)); s.assertTrue(r["ok"]); s.assertEqual(s.b.view(),"trippy")
+        bad(400,"/guest",b'{"image":"abcd"}',J); bad(400,"/guest",'{"text":"\u611b"}'.encode(),J); o("/guest",b'{"text":"hello all"}',J); o("/guest",b'{"text":"three"}',J); bad(400,"/guest",b'{"text":"four"}',J)
+        ps=json.load(o("/status",None,{"X-Pin":"4321"}))["pending"]; s.assertEqual([(q["name"],q["text"]) for q in ps[:2]],[("ZOEB",""),("A GUEST","hello all")])
+        o("/review",json.dumps({"id":ps[0]["id"],"ok":True}).encode(),P); s.assertEqual(s.b.view(),"guest"); s.b.frames()
+        o("/review",json.dumps({"id":ps[1]["id"],"ok":False}).encode(),P); s.assertEqual((len(s.b.guests),len(s.b.pending)),(1,1))
+        s.assertTrue(json.load(o("/score",b'{"score":7,"name":"Al"}',J))["best"]); s.assertFalse(json.load(o("/score",b'{"score":3}',J))["best"])
+        for q in (b'{"score":true}',b'{"score":99999}',b'{"score":"9"}'): bad(400,"/score",q,J)
+        s.b.until=0; s.b.direct(); s.assertEqual((s.b.view(),s.b.extra),("house","ZOEB")); s.b.frames(); s.b.direct(); s.assertEqual(s.b.view(),"house")
+        s.b.until=0; s.b.direct(); s.assertEqual(s.b.view(),"best"); s.b.frames(); s.b.until=0; s.b.direct(); s.assertEqual(s.b.view(),"trippy")
+        o("/settings",json.dumps({"family":["Ana","\u611b","Ben","C","D","E"],"birthdays":["Ana 3/14","junk"]}).encode(),P); s.assertEqual(s.b.cfg["family"],["ANA","BEN","C"])
+        with mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((2026,3,14,12,0,0,0,1,0))): s.assertEqual(s.b.birthday(),"Ana")
+        s.assertEqual(json.load(o("/status",None,{"X-Pin":"4321"}))["inside"],["ZOEB"]); s.b.put_up({**s.b.guests[0]}); s.assertEqual(len(s.b.home()),1); s.assertEqual([q[0] for q in s.b.queue],["guest"]); s.b.queue=[]
+        o("/settings",b'{"goodbye":true}',P); s.assertEqual(s.b.home(),[])
+        g=io.BytesIO(); fr=[Image.new("RGB",(120,80),(n*5,0,0)) for n in range(45)]; fr[0].save(g,"GIF",save_all=True,append_images=fr[1:],duration=50)
+        o("/photo",g.getvalue(),{"X-Pin":"4321"}); o("/photo",png((1,2,200)),{"X-Pin":"4321"}); bad(400,"/photo",b"not an image",{"X-Pin":"4321"})
+        n=B.photos(); s.assertEqual(len(n),2); s.assertEqual(sorted(len(B.load_photo(q)) for q in n),[1,30]); bad(403,"/media/"+n[0]); o("/media/"+n[0],None,{"X-Pin":"4321"})
+        for q in n: s.assertEqual(B.scene_picture(B.load_photo(q))[0].size,(64,64))
+        o("/unphoto",json.dumps({"name":"../c.json"}).encode(),P); s.assertTrue(B.os.path.exists(B.CONFIG)); o("/unphoto",json.dumps({"name":n[0]}).encode(),P); s.assertEqual(len(B.photos()),1)
+    def test_auto_mix(s):
+        s.b.cfg.update(message="Welcome home",lat=40.7,lon=-74.0,flight="DL417",house_facts=["We met at a taco truck"]); s.b.address="http://10.0.0.77:8080/g"; now=[time.time()]
+        with mock.patch.object(B.time,"time",lambda:now[0]):
+            s.b.spotify.poll(); s.b.flights.poll_one(); s.ac=[{"flight":"DAL1","lat":40.9,"lon":-74.0,"alt_baro":9000}]; seen=[]
+            for n in range(1300):
+                now[0]+=1; s.b.spotify.track["seen"]=s.b.flights.near_at=s.b.flights.seen=now[0]; s.b.flights.near=s.b.flights.near or [dict(d=20,x=1,y=20,name="DAL1")]; s.b.direct()
+                if not seen or seen[-1]!=s.b.seed: seen.append(s.b.seed); kinds=[*locals().get("kinds",[]),s.b.kind]; s.assertEqual(len(s.b.frames()),30)
+            s.assertEqual(kinds[0],"art"); s.assertTrue({"art","house","sky","flight","fun","cities","game","message","trippy","facts","clock","scan"}<=set(kinds),kinds)
+            s.assertTrue(all(a!=b for a,b in zip(kinds,kinds[1:])),kinds); s.b.change({"off":["fun","trippy"]})
+            s.b.flights.near=[dict(d=3,x=1,y=2,name="LOW")]; s.b.start("clock"); s.b.direct(); s.assertEqual(s.b.view(),"sky")
+            s.b.change({"mode":"facts"}); a=s.b.seed; now[0]+=31; s.b.direct(); s.assertEqual((s.b.view(),s.b.seed),("facts",a+1))
+    def test_match_day(s):
+        kick=1798920000; now=[kick-40*3600]; f=s.b.football
+        def ev(state,h,a,clock="",detail="",goals=(),i="7"):
+            return {"id":i,"league":{"slug":"esp.1"},"date":time.strftime("%Y-%m-%dT%H:%MZ",time.gmtime(kick)),"status":{"displayClock":clock,"type":{"state":state,"shortDetail":detail,"name":"X"}},"competitions":[{"competitors":[
+              {"homeAway":"home","score":str(h),"team":{"id":"88","abbreviation":"ESP","displayName":"Espanyol","color":"0070b8"}},{"homeAway":"away","score":str(a),"team":{"id":"83","abbreviation":"BAR","displayName":"Barcelona"}}],
+              "details":[{"scoringPlay":True,"clock":{"displayValue":m},"team":{"id":t},"athletesInvolved":[{"shortName":n}]} for t,n,m in goals]}]}
+        other=ev("pre",0,0,i="9"); other["competitions"][0]["competitors"][1]["team"]["id"]="1"
+        feed=[ev("pre",0,0)]; hits=[]
+        def net(u,*a,**k):
+            hits.append(u)
+            return 200,json.dumps({"events":[other,{"id":"bad"}]+(feed if "esp.1/" in u or "all/teams" in u else [])}).encode(),{}
+        with mock.patch.object(B,"fetch",net),mock.patch.object(B.time,"time",lambda:now[0]):
+            w,g=f.poll(); s.assertEqual((f.match["id"],f.phase(),w,g,len(hits)),("7","",900,None,2)); f.poll(); s.assertEqual(len(hits),2)
+            now[0]=kick-3*3600; f.poll(); s.assertEqual(f.phase(),"today"); s.assertIn("match",s.b.ready()); s.assertEqual(len(B.scene_match(f.match,"today")),30)
+            now[0]=kick+60; feed[0]=ev("in",0,0,"1'"); s.assertIsNone(f.poll()[1]); s.assertEqual(f.phase(),"live"); s.b.direct(); s.assertEqual(s.b.view(),"match"); s.b.frames()
+            feed[0]=ev("in",0,1,"23'",goals=[("83","L. Someone","23'")]); w,g=f.poll(); s.assertEqual((w,g["goals"]),(30,[("SOMEONE","23'")])); s.b.queue.insert(0,("goal",20,g)); s.b.direct(); s.assertEqual(s.b.view(),"goal"); s.assertEqual(len(s.b.frames()),30)
+            now[0]+=21; s.b.direct(); s.assertEqual(s.b.view(),"match"); feed[0]=ev("in",1,1,"45'","HT"); s.assertIsNone(f.poll()[1]); s.b.frames(); feed[0]=ev("in",1,0,"50'"); s.assertIsNone(f.poll()[1])
+            for h,a in ((1,2),(2,1),(1,1),(10,11)): B.scene_match({**f.match,"home":{**f.match["home"],"score":h},"away":{**f.match["away"],"score":a}},"over")
+            feed[0]=ev("post",1,3,"90'","FT"); f.poll(); s.assertEqual(f.phase(),"over"); s.b.until=0; s.b.direct(); s.assertNotEqual(s.b.view(),""); now[0]+=2800; f.poll(); s.assertEqual(f.phase(),"")
+            feed[0]=ev("pre",0,0); feed[0]["status"]["type"]["name"]="STATUS_POSTPONED"; f.looked_at=0; f.match=None; f.poll(); s.assertIsNone(f.match)
+    def test_f1(s):
+        t0=1804000020; now=[t0-3*3600]
+        def feed(state,lap=0): return {"events":[{"circuit":{"address":{"city":"Monaco"}},"competitions":[{"date":time.strftime("%Y-%m-%dT%H:%MZ",time.gmtime(t0)),"type":{"abbreviation":k},"status":{"period":lap,"type":{"state":state}},
+            "competitors":[{"order":n+1,"athlete":{"shortName":x}} for n,x in enumerate(("M. Verstappen","S. Pérez","O. Piastri","L. Hamilton"))]} for k in ("FP1","Race")]}]}
+        d=[feed("pre")]
+        with mock.patch.object(B,"fetch",lambda *a,**k:(200,json.dumps(d[0]).encode(),{})),mock.patch.object(B.time,"time",lambda:now[0]):
+            q=s.b.racing; s.assertEqual(q.poll(),3*3600); s.assertEqual((q.show["kind"],q.show["order"][:2],q.show["where"]),("RACE",["VER","PER"],"MONACO")); s.assertEqual(len(B.scene_f1_live(q.show)),30)
+            now[0]=t0+600; d[0]=feed("in",7); s.assertEqual(q.poll(),45); s.b.direct(); s.assertEqual(s.b.view(),"f1"); s.assertEqual(len(s.b.frames()),30)
+            now[0]=t0+7200; d[0]=feed("post",58); q.poll(); s.assertFalse(q.live_race()); s.assertEqual(len(B.scene_f1_live(q.show)),30); now[0]=t0+30*3600; q.poll(); s.assertIsNone(q.show)
+    def test_tennis(s):
+        t0=1804000020; now=[t0+3600]
+        def m(i,rnd,a,b,state="in",ranks=(50,60),done=True): return {"id":i,"date":time.strftime("%Y-%m-%dT%H:%MZ",time.gmtime(t0)),"round":{"displayName":rnd},"status":{"type":{"state":state,"completed":done}},"competitors":[{"order":n+1,"winner":n==0 and state=="post","curatedRank":{"current":ranks[n]},"athlete":{"displayName":"X "+x,"shortName":"X. "+x},"linescores":[{"value":6.0},{"value":3.0+n}]} for n,x in enumerate((a,b))]}
+        ms=[m("1","Round 1","Aa","Bb"),m("2","Round 1","Cc","Dd",ranks=(3,80)),m("3","Final","TBD","TBD","post",done=False),m("4","Final","Ee","Ff","post",done=False)]; major=[True]
+        ev=lambda:{"events":[{"name":"US Open","major":major[0],"groupings":[{"grouping":{"slug":"mens-singles"},"competitions":ms},{"grouping":{"slug":"mens-doubles"},"competitions":[m("9","Final","Gg","Hh")]}]}]}
+        q=s.b.tennis
+        with mock.patch.object(B,"fetch",lambda *a,**k:(200,json.dumps(ev()).encode(),{})),mock.patch.object(B.time,"time",lambda:now[0]):
+            s.assertEqual(q.poll(),90); s.assertEqual([x["id"] for x in q.shows],["2"]); s.assertFalse(q.big()); s.assertEqual(q.shows[0]["sides"][1]["sets"],[6,4]); s.assertEqual(len(B.scene_tennis_score(q.shows[0])),30)
+            s.b.change({"tennis":["bb",""]}); s.assertEqual(s.b.cfg["tennis"],["bb"]); q.poll(); s.assertEqual(q.shows[0]["id"],"1"); s.assertTrue(q.big()); s.b.start("clock"); s.b.until=0; s.b.direct(); s.assertEqual(s.b.view(),"tennis"); s.b.frames(); s.b.until=0; s.b.direct(); s.assertNotEqual(s.b.view(),"tennis")
+            s.b.change({"tennis":[]}); major[0]=False; q.poll(); s.assertEqual(q.shows,[]); ms.append(m("5","Final","Ii","Jj","post")); q.poll(); s.assertEqual(q.shows[0]["id"],"5"); s.assertEqual(len(B.scene_tennis_score(q.shows[0])),30)
+    def test_daily_routine(s):
+        os.environ["TZ"]="America/New_York"; time.tzset(); s.addCleanup(lambda:(os.environ.pop("TZ"),time.tzset()))
+        at=lambda d,h,m=0:time.mktime((2027,1,d,h,m,0,0,0,-1)); now=[at(4,23,0)]; b=s.b; b.cfg.update(routine=True,message="Hi")  # a Monday
+        def tick(t):
+            now[0]=t; b.direct(); now[0]+=1; b.direct(); s.assertTrue(len(b.frames())); return b.kind
+        with mock.patch.object(B.time,"time",lambda:now[0]):
+            real=time.localtime
+            with mock.patch.object(B.time,"localtime",lambda x=None:real(now[0] if x is None else x)):
+                s.assertNotIn(tick(at(4,20)),("goodnight","off")); s.assertEqual(b.brightness(),80); tick(at(4,23)); s.assertEqual(b.brightness(),26)
+                s.assertEqual(tick(at(4,23,31)),"goodnight"); s.assertEqual(tick(at(4,23,33)),"off"); s.assertEqual(tick(at(5,3)),"off")
+                b.change({"message":"awake"}); s.assertNotIn(b.kind,("goodnight","off")); tick(at(5,4,30)); s.assertEqual(tick(at(5,4,33)),"off")
+                s.assertEqual(tick(at(5,7,0)),"morning"); s.assertEqual(b.step,1)
+                for k in range(1,12): s.assertEqual(tick(at(5,7,0)+k*45),"morning")
+                s.assertGreater(b.step,9); s.assertNotEqual(tick(at(5,7,31)),"morning"); s.assertNotIn(tick(at(5,12)),("off","goodnight","morning"))
+                tick(at(9,7,1)); s.assertEqual(tick(at(9,7,5)),"off"); s.assertEqual(tick(at(9,8,31)),"morning")  # Saturday
+                now[0]=at(9,21); b.change({"bed":True}); s.assertEqual(b.kind,"goodnight"); s.assertEqual(tick(at(9,22)),"off"); s.assertEqual(tick(at(10,8,30)),"morning"); s.assertNotIn(tick(at(10,9,30)),("off","goodnight"))
+                now[0]=at(11,5); s.assertEqual(tick(at(11,5)),"goodnight"); b.change({"up":True}); s.assertEqual(b.kind,"morning"); s.assertNotIn(tick(at(11,5,40)),("off","morning")); s.assertNotEqual(tick(at(11,7,5)),"morning")
+                b.change({"wake":"25:99","sleep":"01:00"}); s.assertEqual((b.cfg["wake"],b.cfg["sleep"]),("07:00","01:00")); s.assertNotIn(tick(at(12,0,30)),("off","goodnight")); s.assertEqual(tick(at(12,1,5)),"goodnight")
+    def test_screen_off(s):
+        sent=[]; x=B.Pixoo({"pixoo":"h","animate":True}); x.command=lambda **k:sent.append(k["Command"]); x.light(True,80); x.light(True,80); x.light(True,26); x.light(False,26); x.light(False,26)
+        s.assertEqual(sent,["Channel/OnOffScreen","Channel/SetBrightness","Channel/SetBrightness","Channel/OnOffScreen"])
+    def test_finds(s):
+        g=io.BytesIO(); fr=[Image.new("RGB",(178,100),(n*20,0,0)) for n in range(8)]; fr[0].save(g,"GIF",save_all=True,append_images=fr[1:],duration=80); hits=[]; code=[200]; n=[0]
+        def net(u,*a,**k):
+            hits.append(u)
+            if "/v1/gifs/search" not in u: return 200,(b"junk" if "bad" in u else g.getvalue()),{}
+            n[0]+=1; mk=lambda i,h:{"id":f"{i}{n[0]}","images":{"original":{"width":"480","height":"270"},"fixed_height_small":{"url":h}}}
+            return code[0],json.dumps({"data":[mk("a","https://media1.giphy.com/x.gif"),mk("b","https://evil.example/x.gif"),mk("c","https://media.giphy.com/bad.gif"),mk("d","http://media1.giphy.com/x.gif"),{"id":None}]}).encode(),{}
+        f=s.b.finds
+        with mock.patch.object(B,"fetch",net):
+            s.assertFalse(f.due()); s.b.cfg["giphy_key"]="secret"; f.look(); w=B.photos(B.FINDS); s.assertTrue(1<=len(w)<=6); s.assertFalse(any("evil" in u or u.startswith("http://") for u in hits)); s.assertTrue(all("rating=g" in u for u in hits if "search" in u)); s.assertFalse(f.due())
+            st=s.b.status(); s.assertNotIn("secret",str(st)); s.assertEqual(len(st["finds"]),len(w)); s.assertEqual(B.photos(),[]); s.assertNotIn("photos",s.b.ready())
+            f.decide("../c.json",True); f.decide(w[0],True); s.assertEqual(B.photos(),[w[0]]); s.assertEqual(len(B.load_photo(w[0])),8); s.assertIn("photos",s.b.ready())
+            for q in w[1:]: f.decide(q,False)
+            s.assertEqual(B.photos(B.FINDS),[]); s.assertEqual(B.Finds(s.b.cfg).book["seen"],f.book["seen"])
+            for _ in range(6): f.look()
+            s.assertLessEqual(len(B.photos(B.FINDS)),18); code[0]=403; s.assertFalse(s.b.find_now()); s.assertIn("key",f.error); s.assertNotIn("secret",f.error)
+            s.b.change({"topics":["cats"," "]}); s.assertEqual(s.b.cfg["topics"],["cats"])
+    def test_every_scene_comes_up(s):
+        s.b.cfg["mode"]="fun"; got=[]
+        for _ in range(len(B.FUN)): s.b.start("fun"); got.append(s.b.fun)
+        s.assertEqual(set(got),set(B.FUN)); s.assertGreaterEqual(len(got),33)
+    def test_house(s):
+        w=s.b.weather.now()
+        for h in (2,8,13,19,23.8):
+            for c in B.CAPERS:
+                for g in ([],["LEO"]*12):
+                    for a in (None,(200,40,90)): s.assertEqual(len(B.scene_house({**w,"hour":h,"day":(12,3),"sky":"snow"},["ANA"],g,a,"Song","MIA" if h==13 else None,"Ana" if h==8 else "",c)),30)
+    def test_weather(s):
+        w=s.b.weather; w.poll(); s.assertEqual(s.calls,[]); s.assertFalse(w.now()["known"]); s.b.cfg.update(lat=40.7,lon=-74.0)
+        def names(code,c=15,wind=5,day=1,at=(6,3,14)):
+            s.wx.update(weather_code=code,temperature_2m=c,wind_speed_10m=wind,is_day=day); w.poll()
+            with mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((2026,at[0],at[1],at[2],0,0,0,1,0))):
+                n=w.now(); dice=random.Random(1); return n,{f.__name__[4:] for f in (B.choose_fun(n,dice) for _ in range(400))}
+        n,k=names(61); s.assertEqual((n["sky"],n["temp"]),("rain",59)); s.assertIn("rainy_duck",k); s.assertFalse(k&{"snowman","beach_dog","kite","cozy_storm","fireworks"})
+        n,k=names(75,-3); s.assertEqual(n["sky"],"snow"); s.assertIn("snowman",k); s.assertNotIn("rainy_duck",k)
+        s.assertEqual(names(96)[0]["sky"],"storm"); s.assertEqual(names(45)[0]["sky"],"fog"); s.assertEqual(names(3)[0]["sky"],"cloud")
+        n,k=names(0,30); s.assertTrue({"beach_dog","cactus"}<=k); n,k=names(1,18,50); s.assertEqual(n["sky"],"wind"); s.assertIn("kite",k)
+        s.assertIn("coffee",names(0,at=(6,3,8))[1]); s.assertIn("fireworks",names(0,day=0,at=(12,31,22))[1]); s.assertIn("pumpkin",names(0,at=(10,30,20))[1]); s.assertIn("tree",names(0,at=(12,20,20))[1])
+        dice=random.Random(2); s.assertNotIn(B.fun_window_cat,[B.choose_fun(n,dice,(B.fun_window_cat,)) for _ in range(99)])
+    def test_qr(s):
+        n=[len(B.qr_code("x"*k)) for k in (17,18,32,33,53,78,106)]; s.assertEqual(n,[21,25,25,29,29,33,37])
+        with s.assertRaises(ValueError): B.qr_code("x"*107)
+        try: import cv2, numpy
+        except ImportError: cv2=None
+        for ip in ("10.0.0.50","192.168.100.100","10.0.0.7"):
+            for end in ("/g","/"):
+                u=f"http://{ip}:8080{end}"; im=Image.open(io.BytesIO(B.qr_picture(u))); s.assertGreater(im.width,400)
+                if cv2: s.assertEqual(cv2.QRCodeDetector().detectAndDecode(numpy.array(im.convert("L")))[0],u)
+        v=ThreadingHTTPServer(("127.0.0.1",0),B.handler(s.b)); threading.Thread(target=v.serve_forever,daemon=True).start(); s.addCleanup(v.server_close); s.addCleanup(v.shutdown)
+        u=f"http://127.0.0.1:{v.server_port}"
+        with mock.patch.object(B,"own_ip",lambda:"10.0.0.50"):
+            for k,end in (("guest","g"),("host","")): s.assertEqual(urllib.request.urlopen(f"{u}/qr/{k}.png").read(),B.qr_picture("http://10.0.0.50:8080/"+end))
+        with mock.patch.object(B,"own_ip",lambda:""): urllib.request.urlopen(u+"/qr/guest.png"); s.assertEqual(s.b.address,"http://10.0.0.50:8080/g")
+        page=urllib.request.urlopen(u+"/qr").read(); s.assertIn(b"Host controls",page); s.assertNotIn(b"4321",page)
+    def test_special_days(s):
+        s.assertEqual([B.bday(n) for n in ("Ana","Marisa")],["HAPPY BDAY ANA","BDAY: MARISA"])
+        on=lambda y,m,d:mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((y,m,d,12,0,0,0,1,0)))
+        for y,m,d,want in ((2023,7,20,"3 YEARS TODAY!"),(2021,7,20,"1 YEAR TODAY!"),(2020,7,20,"JULY 20 2020"),(2027,7,21,"JULY 20 2020")):
+            with on(y,m,d): s.assertEqual(B.since(B.our_day("court")["date"]),want)
+        with on(2029,9,5): s.assertEqual(B.since(B.our_day("proposal")["date"]),"11 YEARS TODAY!"); B.scene_proposal()
+        for *_,f in B.DATES: s.assertEqual([x.size for x in f()],[(64,64)]*30)
+        s.assertNotIn("dates",s.b.ready()); s.b.cfg["mode"]="dates"; seen=set()  # on demand, any day
+        with mock.patch.object(B,"DATES",[(m,d,(lambda n:lambda:seen.add(n) or B.scene_met())(n)) for n,(m,d,_) in enumerate(B.DATES)]):
+            for _ in range(11): s.b.start("dates"); s.b.frames()
+            s.assertEqual(len(seen),5)
+            for n,(m,d,_) in enumerate(B.DATES):
+                with mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((2027,m,d,12,0,0,0,1,0))):
+                    s.b.cfg.update(mode="auto",off=[]); s.assertIn("dates",s.b.ready()); s.b.kind="clock"; kinds=[]; seen.clear()
+                    for _ in range(12): s.b.until=0; s.b.direct(); kinds.append(s.b.kind); s.b.frames()
+                    s.assertGreaterEqual(kinds.count("dates"),6); s.assertEqual(seen,{n})
+                    s.b.cfg["off"]=["dates"]; s.b.bag=[]; s.b.until=0; s.b.direct(); s.assertNotEqual(s.b.kind,"dates")
+    def test_cities(s):
+        w=s.b.weather; at=lambda *a:B.calendar.timegm(a+(0,0,0)); f=lambda t:mock.patch.object(B.time,"time",lambda:t)
+        with f(at(2027,1,4,20,15)):
+            m,l=w.cities(); s.assertEqual([(c["name"],c["weekday"],c["time12"],c["half"],c["temp"]) for c in (m,l)],[("MUMBAI","TUE","1:45","AM",None),("LONDON","MON","8:15","PM",None)])
+            w.poll_cities(); s.assertEqual([(c["temp"],c["sky"]) for c in w.cities()],[(40,"rain")]*2); s.assertFalse(w.now()["known"]); s.b.cfg["celsius"]=True; s.assertEqual(w.cities()[0]["temp"],4)
+        with f(at(2027,7,4,11,0)): s.assertEqual([c["time24"] for c in w.cities()],["16:30","12:00"]); s.assertIsNone(w.cities()[0]["temp"])
+        base=w.cities()[0]
+        for sky in ("clear","cloud","rain","snow","storm","fog","wind"):
+            for n in (True,False): s.assertEqual(len(B.scene_cities([{**base,"sky":sky,"night":n,"temp":-12}]*2,n)),30)
+        s.b.cfg["mode"]="cities"; s.b.start("cities"); s.assertEqual(len(s.b.frames()),30); s.assertIn(B.fun_aquarium,B.FUN)
+    def test_countdowns(s):
+        on=lambda y,m,d:mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((y,m,d,12,0,0,0,1,0))); b=s.b
+        with on(2026,12,28):
+            s.assertEqual([B.read_countdown(x) for x in ("Goa trip 3/14/2027","Tahoe: 1/2/27","Party 12/28","Old 1/1/2020","Leap 2/29")],[("Goa trip",76),("Tahoe",5),("Party",0),("Old",-2553),("Leap",428)])
+            for x in ("Goa","Goa 13/40","3/14","Goa 2/30/2027","\u611b 3/14"): s.assertIsNone(B.read_countdown(x),x)
+            s.assertEqual(b.counting(),[("New Year",4)]); b.change({"countdowns":["Goa trip 3/14/2027","Old 1/1/2020","nonsense",""],"birthdays":["Ana 1/10","Leo 6/1","junk"]})
+            s.assertEqual(b.counting(),[("New Year",4),("Ana's birthday",13),("Goa trip",76)]); st=b.status(); s.assertEqual((st["passed"],st["unread"]),(["Old"],["nonsense"])); s.assertIn("countdown",b.ready())
+            b.cfg["mode"]="countdown"; b.start("countdown"); s.assertEqual(len(b.frames()),30); b.fill_bag(); s.assertEqual(b.bag.count("countdown"),2)
+            b.kind,b.step="morning",4; s.assertEqual(len(b.draw()),30)
+        b.cfg.update(countdowns=[],birthdays=["Marisa 11/7"])
+        with on(2027,7,1): s.assertEqual([c[1] for c in b.counting()],[19,22])
+        with on(2027,11,1): s.assertEqual(b.counting(),[("Marisa's birthday",6)])
+        with on(2027,11,7): s.assertEqual(b.counting(),[])
+        with on(2027,3,1): s.assertEqual(b.counting(),[("Holi",21)])
+        with on(2027,5,1): s.assertEqual(b.counting(),[]); s.assertNotIn("countdown",b.ready()); b.kind="countdown"; s.assertEqual(len(b.draw()),30)
+        s.assertEqual([B.theme_of(x) for x in ("Goa trip","Ana's birthday","The day we met","Concert")],["trip","birthday","love","party"])
+        for n in ("Goa trip","Ana's birthday","Wedding day","A very long name for a concert"):
+            for d in (0,1,5,45,365,99999): s.assertEqual(len(B.scene_countdown(n,d)),30)
+    def test_trash_day(s):
+        b=s.b; on=lambda d,h,m=1,y=2027:mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((y,m,d,h,0,0,B.datetime.date(y,m,d).weekday(),1,0)))
+        with on(4,12):  # Monday; collection on Wednesday
+            s.assertIsNone(b.trash.next()); s.assertEqual(b.trash.status()["next"],""); b.change({"trash_day":2,"bins":{"trash":"weekly","recycling":"now","compost":"next"}})
+            st=b.trash.status(); s.assertEqual((st["next"],st["bins"]),("Wednesday, January 6: trash, recycling",{"trash":"weekly","recycling":"now","compost":"next"}))
+        for d,h,want in ((5,16,None),(5,17,("tonight",["trash","recycling"])),(6,0,("morning",["trash","recycling"])),(6,9,("morning",["trash","recycling"])),(6,10,None),(12,20,("tonight",["trash","compost"])),(19,20,("tonight",["trash","recycling"]))):
+            with on(d,h): s.assertEqual(b.trash.due(),want,(d,h))
+        with on(6,11): s.assertEqual(b.trash.status()["bins"],{"trash":"weekly","recycling":"next","compost":"now"})
+        with on(5,18):
+            s.assertIn("trash",b.ready()); b.kind=b.before="clock"; kinds=[]
+            for _ in range(8): b.until=0; b.direct(); kinds.append(b.kind); s.assertEqual(len(b.frames()),30)
+            s.assertEqual(kinds.count("trash"),4); b.kind,b.step="morning",2; b.draw(); b.change({"trash_out":True}); s.assertIsNone(b.trash.due()); s.assertTrue(b.trash.status()["out"]); s.assertNotIn("trash",b.ready())
+            b.change({"trash_out":False}); s.assertIsNotNone(b.trash.due()); b.change({"trash_later":True}); s.assertIsNone(b.trash.due()); s.assertIn("Thursday, January 7",b.trash.status()["next"])
+        with on(6,20): s.assertEqual(b.trash.due()[0],"tonight")
+        with on(7,8): s.assertEqual(b.trash.due()[0],"morning")
+        with on(12,20): s.assertEqual(b.trash.due(),("tonight",["trash","compost"]))
+        with on(5,18): b.change({"trash_day":"x"}); s.assertIsNone(b.trash.due()); b.kind="trash"; s.assertEqual(len(b.draw()),30)
+        import itertools
+        for n in (1,2,3):
+            for bins in itertools.combinations(B.BINS,n):
+                for w in ("tonight","morning"): s.assertEqual(len(B.scene_trash(w,list(bins))),30)
+    def test_packages(s):
+        b=s.b; on=lambda d:mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((2027,1,d,12,0,0,0,1,0)))
+        with on(4):
+            b.package({"name":"Dog food","day":"2027-01-05"}); b.package({"name":"\u611b","day":"2027-01-08"}); s.assertEqual(b.parcels(),[("Dog food",1)])
+            for bad in ("2020-01-01","x",None,"2029-01-01"):
+                with s.assertRaises(ValueError): b.package({"name":"x","day":bad})
+            with s.assertRaises(ValueError): b.package({"id":"nope"})
+        with on(5): s.assertEqual(b.parcels(),[("Dog food",0)])
+        with on(8):
+            s.assertEqual(b.parcels(),[("Dog food",-3),("A package",0)]); i=b.cfg["packages"][0]["id"]; b.package({"id":i,"here":True}); s.assertEqual(b.parcels()[0],("Dog food",None)); b.direct(); s.assertEqual(b.view(),"package")
+            kinds=[]
+            for _ in range(8): b.until=0; b.direct(); kinds.append(b.kind); b.frames()
+            s.assertGreaterEqual(kinds.count("package"),3); b.package({"id":i}); s.assertEqual([p["name"] for p in b.cfg["packages"]],["A package"])
+        with on(12): s.assertEqual(b.parcels(),[])
+        with on(30): b.package({"name":"New","day":"2027-01-30"}); s.assertEqual(len(b.cfg["packages"]),1)
+        for l in (None,1,0,-2): s.assertEqual(len(B.scene_package("A very long package name",l)),30)
+    def test_music_and_urgent(s):
+        b=s.b; b.spotify.poll(); b.change({}); b.cfg["packages"]=[{"id":"a","name":"Lamp","day":B.today().isoformat(),"here":True}]; kinds=[]
+        for _ in range(12): b.spotify.track["seen"]=time.time(); b.until=0; b.direct(); kinds.append(b.kind)
+        s.assertEqual(kinds.count("art"),6); s.assertEqual(kinds.count("package"),3)
+    def test_leave(s):
+        b=s.b; D=B.datetime.datetime; P=lambda **k:{"id":"a","name":"Work","day":"2027-01-04","time":"09:00","travel":30,"repeat":"once","gone":"",**k}
+        L=lambda now,**k:(B.next_leave([P(**k)],now) or (0,None))[1]; at=lambda d,h,m,sec=0:D(2027,1,d,h,m,sec)
+        s.assertEqual([L(at(4,h,m)) for h,m in ((7,59),(8,0),(8,20),(8,30),(8,39),(8,40))],[None,30,10,0,-9,None]); s.assertEqual(L(at(4,8,20,30)),10)
+        s.assertIsNone(L(at(5,8,20))); s.assertEqual(L(at(5,8,20),repeat="weekdays"),10); s.assertIsNone(L(at(9,8,20),repeat="weekdays")); s.assertEqual(L(at(11,8,20),repeat="weekly"),10); s.assertIsNone(L(at(12,8,20),repeat="weekly"))
+        s.assertIsNone(L(at(4,8,20),gone="2027-01-04")); s.assertEqual(L(at(3,23,30),time="00:10"),10); s.assertIsNone(L(at(1,8,20),repeat="weekdays"))
+        now=[at(4,8,5)]; stamp=lambda x=None:now[0].timetuple() if x is None else time.gmtime(x)
+        with mock.patch.object(B.time,"localtime",stamp):
+            for bad in ({"day":"x"},{"time":"25:00"},{"travel":-1},{"travel":True},{"repeat":"x"},{"time":"08:00"}):
+                with s.assertRaises(ValueError): b.leave({**{k:P()[k] for k in("name","day","time","travel","repeat")},**bad})
+            b.leave({k:P()[k] for k in("name","day","time","travel","repeat")}); i=b.cfg["leaving"][0]["id"]; s.assertEqual(b.status()["alert"],{"id":i,"left":25})
+            b.kind=b.before="clock"; b.until=0; b.direct(); s.assertEqual(b.view(),"leave"); s.assertEqual(len(b.frames()),30); b.until=0; b.direct(); s.assertNotEqual(b.view(),"leave")
+            b.kind,b.step="morning",2; b.draw(); now[0]=at(4,8,21); b.start("clock"); b.queue=[("house",20)]; b.direct(); s.assertEqual(b.view(),"leave"); b.until=0; b.direct(); s.assertEqual((b.view(),len(b.queue)),("leave",1))
+            b.cfg.update(routine=True,wake="09:30"); s.assertTrue(b.night()); b.direct(); s.assertEqual(b.view(),"leave"); b.leave({"id":i,"gone":True}); b.queue=[]; b.direct(); s.assertEqual(b.view(),"goodnight"); b.cfg["routine"]=False
+            b.leave({"id":i}); s.assertEqual(b.cfg["leaving"],[])
+        for n in (30,1,0,-9): B.scene_leave("A long appointment name",n,b.weather.now())
+    def test_focus(s):
+        b=s.b; now=[time.time()]; f=lambda **k:{"name":"","work":25,"rest":5,"rounds":2,"start":0,"paused":0,**k}
+        s.assertEqual([(B.focus_phase(f(),m*60) or [0]*3)[:3] for m in (0,24.5,25,29.9,30,54.9,55)],[("focus",25,1),("focus",1,1),("break",5,1),("break",1,1),("focus",25,2),("focus",1,2),[0]*3])
+        with mock.patch.object(B.time,"time",lambda:now[0]):
+            with s.assertRaises(ValueError): b.timer({"do":"start","work":0,"rest":5,"rounds":1})
+            b.timer({"do":"start","name":"Taxes","work":25,"rest":5,"rounds":2}); s.assertEqual(b.view(),"focus"); s.assertEqual(len(b.frames()),30); b.queue=[("house",20)]; now[0]+=700; b.direct(); s.assertEqual(b.view(),"focus")
+            b.timer({"do":"pause"}); left=b.timing()["left"]; now[0]+=600; s.assertEqual(b.timing()["left"],left); b.frames(); b.timer({"do":"resume"}); s.assertEqual((b.timing()["left"],b.timing()["paused"]),(left,False))
+            now[0]+=(left-1)*60+61; b.direct(); s.assertEqual(b.view(),"house"); now[0]+=21; b.direct(); s.assertEqual(b.view(),"focus"); b.frames()
+            now[0]+=1800; b.direct(); s.assertEqual((b.view(),b.focus),("focusdone",None)); b.frames(); now[0]+=5; b.direct(); s.assertEqual(b.view(),"focusdone"); now[0]+=20; b.direct(); s.assertNotIn(b.view(),("focus","focusdone"))
+            b.timer({"do":"start","work":25,"rest":5,"rounds":1}); b.timer({"do":"stop"}); s.assertNotEqual(b.view(),"focus"); s.assertIsNone(b.timing())
+            b.timer({"do":"start","work":25,"rest":5,"rounds":1}); b.timer({"do":"pause"}); now[0]+=7300; b.direct(); s.assertIsNone(b.focus)
+        for g in (0,.1,.5,.8,.85,1): B.scene_focus("x",("focus",5,1,g),1,0)
+    def test_memories(s):
+        b=s.b; n=[B.add_photo(png((9,9,n*40))) for n in range(5)]; on=lambda y,m,d:mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((y,m,d,12,0,0,0,1,0)))
+        with on(2027,6,16):
+            for k,d in zip(n,("2026-06-16","2024-06-14","2027-06-15","2025-01-01","2028-01-01")): b.date_photo(k,d)
+            s.assertEqual(len(b.cfg["taken"]),4); s.assertEqual([(m[0],m[2]) for m in b.memories()],[(n[0],True)]); s.assertIn("memory",b.ready()); b.kind="memory"; s.assertEqual(len(b.draw()),30)
+        with on(2027,6,13): s.assertEqual({m[0] for m in b.memories()},{n[0],n[1]}); b.kind="memory"; s.assertEqual(len(b.draw()),30)
+        with on(2026,12,30): s.assertEqual([m[0] for m in b.memories()],[n[3]])
+        with on(2027,5,5): s.assertEqual(b.memories(),[]); b.draw()
+        b.date_photo(n[0],""); s.assertNotIn(n[0],b.cfg["taken"])
+        with s.assertRaises(ValueError): b.date_photo(n[0],"x")
+        b.date_photo("../c.json","2020-01-01"); s.assertNotIn("../c.json",b.cfg["taken"])
+    def test_festivals(s):
+        b=s.b; on=lambda y,m,d:mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((y,m,d,12,0,0,0,1,0)))
+        for y,row in B.FESTIVALS.items():
+            s.assertEqual(len(row),6); s.assertEqual((B.datetime.date(y,*row[4])-B.datetime.date(y,*row[3])).days in (8,9),True,y)
+            for (name,scene),md in zip(B.FESTIVE,row):
+                with on(y,*md): f=B.festivals_today(); s.assertEqual(len(f),1,(y,name)); s.assertIn("dates",b.ready()); s.assertEqual(name=="Navratri" or f[0] is scene,True)
+        with on(2027,10,8): s.assertEqual(len(B.festivals_today()[0]()),30)
+        with on(2027,10,9): s.assertEqual(B.festivals_today(),[B.scene_dussehra])
+        with on(2027,10,28): s.assertIn(("Diwali",1),b.counting())
+        with on(2040,1,2): s.assertEqual(B.festivals_today(),[]); b.counting()
+        for _,f in B.FESTIVE: s.assertEqual(len(f()),30)
+    def test_cricket(s):
+        b=s.b; c=b.cricket; now=[1.8e9]; ev=lambda i,st,a,z,at,sa="",sb="",said="Live",kind="T20",win=0:{"id":i,"date":time.strftime("%Y-%m-%dT%H:%M:00Z",time.gmtime(at)),"status":st,"summary":said,"eventType":kind,"fullStatus":{"battingTeamId":6,"summary":"India won by 5 wkts"},
+            "competitors":[{"id":"6" if n in("India","India Women") else "2","displayName":n,"abbreviation":n[:3].upper(),"color":"#050ceb","score":x,"winner":w} for n,x,w in((a,sa,win==1),(z,sb,win==2))]}
+        s.assertEqual([B.innings(x) for x in ("247 & 200/2 (49 ov)","143/5 (22.4/32 ov, target 143)","720/9d","",None)],[("200/2","49",0,200),("143/5","22.4",143,143),("720/9D","",0,720),("","",0,0),("","",0,0)])
+        feed=[]; days=[]
+        def net(u,*a,**k): days.append(u[-8:]); return 200,json.dumps({"sports":[{"leagues":[{"events":feed+[{"id":"bad"}]}]}]}).encode(),{}
+        with mock.patch.object(B,"fetch",net),mock.patch.object(B.time,"time",lambda:now[0]):
+            s.assertEqual(c.poll(),10800); s.assertEqual((c.phase(),len(days)),("",2)); s.assertNotIn("cricket",b.ready()); b.kind="cricket"; b.draw()
+            feed[:]=[ev("9","in","Oman","Nepal",now[0]),ev("1","pre","India","Australia",now[0]+7200,said="Scheduled")]; s.assertEqual(c.poll(),7200); s.assertEqual(c.phase(),"today"); s.assertEqual(len(b.draw()),30)
+            now[0]+=7300; feed[:]=[ev("1","in","India","Australia",now[0]-100,"143/5 (17.2/20 ov, target 189)","188/6"),ev("2","in","India Women","Australia",now[0])]; days.clear(); s.assertEqual(c.poll(),90); s.assertEqual((c.match["id"],c.phase(),len(days)),("1","live",1)); k=b.scene(); s.assertEqual(len(b.draw()),30)
+            feed[0]["competitors"][0]["score"]="149/5 (18/20 ov, target 189)"; c.poll(); s.assertNotEqual(k,b.scene())
+            b.kind=b.before="clock"; b.until=0; b.direct(); s.assertEqual(b.view(),"cricket"); b.until=0; b.direct(); s.assertNotEqual(b.view(),"cricket")
+            feed[:]=[ev("1","in","India","Australia",now[0],"100/2","",said="Stumps",kind="Test")]; s.assertEqual(c.poll(),600); s.assertEqual(c.phase(),"resting"); b.kind="cricket"; b.draw()
+            feed[:]=[ev("1","post","India","Australia",now[0]-9000,"189/5","188/6",said="Result",win=1)]; c.poll(); s.assertEqual(c.phase(),"over"); b.draw(); now[0]+=43300; s.assertEqual(c.phase(),""); c.poll(); s.assertIsNone(c.match)
+            for w in (0,2): feed[:]=[ev("5%d"%w,"post","India","Australia",now[0]-9000,"1","2",win=w)]; c.poll(); b.draw()
+            b.change({"cricket":[]}); s.assertEqual(c.poll(),60); b.change({"cricket":["Mumbai Indians"]}); s.assertEqual(b.cfg["cricket"],["Mumbai Indians"])
+        with mock.patch.object(B,"fetch",lambda *a,**k:(500,b"",{})),s.assertRaises(RuntimeError): c.poll()
+    def test_party(s):
+        b=s.b; now=[time.time()]; no=lambda f,*a:s.assertRaises(ValueError,f,*a)
+        with mock.patch.object(B.time,"time",lambda:now[0]):
+            for bad in ({"question":"","options":["a","b"]},{"question":"Q","options":["a"]},{"question":"Q","options":"ab"},{"question":"Q"}): no(b.host_game,{"do":"poll",**bad})
+            b.host_game({"do":"poll","question":"Biryani or tacos?","options":["Biryani"," ","Tacos"]}); s.assertEqual(b.view(),"party"); i=b.game["id"]; s.assertEqual(b.game["options"],["Biryani","Tacos"])
+            for bad in ({"id":"x","pick":0},{"id":i,"pick":2},{"id":i,"pick":True},{"id":i,"pick":-1}): no(b.play,{"do":"vote",**bad},"1")
+            b.frames(); k=b.scene(); b.play({"do":"vote","id":i,"pick":0},"1"); b.play({"do":"vote","id":i,"pick":1},"1"); b.play({"do":"vote","id":i,"pick":1},"2"); s.assertEqual(b.counts(),[0,2]); 
+            now[0]+=5; k2=b.scene(); s.assertNotEqual(k,k2); b.play({"do":"vote","id":i,"pick":1},"3"); s.assertEqual(b.scene(),k2); now[0]+=5; s.assertNotEqual(b.scene(),k2); s.assertEqual(len(b.draw()),30)
+            s.assertNotIn("counts",b.playing("1")); s.assertEqual((b.playing("1")["mine"],b.playing("9")["mine"],b.playing()["counts"]),(1,None,[0,3]))
+            no(b.play,{"do":"emoji","emoji":"heart"},"1"); now[0]+=175; b.direct(); s.assertTrue(b.game["done"]); s.assertEqual(b.view(),"party"); b.draw(); no(b.play,{"do":"vote","id":i,"pick":0},"1"); now[0]+=26; b.direct(); s.assertIsNone(b.game); s.assertNotEqual(b.view(),"party")
+            for bad in ({"truths":["a","b"],"lie":0},{"truths":"abc","lie":0},{"truths":["a","b","愛"],"lie":0},{"truths":["a","b","c"],"lie":None},{"truths":["a","b","c"],"lie":3},{"truths":["a","b","c"],"lie":True}): no(b.ask,bad,"1")
+            b.ask({"truths":["I met Messi","I juggle","I hate chocolate"],"lie":2,"name":"Priya"},"1"); s.assertIsNone(b.game); st=b.status(); s.assertNotIn("lie\"",json.dumps(st["pending"])); s.assertIn("I juggle",st["pending"][0]["text"])
+            b.review({"id":b.pending[0]["id"],"ok":True}); s.assertEqual(b.view(),"house"); now[0]+=26; b.direct(); s.assertEqual((b.view(),b.game["kind"]),("party","truths")); s.assertNotIn("lie",b.playing("2")); b.draw(); b.play({"do":"vote","id":b.game["id"],"pick":2},"2"); b.host_game({"do":"end"}); s.assertEqual(b.playing("2")["lie"],2); b.draw(); b.host_game({"do":"end"}); s.assertIsNone(b.game)
+            b.host_game({"do":"draw"}); s.assertEqual(len(b.draw()),30); no(b.host_game,{"do":"keep"}); no(b.play,{"do":"paint","cells":"x"},"1"); no(b.play,{"do":"paint","cells":[[0,0,0]]*401},"1")
+            b.play({"do":"paint","cells":[[0,0,2],[31,31,11],[32,0,1],[-1,0,1],[0,1,12],[1,1,True],"x",[1]]},"1"); s.assertEqual((b.grid[0],b.grid[-1],sum(map(bool,b.grid))),(2,11,2)); f=b.draw(); s.assertEqual((len(f),f[0].getpixel((1,1))),(1,B.CORAL)); s.assertEqual(b.playing("1")["grid"][0],"2")
+            s.assertIn("Saved",b.host_game({"do":"keep"})); s.assertEqual(len(B.photos()),1); b.queue.append(("guest",45,{"text":"hi","name":"A"})); b.direct(); s.assertEqual(b.view(),"guest"); now[0]+=46; b.direct(); s.assertEqual(b.view(),"party")
+            b.timer({"do":"start","work":25,"rest":5,"rounds":1}); s.assertIsNone(b.game); b.host_game({"do":"clear"}); s.assertFalse(any(b.grid)); b.host_game({"do":"draw"}); s.assertIsNone(b.focus); now[0]+=1801; b.direct(); s.assertIsNone(b.game)
+            no(b.play,{"do":"emoji","emoji":"x"},"1"); b.kind="clock"; b.play({"do":"emoji","emoji":"heart"},"1"); b.play({"do":"emoji","emoji":"dog"},"1"); s.assertEqual(sum(q[0]=="storm" for q in b.queue),1); b.until=0; b.direct(); s.assertEqual(b.view(),"storm"); s.assertEqual(len(b.draw()),30)
+            b.cfg["guests"]=False; no(b.play,{"do":"emoji","emoji":"heart"},"1"); no(b.play,{},"1")
+        s.assertEqual({len(r) for rows,_ in B.MOJI.values() for r in rows},{9}); s.assertTrue(all(set("".join(rows))-{"."}<=set(ink) for rows,ink in B.MOJI.values()))
+        for n in (2,3,4):
+            for votes in ([0]*n,[3]*n,[99]+[1]*(n-1)):
+                for done in (False,True): B.scene_poll("What movie should we all watch together now",["Mind reading now"]*n,votes,done)
+    def test_wheel_and_notes(s):
+        b=s.b; now=[time.time()]
+        s.assertEqual(B.read_wheel("Dinner: Tacos, , Dosa"),("Dinner",["Tacos","Dosa"])); s.assertEqual([B.read_wheel(x) for x in ("Dinner","Dinner: a",": a, b","")],[None]*4)
+        for n in range(2,9):
+            for p in range(n):  # the winning slice really sits under the pointer
+                im,d=B.blank(); B.wheel(d,32,40,22,n,-B.TURN/4-B.TURN*(p+.5)/n); s.assertEqual(im.getpixel((32,26)),(B.CORAL,B.SUN,B.AQUA,B.BUBBLE,(120,210,100),(255,150,50),(110,120,250),B.CREAM)[p],(n,p))
+        with mock.patch.object(B.time,"time",lambda:now[0]):
+            with s.assertRaises(ValueError): b.spin({"name":"x"})
+            b.spin({"name":"Dinner"}); s.assertEqual(b.view(),"spin"); b.frames()
+            with s.assertRaises(ValueError): b.spin({"name":"Dinner"})
+            now[0]+=9; b.direct(); s.assertEqual(b.view(),"picked"); b.frames(); now[0]+=26; b.direct(); s.assertNotEqual(b.view(),"picked")
+            at=lambda t:dict(zip(("day","time"),time.strftime("%Y-%m-%d %H:%M",time.localtime(t)).split()))
+            for bad in ({"text":""},{"text":"x","day":"2027-01-01"},{"text":"x",**at(now[0]-7200)}):
+                with s.assertRaises(ValueError): b.note(bad)
+            b.until=0; b.note({"text":"Love you!","name":"Ana"}); s.assertEqual(b.view(),"note"); s.assertEqual(len(b.draw()),30); s.assertIn("note",b.ready()); now[0]+=46; b.direct(); s.assertNotEqual(b.extra and b.view(),"note"); b.start("note"); b.draw(); b.start("note"); b.draw()
+            b.note({"text":"Later","name":"",**at(now[0]+7200)}); s.assertEqual(sum(not n["shown"] for n in b.status()["notes"]),1); now[0]+=7300; b.direct(); s.assertTrue(all(n["shown"] for n in b.cfg["notes"])); s.assertTrue(b.view()=="note" or any(q[0]=="note" for q in b.queue))
+            for n in list(b.cfg["notes"]): b.note({"id":n["id"]})
+            s.assertEqual((b.cfg["notes"],b.ready().count("note")),([],0)); b.kind="note"; b.draw()
+            b.cfg.update(routine=True); b.woke=0; b.up_until=0
+            with mock.patch.object(b,"night",lambda:True): b.note({"text":"Morning!","name":"K"}); s.assertFalse(b.cfg["notes"][0]["shown"]); s.assertRaises(ValueError,b.play,{"do":"emoji","emoji":"heart"},"1")
+            b.direct(); s.assertTrue(b.cfg["notes"][0]["shown"])
+    def test_recap(s):
+        b=s.b; on=lambda y,m,d:mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((y,m,d,12,0,0,0,1,0)))
+        with on(2026,12,31):
+            s.assertIn("recap",b.ready()); s.assertEqual(len(b.draw()),30)
+            for n in ("PRIYA","PRIYA","SAM"): b.tally("guests",n)
+            b.tally("artists","A VERY LONG ARTIST NAME INDEED"); b.tally("artists",""); b.tally("planes"); b.tally("games"); b.tally("best",12); b.tally("best",3); s.assertEqual(b.cfg["years"]["2026"]["best"],12)
+            b.date_photo(B.add_photo(png((1,2,3))),"2026-06-16"); seen=[]
+            with mock.patch.object(B,"scene_recap",lambda y,c:seen.append((y,)+c) or B.scene_clock(False)):
+                for _ in range(20): b.start("recap"); b.draw()
+            s.assertEqual(len(set(seen)),7); s.assertIn((2026,"TOP GUEST","PRIYA","2 THINGS SENT"),seen); b.start("recap"); b.draw(); b.start("recap"); b.draw()
+            B.scene_recap(2026,("TOP ARTIST","A VERY LONG ARTIST NAME INDEED","1 SONG"))
+        with on(2027,1,1): s.assertIn("recap",b.ready()); b.tally("planes"); s.assertEqual(sorted(b.cfg["years"]),["2026","2027"])
+        with on(2028,1,2): s.assertNotIn("recap",b.ready()); b.tally("planes"); s.assertEqual(sorted(b.cfg["years"]),["2027","2028"])
+        b.saved_at=0; b.direct(); s.assertFalse(b.dirty); s.assertIn("2027",json.load(open(B.CONFIG))["years"])
+    def test_power(s):
+        b=s.b; b.change({"mode":"house"}); s.assertEqual(b.power(),{"on":True,"bright":80,"mode":"house","bed":False,"host":False,"wifi":False})
+        b.change({"power":False}); s.assertEqual(b.view(),"off"); s.assertFalse(b.power()["on"]); s.assertTrue(json.load(open(B.CONFIG))["dark"])
+        b.change({"mode":"auto","quiet":True}); b.change({"bright":40}); b.change({"up":False}); b.direct(); s.assertEqual((b.view(),b.cfg["mode"]),("off","auto"))
+        b.change({"power":True}); s.assertNotEqual(b.view(),"off"); b.change({"power":False}); b.change({"mode":"house"}); s.assertEqual(b.view(),"house")
+        b.change({"bed":True}); s.assertTrue(b.power()["bed"]); s.assertEqual(b.view(),"goodnight"); b.change({"bed":False}); s.assertEqual((b.view(),b.power()["bed"]),("house",False))
+        b.change({"bed":True}); b.change({"power":True}); s.assertFalse(b.power()["bed"]); s.assertTrue(b.power()["on"])
+        with mock.patch.object(b,"night",return_value=True): b.until=0; b.kind="off"; s.assertFalse(b.power()["on"])
+        s.assertNotIn("dark",json.loads(__import__("zipfile").ZipFile(B.make_backup(b.cfg)).read("board.json"))["settings"])
+    def test_host_code(s):
+        b=s.b; b.address="http://10.0.0.50:8080/g"; b.change({"mode":"house"}); b.change({"power":False}); b.change({"host":True})
+        s.assertEqual((b.view(),b.power()["host"],b.power()["on"]),("hostcode",True,True)); b.frames()
+        with mock.patch.object(B,"scene_scan",wraps=B.scene_scan) as m: b.cache=None; b.draw(); m.assert_called_with("http://10.0.0.50:8080/",True)
+        s.assertNotIn("4321",b.address); b.change({"host":False}); s.assertEqual((b.view(),b.power()["host"]),("house",False))
+        b.change({"host":True}); b.until=time.time()-1; b.direct(); s.assertEqual((b.view(),b.power()["host"]),("house",False))
+        b.change({"bed":True}); b.change({"host":True}); s.assertEqual(b.view(),"hostcode"); b.up_until=b.until=0; b.direct(); s.assertEqual(b.view(),"goodnight")
+    def test_wifi_switch(s):
+        b=s.b; b.change({"mode":"house"}); b.change({"wifi":True}); s.assertEqual((b.view(),b.power()["wifi"]),("house",False))
+        b.cfg.update(wifi_name="Home Net",wifi_password="sup3r-secret"); b.change({"power":False}); b.change({"wifi":True})
+        s.assertEqual((b.view(),b.power()["wifi"],b.power()["on"]),("wifi",True,True)); s.assertNotIn("sup3r",json.dumps(b.power()))
+        b.change({"host":True}); s.assertTrue(b.power()["host"]); b.change({"wifi":False}); s.assertEqual((b.view(),b.power()["wifi"]),("hostcode",False))
+        b.change({"host":False}); b.change({"wifi":True}); b.until=time.time()-1; b.direct(); s.assertEqual((b.view(),b.power()["wifi"]),("house",False))
+        b.change({"power":False}); b.show_wifi(); s.assertEqual(b.view(),"wifi")
+    def test_no_repeats(s):
+        b=s.b; b.kind=b.before="facts"; b.bag=["facts","facts","trippy","facts"]; b.until=0
+        with mock.patch.object(b,"ready",return_value=["facts","trippy"]): b.direct(); s.assertEqual((b.view(),b.bag),("trippy",["facts"]*3)); b.bag=["trippy"]; b.until=0; b.direct(); s.assertEqual(b.view(),"trippy")
+    def test_door(s):
+        t=[1e9]
+        with mock.patch.object(B.time,"time",lambda:t[0]):
+            d=B.Door(); c=lambda w,p:d.check(w,p,"123456")
+            s.assertIsNone(c("host","123456")); s.assertEqual(c("a",""),"PIN needed"); [s.assertEqual(c("a","111111"),"PIN needed") for _ in range(50)]
+            [c("a",str(n)) for n in range(4)]; s.assertIn("Too many",c("a","123456")); t[0]+=61; s.assertEqual(c("a","x"),"PIN needed"); s.assertIn("2 min",c("a","123456")); t[0]+=121; s.assertIsNone(c("a","123456"))
+            for n in range(60): c(f"p{n}",str(n))
+            s.assertEqual(len(d.lately),20); s.assertIn("Too many",c("new","123456")); s.assertIsNone(c("host","123456")); t[0]+=601; s.assertIsNone(c("new","123456"))
+            t[0]+=90000; c("z","1"); s.assertEqual(list(d.wrong),["z"])
+        for h in ("10.0.0.50:8080","mypi.local:8080","localhost","mypi",""): s.assertTrue(B.our_name(h),h)
+        for h in ("evil.example","evil.example:8080","10.0.0.50.evil.com","a.local.evil.com"): s.assertFalse(B.our_name(h),h)
+    def test_personal(s):
+        s.assertEqual(B.read_personal("/nope")["days"],{}); f=s.d.name+"/p.json"
+        for bad in ("{","[]",'{"days":{"met":{"date":"x"}}}','{"names":["One"]}'):
+            open(f,"w").write(bad); s.assertEqual(B.read_personal(f)["names"],["Alex","Sam"])
+        o=B.read_personal(os.path.join(os.path.dirname(os.path.abspath(B.__file__)),"personal.example.json")); s.assertEqual(set(o["days"]),set(B.OUR_SCENES))
+        s.assertEqual([y[2] for y in B.YEARLY],["New Year","The day we met","Court wedding day","Wedding day","Proposal day","Marisa's birthday"])
+        with mock.patch.dict(B.OURS,{"days":{},"names":["Bartholomew","Maximiliana"]}): [s.assertEqual(len(f()),30) for f,_ in B.OUR_SCENES.values()]
+    def test_wifi(s):
+        b=s.b
+        with s.assertRaises(ValueError): b.show_wifi()
+        c=lambda n,p:B.wifi_text({"wifi_name":n,"wifi_password":p}); s.assertEqual(c("Home","a;b\\c:d,e\"f"),'WIFI:T:WPA;S:Home;P:a\\;b\\\\c\\:d\\,e\\"f;;'); s.assertEqual((c("Open",""),c("","x")),("WIFI:T:nopass;S:Open;;",""))
+        b.cfg.update(wifi_name="Home Net",wifi_password="sup3r-secret"); b.until=0; b.show_wifi(); s.assertEqual(b.view(),"wifi"); s.assertEqual(len(b.frames()),1); s.assertNotIn("sup3r",json.dumps(b.status())); B.scene_wifi(c("x"*20,"y"*50))
+    def test_trains(s):
+        b=s.b; now=[1798560000.0]; iso=lambda m:time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(now[0]+m*60)); t=b.trains
+        v=lambda name,aim,exp,way="N",line="Local Weekday":{"MonitoredVehicleJourney":{"LineRef":line,"DirectionRef":way,"MonitoredCall":{"StopPointName":name,"AimedDepartureTime":iso(aim),"ExpectedDepartureTime":exp and iso(exp)}}}
+        feed=[v("Palo Alto Caltrain Station Northbound",5,9),v("Palo Alto Caltrain Station Southbound",12,None,"S","Express"),v("South San Francisco",3,3),v("Palo Alto Caltrain Station Northbound",-4,-3),v("Palo Alto Caltrain Station Northbound",40,40),v("Palo Alto Caltrain Station Northbound",200,200),{"x":1}]
+        reply=[200,b"\xef\xbb\xbf"+json.dumps({"ServiceDelivery":{"StopMonitoringDelivery":{"MonitoredStopVisit":feed}}}).encode()]; urls=[]
+        with mock.patch.object(B,"fetch",lambda u,*a,**k:(urls.append(u),(*reply,{}))[1]),mock.patch.object(B.time,"time",lambda:now[0]):
+            s.assertFalse(b.train_time()); b.cfg["transit_key"]="k y"; t.poll(); s.assertIn("api_key=k+y&agency=CT",urls[0]); s.assertEqual([(x["north"],x["late"],x["kind"]) for x in t.next()],[(True,4,"LOCAL"),(False,0,"EXPRESS"),(True,0,"LOCAL")]); s.assertIn("SOUTH SAN FRANCISCO",t.stations)
+            b.cfg["trains"]="south"; s.assertEqual(len(t.next()),1); b.change({"trains":"x"}); b.change({"trains":"north","mode":"trains"}); s.assertEqual(len(t.next()),2); s.assertEqual(b.view(),"trains"); s.assertIn("trains",b.ready()); s.assertEqual(len(b.draw()),30); k=b.scene(); now[0]+=60; s.assertNotEqual(k,b.scene())
+            b.cfg["mode"]="auto"
+            with mock.patch.object(b,"alert",lambda:({"name":"Work"},25,None)): b.kind=b.before="clock"; b.until=0; b.direct(); one=b.view(); b.until=0; b.before="clock"; b.direct(); s.assertEqual({one,b.view()},{"leave","trains"}); 
+            with mock.patch.object(b,"train_time",lambda:True): b.kind,b.step="morning",3; b.draw()
+            now[0]+=1300; s.assertEqual(t.next(),[]); b.kind="trains"; b.draw()
+            for bad in ([401,b""],[429,b""],[500,b""],[200,b"<html>"],[200,b"[]"],[200,b"{}"]):
+                reply[:]=bad
+                with s.assertRaises(RuntimeError): t.poll()
+            reply[:]=[200,b'{"ServiceDelivery":{"StopMonitoringDelivery":[{}]}}']; t.poll(); s.assertEqual(t.next(),[])
+    def test_backup(s):
+        b=s.b; b.cfg.update(client_id="CID",refresh_token="TOK",giphy_key="GIF",transit_key="TRN",wifi_name="NET",wifi_password="WPW",pixoo="10.0.0.25",countdowns=["Goa 3/14/2027"],message="hi"); b.tally("guests","PRIYA")
+        n=[B.add_photo(png((9,9,40*k))) for k in range(3)]; b.date_photo(n[0],"2025-08-16"); f=B.make_backup(b.cfg); raw=f.read(); f.close()
+        z=B.zipfile.ZipFile(io.BytesIO(raw)); s.assertEqual(sorted(z.namelist()),sorted(["board.json"]+["photos/"+x for x in n])); inside=z.read("board.json").decode()
+        for x in ("CID","TOK","GIF","TRN","NET","WPW","4321","10.0.0.25"): s.assertNotIn(x,inside)
+        os.remove(B.MEDIA+"/"+n[0]); extra=B.add_photo(png((1,1,1))); b.cfg.update(countdowns=[],message="new",pin="9999"); s.assertIn("1 picture came",b.restore(io.BytesIO(raw))); s.assertEqual((b.cfg["countdowns"],b.cfg["message"],b.cfg["pin"],b.cfg["giphy_key"],b.cfg["taken"]),(["Goa 3/14/2027"],"hi","9999","GIF",{n[0]:"2025-08-16"})); s.assertEqual(len(B.photos()),4); s.assertEqual(json.load(open(B.CONFIG))["message"],"hi")
+        def pack(cfg,files={},mark=1):
+            o=io.BytesIO(); z=B.zipfile.ZipFile(o,"w"); z.writestr("board.json",json.dumps({"backup":mark,"settings":cfg})); [z.writestr(k,v) for k,v in files.items()]; z.close(); return o
+        for bad in (io.BytesIO(b"x"),io.BytesIO(b""),pack({},mark=2),pack([])): s.assertRaises(ValueError,b.restore,bad)
+        was=B.copy.deepcopy(b.cfg)
+        for cfg in ({"leaving":[1]},{"notes":[{"id":1}]},{"packages":["x"]},{"taken":{n[0]:5}},{"years":{"2026":3,"2027":3}},{"wake":"zz:zz","notes":[{"text":1}]}): 
+            s.assertRaises(ValueError,b.restore,pack(cfg)); s.assertEqual(b.cfg,was)
+        b.restore(pack({"mode":"nope","pin":"1","seconds":"x","unknown":1,"message":"ok"})); s.assertEqual((b.cfg["mode"],b.cfg["pin"],b.cfg["seconds"],b.cfg["message"]),("auto","9999",30,"ok")); s.assertNotIn("unknown",b.cfg)
+        big=io.BytesIO(); Image.new("RGB",(500,500)).save(big,"PNG"); s.assertIn("2 could not",b.restore(pack({},{"photos/../../evil.png":b"x","photos/1-aaaaaaaa.png":b"junk","photos/2-aaaaaaaa.png":big.getvalue(),"evil.txt":b"x"}))); s.assertEqual(len(B.photos()),4); s.assertEqual([x for x in os.listdir(B.MEDIA) if x.endswith("tmp")],[])
+        v=ThreadingHTTPServer(("127.0.0.1",0),B.handler(b)); threading.Thread(target=v.serve_forever,daemon=True).start(); s.addCleanup(v.server_close); s.addCleanup(v.shutdown); u=f"http://127.0.0.1:{v.server_port}"; H={"X-Pin":"9999"}
+        o=lambda p,d=None,h=H:urllib.request.urlopen(urllib.request.Request(u+p,d,h))
+        for p in ("/backup","/qr/wifi.png"):
+            with s.assertRaises(urllib.error.HTTPError) as e: o(p,None,{})
+            s.assertEqual(e.exception.code,403)
+        with s.assertRaises(urllib.error.HTTPError) as e: o("/restore",raw,{})
+        s.assertEqual(e.exception.code,403); got=o("/backup").read(); time.sleep(.2); s.assertEqual(b.cfg["backed_up"],B.today().isoformat()); s.assertTrue(json.load(o("/restore",got))["ok"]); s.assertEqual(o("/qr/wifi.png").read()[:4],b"\x89PNG")
+        with s.assertRaises(urllib.error.HTTPError) as e: o("/restore",b"junk")
+        s.assertEqual(e.exception.code,400); s.assertEqual([x for x in os.listdir(s.d.name) if x.startswith("tmp")],[])
+    def test_all_scenes(s):
+        w=s.b.weather.now()
+        for sky in ("clear","cloud","rain","snow","storm","fog","wind"):
+            for n in (True,False): s.assertEqual(len(B.fun_window_cat({**w,"sky":sky,"night":n,"temp":41})),30)
+        for q in B.FUN:
+            for n in (True,False): s.assertEqual(len(q({**w,"night":n})),30)
+        for n in (True,False): B.scene_aquarium(3,n)
+        for n in range(20): s.assertEqual(len(B.scene_trippy(n)),30)
+        for x in B.FACTS+B.QUESTIONS: s.assertLessEqual(len(B.wrap(x,15,99)),6,x); s.assertTrue(all(len(w)<=15 for w in B.plain(x).split()))
+        for m in ("Hi","Welcome home","a"*90,"happy birthday to the best dog in the whole wide world!"): B.scene_message(m); B.scene_message(m,"Ana")
+    def test_setup(s):
+        import contextlib,urllib.parse,re
+        out=io.StringIO(); a=iter(["y","","cid",None,"gkey","tkey","Home Net","dl417","40.712, -74.006"])
+        def ask(_):
+            x=next(a)
+            if x is None: x="http://127.0.0.1:8080/callback?code=z&state="+re.search(r"state=([\w-]+)",out.getvalue())[1]
+            return x
+        with mock.patch("builtins.input",ask),mock.patch.object(B.getpass,"getpass",lambda _:"hidden-pw"),contextlib.redirect_stdout(out): B.setup()
+        c=json.load(open(B.CONFIG)); s.assertEqual((c["refresh_token"],c["flight"],c["lat"],c["pixoo"]),("new","DL417",40.71,"10.0.0.25")); s.assertEqual((c["transit_key"],c["wifi_name"],c["wifi_password"]),("tkey","Home Net","hidden-pw")); s.assertNotIn("hidden-pw",out.getvalue())
+        a=iter(["n","","","","","N"*32,"",""])
+        with mock.patch("builtins.input",ask),mock.patch.object(B.getpass,"getpass",lambda _:"p"*63),contextlib.redirect_stdout(out): B.setup()
+        s.assertEqual(json.load(open(B.CONFIG))["wifi_name"],"Home Net"); s.assertIn("too long",out.getvalue())
+class P(unittest.TestCase):
+    def test_pixoo(s):
+        import base64
+        from http.server import BaseHTTPRequestHandler
+        got=[]; err=[0]
+        class H(BaseHTTPRequestHandler):
+            def do_POST(q):
+                got.append(json.loads(q.rfile.read(int(q.headers["Content-Length"])))); o=json.dumps({"error_code":err[0]}).encode()
+                q.send_response(200); q.send_header("Content-Length",str(len(o))); q.end_headers(); q.wfile.write(o)
+            def log_message(q,*a): pass
+        v=ThreadingHTTPServer(("127.0.0.1",0),H); threading.Thread(target=v.serve_forever,daemon=True).start(); s.addCleanup(v.server_close); s.addCleanup(v.shutdown)
+        x=B.Pixoo({"animate":True,"pixoo":f"127.0.0.1:{v.server_port}"}); a=Image.new("RGB",(64,64),(1,2,3)); b=Image.new("RGB",(64,64),(9,9,9))
+        s.assertTrue(x.show([a]*3,"art")); s.assertEqual([g["Command"] for g in got],["Draw/ResetHttpGifId"]+["Draw/SendHttpGif"]*3); s.assertEqual([(g["PicOffset"],g["PicNum"]) for g in got[1:]],[(0,3),(1,3),(2,3)]); s.assertEqual(base64.b64decode(got[1]["PicData"]),a.tobytes())
+        s.assertFalse(x.show([a]*3,"art")); s.assertFalse(x.show([b]*3,"art")); s.assertTrue(x.show([b]*3,"flight"))
+        x.sent_at-=31; s.assertFalse(x.show([b]*3,"flight")); s.assertTrue(x.show([a]*3,"flight")); x.sent_at-=301; s.assertTrue(x.show([a]*3,"flight"))
+        err[0]=1
+        with s.assertRaises(RuntimeError): x.show([a]*3,"sky")
+        err[0]=0; s.assertTrue(x.show([a]*3,"sky"))
+    def test_ip(s): s.assertEqual([B.home_ip(i) for i in("10.0.0.5 ","8.8.8.8","127.0.0.1","x/y")],["10.0.0.5",None,None,None])
+class C(unittest.TestCase):
+    def test_every_hour(s):
+        real=time.localtime()
+        for h in range(24):
+            with mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((2026,12,28,h,5,0,0,362,0))): s.assertEqual(len(B.scene_clock(h%2)),30)
+unittest.main()

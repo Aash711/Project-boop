@@ -1,0 +1,13 @@
+# Private: never commit these
+personal.json
+config.json
+config.json.tmp
+photos/
+finds/
+*backup*.zip
+code.txt
+data/
+
+# Made by tools
+node_modules/
+__pycache__/

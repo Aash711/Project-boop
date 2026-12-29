@@ -1,0 +1,13 @@
+{
+  "names": ["Alex", "Sam"],
+  "station": "San Francisco",
+  "dog": "Biscuit",
+  "signs": ["On camera", "Office day"],
+  "days": {
+    "met":      {"date": "2019-04-06"},
+    "court":    {"date": "2020-07-20", "text": "City Hall"},
+    "wedding":  {"date": "2020-07-23"},
+    "proposal": {"date": "2018-09-05", "text": "The beach"},
+    "birthday": {"date": "2000-11-07", "name": "Marisa"}
+  }
+}
