@@ -1,0 +1,21 @@
+# Boop's head: the safe limits of each servo.
+# Use it by adding @boop_head.txt to the command. Anything after a # is only a note.
+#
+# THESE NUMBERS ARE ESTIMATES from the 3D design. Check each servo with --find-limits,
+# then write your own numbers here.
+
+--closed-us 1500        # jaw closed
+--open-us 1750          # jaw fully open (25 degrees at most)
+
+--lid-open-us 1500      # right eyelid open
+--lid-closed-us 920     # right eyelid shut
+--lid-l-open-us 1500    # left eyelid open
+--lid-l-closed-us 2080  # left eyelid shut
+
+--turn-us 1500          # neck straight ahead
+--tilt-r-us 1500        # right tilt arm level
+--tilt-l-us 1500        # left tilt arm level
+--gaze-us 1500          # eyes straight ahead
+
+# If a part moves the wrong way, take the # off the next line and name it.
+# --flip turn,gaze
