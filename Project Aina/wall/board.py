@@ -284,23 +284,24 @@ class Spotify:
         # The smallest image that is still sharper than the board.
         big = [i for i in images if (i.get("width") or 0) >= 128] or images
         url = min(big, key=lambda i: i.get("width") or 0)["url"] if big else None
-        if url != self.cover_url:
-            self.cover = None
+        asked = time.time()
+        cover, known = self.cover, self.cover_url
+        if url != known:
+            cover, known = None, None
             if url:
                 code, raw, _ = fetch(url)
                 if code == 200:
-                    self.cover_url = url
+                    known = url
                     try:
-                        self.cover = Image.open(io.BytesIO(raw)).convert("RGB").resize((64, 64), Image.LANCZOS)
+                        cover = Image.open(io.BytesIO(raw)).convert("RGB").resize((64, 64), Image.LANCZOS)
                     except (OSError, ValueError, SyntaxError):  # a spoiled cover should not hide the song
                         LOG.say("spotify", "a cover could not be read")
-            else:
-                self.cover_url = None
-        self.track = {"title": str(item.get("name") or ""), "playing": bool(d.get("is_playing")),
-                      "artist": ", ".join(str(a["name"]) for a in item.get("artists") or [] if a.get("name")),
-                      "at": figure(d.get("progress_ms"), 0) / 1000, "seen": time.time(),
-                      "length": figure(item.get("duration_ms"), 0) / 1000}
-        self.error = ""
+        track = {"title": str(item.get("name") or ""), "playing": bool(d.get("is_playing")),
+                 "artist": ", ".join(str(a["name"]) for a in item.get("artists") or [] if a.get("name")),
+                 "at": figure(d.get("progress_ms"), 0) / 1000, "seen": asked,
+                 "length": figure(item.get("duration_ms"), 0) / 1000}
+        with self.lock:  # all at once: a new cover with the old title would look like one more new song
+            self.cover, self.cover_url, self.track, self.error = cover, known, track, ""
         return 5
 
     def playing(self):
@@ -6343,9 +6344,10 @@ class Pixoo:
     # Loops are a minute apart: somebody tapping Next gets a still at once, and the loop when they stay.
     BREAK, APART = 1200, 60
     HOLD, PAUSE, SETTLE, QUIET = 300, 60, 10, .035
-    MOVING = ("house", "trippy", "fun", "dates", "countdown", "photos", "sky", "flight", "game", "newyear")
-    # An album cover is one still for each song: a loop at every new song meant four pictures in a row every few minutes, and a restart.
-    COVER = 150  # seconds until the bar under the cover moves on
+    MOVING = ("house", "trippy", "fun", "dates", "countdown", "photos", "art", "sky", "flight", "game", "newyear")
+    # A record comes back with every song, so it has to be cheap. It looks the same after half a turn, so three pictures are
+    # enough. It is up for SPIN seconds, and turns to the next picture every TURN milliseconds.
+    SPIN, RECORD, TURN = 120, 3, 500
     BREATH = 2  # seconds between two commands in a row
     # A command takes a second or two. When one gets through after much longer, the Pixoo was away in between: it restarts
     # in the time that a new connection keeps trying, so nothing fails, and the restart would go unseen.
@@ -6417,12 +6419,18 @@ class Pixoo:
         return self.slow and self.cfg["moves"]
 
     def loop_up(self, scene):
-        """Is this scene up as a loop, and staying for now? Small news in it, like another song in the house, can wait."""
-        return self.slow and self.looped and self.looped == self.scene and self.looped[:2] == scene[:2] and 0 <= time.time() - self.sent_at < self.HOLD
+        """Is this scene up as a loop, and staying for now? Small news in it, like another song in the house, can wait.
+        On the album cover, another song is the news."""
+        same = self.looped == scene if scene[0] == "art" else self.looped and self.looped[:2] == scene[:2]
+        return self.slow and same and self.looped == self.scene and 0 <= time.time() - self.sent_at < self.HOLD
 
     def purse(self):
         """How many pictures it can take now. Below zero after borrowing."""
         return min(self.PURSE, self.credit + max(0, time.time() - self.counted_at) * self.PACE[self.care] / 600)
+
+    def price(self, kind):
+        """How many pictures a loop of this kind takes."""
+        return self.RECORD if kind == "art" else self.LOOP
 
     def wait_for(self, count):
         """Seconds until the purse holds enough for this many pictures."""
@@ -6438,7 +6446,9 @@ class Pixoo:
             return "Still for now, because the Pixoo restarted"
         if self.loop_up(scene):
             return "Moving"
-        wait = max(self.wait_for(self.LOOP), self.APART - (time.time() - self.loop_at), self.due())
+        if scene[0] == "art" and scene == self.scene:
+            return "Still this time, to go easy on the Pixoo"
+        wait = max(self.wait_for(self.price(scene[0])), self.APART - (time.time() - self.loop_at), self.due())
         return "Starts moving in " + ("a moment" if wait < 20 else "about a minute" if wait < 90 else f"about {wait / 60:.0f} minutes")
 
     def due(self):
@@ -6452,7 +6462,7 @@ class Pixoo:
         """The least time a scene needs on the newer model, in seconds."""
         if not self.slow:
             return 0
-        return self.HOLD if self.moving(kind) else max(self.PAUSE if self.calm() else 0, self.EVERY[self.care])
+        return (self.SPIN if kind == "art" else self.HOLD) if self.moving(kind) else max(self.PAUSE if self.calm() else 0, self.EVERY[self.care])
 
     def command(self, **body):
         """The newer model now and then refuses a command or hangs up for no reason, so ask it again calmly.
@@ -6558,10 +6568,10 @@ class Pixoo:
         now, fresh = time.time(), scene != self.scene
         age = now - self.sent_at
         moves = self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"] and scene != self.quiet
-        if moves and now - self.loop_at >= self.APART and not self.wait_for(self.LOOP):
+        if moves and now - self.loop_at >= self.APART and not self.wait_for(self.price(scene[0])) and (fresh or scene[0] != "art"):
             return self.send_loop(frames, scene, fresh, age)
         if moves and not fresh:
-            return False  # its first picture is up, and another still would only put off the loop
+            return False  # its first picture is up, and another still would only put off the loop. A cover stays as it is.
         return self.send_still(frames, scene, fresh, age)
 
     def send_loop(self, frames, scene, fresh, age):
@@ -6570,12 +6580,13 @@ class Pixoo:
         if raw == self.sent and age < 900 and (fresh or self.looped == scene):  # it is up already
             self.scene = self.looped = scene
             return False
-        count = min(self.LOOP, len(frames))
-        some, change = liveliest(frames, count)
+        count = min(self.price(scene[0]), len(frames))
+        turning, ms = scene[0] == "art", round(getattr(frames, "ms", STEP_MS) * len(frames) / count)
+        some, change = ([frames[n * len(frames) // count] for n in range(count)], 1) if turning else liveliest(frames, count)
         if change < self.QUIET:  # hardly anything moves, so one picture does as well
             self.quiet = scene
             return self.send_still(frames, scene, fresh, age)
-        self.upload(self.dim(some, scene[0]), round(getattr(frames, "ms", STEP_MS) * len(frames) / count))
+        self.upload(self.dim(some, scene[0]), self.TURN if turning else ms)
         self.looped, self.loop_at, self.loops = scene, time.time(), self.loops + 1
         return self.arrived(raw, scene)
 
@@ -6586,7 +6597,7 @@ class Pixoo:
         still = frames[min(len(frames) - 1, int(len(frames) * at))]
         raw = fingerprint([still])
         same = raw == self.sent
-        pause = max(self.COVER if scene[0] == "art" and self.calm() else self.PAUSE if self.calm() else 10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care])
+        pause = max(self.PAUSE if self.calm() else 10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care])
         if fresh and same and age < 180:  # it is up already
             self.scene, self.turn = scene, 0
             return False
@@ -7093,7 +7104,7 @@ class Board:
     def just_happened(self, now):
         """A new song, or a plane right overhead."""
         song = self.playing_now()
-        if song and self.pixoo.loop_up(self.scene()) and now < self.until:
+        if song and self.kind != "art" and self.pixoo.loop_up(self.scene()) and now < self.until:
             pass  # a moving scene stays its five minutes, and the cover of the newest song comes right after
         elif song and song != self.song and self.allowed("art"):
             self.song = song
@@ -8817,7 +8828,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label>
 <div id=lp hidden>
 <label class=s><input type=checkbox id=moves>Moving scenes</label>
-<p class=n>Some scenes move, after an hourglass of about 6 seconds. Album covers stay still. To go easy on the Pixoo, those stay up for 5 minutes and the others for 1 minute, even if you picked a shorter time above. Every tap on Next makes the next movement wait a little longer. If it restarts, everything stays still for 20 minutes, or for two hours if it happens again.</p>
+<p class=n>Some scenes move, after an hourglass of about 6 seconds. To go easy on the Pixoo, those stay up for 5 minutes, album covers for 2 and the others for 1, even if you picked a shorter time above. Every tap on Next makes the next movement wait a little longer. If it restarts, everything stays still for 20 minutes, or for two hours if it happens again.</p>
 <p class=n id=rest hidden></p></div>
 </section>
 <p class=n>Tap <b>Show</b> to keep one scene up. The switch decides if it joins the auto mix.</p>

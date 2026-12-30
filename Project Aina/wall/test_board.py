@@ -734,12 +734,29 @@ class T(unittest.TestCase):
             s.assertEqual(go(1,0),[4]*4); s.assertTrue(x.loop_up(("fun",1))); s.assertEqual(go(2,11),[1]); s.assertFalse(x.loop_up(("fun",2))); s.assertEqual(go(2,20),[]); s.assertEqual(go(2,30),[]); s.assertEqual(go(2,25),[4]*4); s.assertEqual(go(2,200),[])
             x.brief=True; s.assertEqual(go(3,100),[1]); s.assertEqual(x.due(),10); now[0]+=99; s.assertEqual(x.due(),0)
     def test_cover(s):
-        """An album cover is one still for a song, with the bar moved on now and then."""
-        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow=True; up=[]; x.ask=lambda **k:k["Command"].endswith("HttpGif") and up.append((now[0]-1e9,k["PicNum"]))
+        """A record turns with three pictures if there is room at once, and otherwise the cover stays a still. A new song is always news."""
+        from types import SimpleNamespace as N
+        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow=True; up=[]; x.counted_at=1e9; x.ask=lambda **k:k["Command"].endswith("HttpGif") and up.append((round(now[0]-1e9),k["PicNum"],k["PicSpeed"]))
+        art=lambda n:B.scene_art(N(track=dict(title=f"S{n}",artist="A",at=9,length=200,seen=now[0],playing=True),cover=B.Image.new("RGB",(64,64),(200,60,60))))
         with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"sleep",lambda _:None):
-            for n in range(210): x.show([B.Image.new("RGB",(64,64),(i,n//15,9)) for i in range(30)],("art",1)); now[0]+=1
-            s.assertEqual(up,[(0,1),(150,1)]); s.assertEqual((x.stay("art"),x.stay("clock"),x.stay("countdown")),(60,60,300))
-        s.assertEqual(B.Pixoo({}).credit,B.Pixoo.START)  # no rush of pictures at the start
+            one,two=art(1),art(2); s.assertEqual(len({one[n].tobytes() for n in (0,10,20)}),3)
+            for n in range(110): x.show(one,("art",1,"u1","S1",True)); now[0]+=1
+            s.assertEqual(up,[(0,3,500)]*3); s.assertEqual(x.motion(("art",1,"u1","S1",True)),"Moving"); s.assertEqual((x.stay("art"),x.stay("clock"),x.stay("countdown")),(120,60,300)); up.clear()
+            x.show(two,("art",1,"u2","S2",True)); s.assertEqual([u[1] for u in up],[3]*3); up.clear(); now[0]+=70; x.credit,x.counted_at=1,now[0]
+            for n in range(119): x.show(one,("art",3,"u1","S1",True)); now[0]+=1
+            s.assertEqual([u[1] for u in up],[1]); s.assertIn("Still this time",x.motion(("art",3,"u1","S1",True)))
+        s.assertEqual(B.Pixoo({}).credit,B.Pixoo.START)
+    def test_one_new_song(s):
+        """The new cover and the new title come at the same moment, so a song is never announced twice."""
+        b=s.b; b.cfg["refresh_token"]="x"; b.spotify.expires=time.time()+999; seen=[]; raw=io.BytesIO(); B.Image.new("RGB",(80,80),(9,9,200)).save(raw,"PNG")
+        song=lambda n:json.dumps({"is_playing":True,"progress_ms":5000,"item":{"name":f"S{n}","duration_ms":200000,"artists":[{"name":"A"}],"album":{"images":[{"url":f"http://i/{n}","width":300}]}}}).encode()
+        now=[1]
+        def fetch(url,*a,**k):
+            seen.append(b.playing_now())
+            return (200,raw.getvalue(),{}) if url.startswith("http://i/") else (200,song(now[0]),{})
+        with mock.patch.object(B,"fetch",fetch):
+            b.spotify.poll(); s.assertEqual(b.playing_now(),("S1","http://i/1")); now[0]=2; seen.clear(); b.spotify.poll()
+            s.assertEqual(set(seen),{("S1","http://i/1")}); s.assertEqual(b.playing_now(),("S2","http://i/2")); s.assertIsNotNone(b.spotify.cover)
     def test_saves_up(s):
         """A moving scene that cannot move yet shows one still, and saves up instead of sending more. Small news in it does not send it again."""
         x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow=True; up=[]; x.credit,x.counted_at=2,1e9; x.ask=lambda **k:k["Command"].endswith("HttpGif") and up.append((now[0]-1e9,k["PicNum"]))
@@ -758,7 +775,7 @@ class T(unittest.TestCase):
         """The host page says whether a scene moves, when it will, and why not."""
         x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.counted_at=1e9; f=("fun",1); s.assertEqual(x.motion(f),""); x.slow=True
         with mock.patch.object(B.time,"time",lambda:now[0]):
-            s.assertEqual(x.motion(("art",1)),"This one is a still picture"); x.credit=0; s.assertEqual(x.motion(f),"Starts moving in about 3 minutes"); now[0]+=90; s.assertEqual(x.motion(f),"Starts moving in about a minute"); now[0]+=60; s.assertEqual(x.motion(f),"Starts moving in a moment")
+            s.assertEqual(x.motion(("clock",1)),"This one is a still picture"); x.credit=0; s.assertEqual(x.motion(f),"Starts moving in about 3 minutes"); now[0]+=90; s.assertEqual(x.motion(f),"Starts moving in about a minute"); now[0]+=60; s.assertEqual(x.motion(f),"Starts moving in a moment")
             x.looped=x.scene=f; x.sent_at=now[0]; s.assertEqual(x.motion(f),"Moving"); x.quiet=f; s.assertIn("still",x.motion(f)); x.quiet=None
             x.falls=[(now[0],"x")]; s.assertIn("restarted",x.motion(f)); x.cfg["moves"]=False; s.assertEqual(x.motion(f),"")
             x.falls=[]; x.credit,x.counted_at,x.sent_at=0,now[0],0; s.assertGreater(x.due(),30); x.brief=True; s.assertEqual(x.due(),0)  # a goal may borrow
