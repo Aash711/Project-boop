@@ -568,6 +568,17 @@ class T(unittest.TestCase):
         with s.assertRaises(ValueError): b.show_wifi()
         c=lambda n,p:B.wifi_text({"wifi_name":n,"wifi_password":p}); s.assertEqual(c("Home","a;b\\c:d,e\"f"),'WIFI:T:WPA;S:Home;P:a\\;b\\\\c\\:d\\,e\\"f;;'); s.assertEqual((c("Open",""),c("","x")),("WIFI:T:nopass;S:Open;;",""))
         b.cfg.update(wifi_name="Home Net",wifi_password="sup3r-secret"); b.until=0; b.show_wifi(); s.assertEqual(b.view(),"wifi"); s.assertEqual(len(b.frames()),1); s.assertNotIn("sup3r",json.dumps(b.status())); B.scene_wifi(c("x"*20,"y"*50))
+    def test_lively(s):
+        """The plain scenes leave the auto mix once, and come back for good if the host wants them."""
+        cfg={**B.copy.deepcopy(B.SETTINGS),"off":["tennis"]}; s.assertTrue(B.liven(cfg)); s.assertEqual(set(cfg["off"]),{"tennis",*B.PLAIN}); cfg["off"]=[]; s.assertFalse(B.liven(cfg)); s.assertEqual(cfg["off"],[])
+        b=s.b; b.address="http://x"; b.cfg["lively"]=False; B.liven(b.cfg); seen=[]
+        for _ in range(80): b.until=0; b.direct(); seen.append(b.kind)
+        s.assertFalse(set(seen)&set(B.PLAIN),seen); s.assertGreater(seen.count("fun"),max(seen.count(k) for k in set(seen)-{"fun"}))
+        b.change({"mode":"scan"}); s.assertEqual(b.view(),"scan"); b.change({"mode":"auto"})
+        b.cfg["transit_key"]="k"
+        for t,want in ((8,1),(14,1),(3,0)):
+            with mock.patch.object(B.time,"localtime",lambda *a,h=t:time.struct_time((2027,5,8,h,0,0,5,128,1))): s.assertEqual(b.train_time(),bool(want)); s.assertFalse(b.rush())
+        with mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((2027,5,10,8,0,0,0,130,1))): s.assertTrue(b.rush())
     def test_trains(s):
         b=s.b; now=[1798560000.0]; iso=lambda m:time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(now[0]+m*60)); t=b.trains
         v=lambda name,aim,exp,way="N",line="Local Weekday":{"MonitoredVehicleJourney":{"LineRef":line,"DirectionRef":way,"MonitoredCall":{"StopPointName":name,"AimedDepartureTime":iso(aim),"ExpectedDepartureTime":exp and iso(exp)}}}
