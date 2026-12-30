@@ -131,7 +131,7 @@ Weather, planes and scores need no key.
 - **At 60%:** it can't join your Wi-Fi. It needs 2.4 GHz, and a name and password with only letters and numbers. If you give 2.4 GHz its own name, teach the Pi the new network *before* you change the router.
 - **At 80%:** it's on your Wi-Fi but can't reach Divoom. Restart it, and check that your router hasn't blocked it. Leave the firewall on.
 
-**The newer model is slower.** It takes about 1.5 seconds to receive each picture. The wall shows a still first, then a shorter loop of 10 pictures.
+**The newer model is slower.** It takes about 1.5 seconds to receive each picture, shows an hourglass until a loop is complete, and can restart itself when it is rushed. So the wall sends it single still pictures, with a rest after each. **Moving scenes** on the host page turns on short loops.
 
 ## 7. Bring in your guests
 
@@ -222,7 +222,7 @@ This was built in conversation with Claude Code: ideas and choices from us, code
 
 ## 13. What isn't tested yet
 
-- **The real Pixoo.** We are connecting it now. Brightness and colors may need tuning.
+- **The newer Pixoo 64 II over a long time.** It shows the wall's scenes, but it restarted itself when we sent too much. The gentler version is still being tried out.
 - **Real Caltrain times.** They need a 511 key.
 - **A room full of guests.** Tested with pretend phones only.
 

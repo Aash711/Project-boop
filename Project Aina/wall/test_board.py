@@ -486,8 +486,22 @@ class T(unittest.TestCase):
                 s.b.cache=None
         t=[threading.Thread(target=look) for _ in range(8)]; [x.start() for x in t]; [x.join() for x in t]; s.assertEqual(bad,[])
     def test_slow_stay(s):
-        b=s.b; b.cfg["seconds"]=20; b.start("trippy"); s.assertLess(b.until-time.time(),21); b.pixoo.door=B.Pixoo.DOORS[1]; b.start("trippy"); s.assertGreater(b.until-time.time(),58)
-        now=b.scene(); s.assertTrue(b.wanted(now)); b.start("clock"); s.assertFalse(b.wanted(now))
+        b=s.b; b.cfg["seconds"]=20; b.start("trippy"); s.assertLess(b.until-time.time(),21); s.assertFalse(b.status()["slow"]); b.pixoo.slow=True; b.start("trippy"); s.assertTrue(40<b.until-time.time()<46)
+        b.change({"loops":True}); s.assertTrue(b.status()["loops"] and b.status()["slow"]); b.start("trippy"); s.assertGreater(b.until-time.time(),118)
+    def test_restart(s):
+        """The Pixoo restarts itself: wait, give it a moment, then send brightness and picture again."""
+        b=s.b; b.cfg["pixoo"]="10.0.0.25"; b.start("trippy"); did=[]; b.pixoo.slow=True; n=[0]
+        def cmd(**k):
+            did.append(k["Command"].split("/")[1]); n[0]+=1
+            if 4<n[0]<8: raise ConnectionResetError("closed")
+        def nap(t):
+            did.append(t)
+            if len(did)>40: raise SystemExit
+        real=time.time; off=[0]
+        with mock.patch.object(b.pixoo,"command",cmd),mock.patch.object(B.time,"sleep",lambda t:(off.__setitem__(0,off[0]+t),nap(t))),mock.patch.object(B.time,"time",lambda:real()+off[0]),mock.patch("builtins.print"):
+            with s.assertRaises(SystemExit): b.pixoo_loop()
+        s.assertEqual(did[:4],["OnOffScreen","SetBrightness","ResetHttpGifId","SendHttpGif"]); bad=[i for i,d in enumerate(did) if d==15]; s.assertEqual(len(bad),3)
+        k=did.index(10); s.assertEqual(did[k-2:k],["OnOffScreen","SetBrightness"]); s.assertEqual(did[k+1:k+3],["ResetHttpGifId","SendHttpGif"]); s.assertEqual(b.pixoo.error,"")
     def test_wifi(s):
         b=s.b
         with s.assertRaises(ValueError): b.show_wifi()
@@ -587,20 +601,25 @@ class P(unittest.TestCase):
         import socket
         k=socket.socket(); k.bind(("127.0.0.1",0)); shut=k.getsockname()[1]; k.close()
         for q in (mock.patch.object(B.Pixoo,"DOORS",(f":{shut}/post",f":{v.server_port}/divoom_api")),mock.patch("builtins.print")): q.start(); s.addCleanup(q.stop)
-        return B.Pixoo({"animate":True,"pixoo":"127.0.0.1"}),got,code
+        return B.Pixoo({"animate":True,"loops":False,"pixoo":"127.0.0.1"}),got,code
     def test_new_model(s):
         x,got,code=s.new_model(); c=[Image.new("RGB",(64,64),(n,2,3)) for n in range(30)]; s.assertFalse(x.slow)
         x.light(True,80); s.assertTrue(x.slow); s.assertEqual([g["Command"] for g in got],["Channel/OnOffScreen","Channel/SetBrightness"]); got.clear()
-        s.assertTrue(x.show(c,"fun")); g=[k for k in got if k["Command"]=="Draw/SendHttpGif"]; s.assertEqual([(k["PicNum"],k["PicOffset"],k["PicSpeed"]) for k in g],[(1,0,1000)]+[(10,n,300) for n in range(10)])
-        got.clear(); x.sent_at-=100; s.assertFalse(x.show(c[1:],"fun")); x.sent_at-=30; s.assertTrue(x.show(c[1:],"fun")); s.assertEqual(len(got),11)
-        got.clear(); s.assertTrue(x.show([c[0]]*30,"qr")); s.assertEqual([k.get("PicNum") for k in got],[None,1,None,1])
-        got.clear(); left=[3]
-        def wanted(): left[0]-=1; return left[0]>0
-        s.assertFalse(x.show(c,"fun",wanted=wanted)); s.assertIsNone(x.scene); s.assertEqual(len(got),2+1+3); s.assertTrue(x.show(c,"fun"))
+        now=[1e9]; t=mock.patch.object(B.time,"time",lambda:now[0]); t.start(); s.addCleanup(t.stop)
+        import base64
+        sent=lambda:[(g["PicNum"],g["PicSpeed"],base64.b64decode(g["PicData"])[0]) for g in got if g["Command"]=="Draw/SendHttpGif"]
+        s.assertTrue(x.show(c,("fun",1))); s.assertEqual(sent(),[(1,1000,15)]); s.assertFalse(x.show(c,("trippy",1))); now[0]+=5; s.assertTrue(x.show(c,("trippy",1)))  # a rest first, even for a new scene
+        now[0]+=19; s.assertFalse(x.show(c,("trippy",1))); now[0]+=1; s.assertTrue(x.show(c,("trippy",1))); now[0]+=20; s.assertTrue(x.show(c,("trippy",1))); s.assertEqual([k[2] for k in sent()],[15,15,25,5])
+        got.clear(); same=[c[3]]*30; now[0]+=20; s.assertTrue(x.show(same,("qr",)))
+        for _ in range(90): now[0]+=1; s.assertFalse(x.show(same,("qr",)))
+        x.show(c,("spin",1)); s.assertEqual(sent()[-1][2],29); got.clear(); now[0]+=20
+        x.cfg["loops"]=True; s.assertEqual((x.stay("house"),x.stay("clock")),(120,45)); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(8,400)]*8)
+        for _ in range(200): now[0]+=1; s.assertFalse(x.show(c[1:],("house",1)))
         code[0]=1
-        with s.assertRaises(RuntimeError): x.show(c,"sky")
-        code[0]=0; s.assertTrue(x.show(c,"sky")); x.cfg["pixoo"]="127.0.0.2"
-        with mock.patch.object(B,"fetch",side_effect=urllib.error.URLError(ConnectionRefusedError(111,"refused"))),s.assertRaises(urllib.error.URLError): x.show(c,"x")
+        with s.assertRaises(RuntimeError): x.show(c,("sky",))
+        code[0]=0; s.assertTrue(x.show(c,("sky",))); now[0]+=9; x.cfg["pixoo"]="127.0.0.2"
+        with mock.patch.object(B,"fetch",side_effect=urllib.error.URLError(ConnectionRefusedError(111,"refused"))),s.assertRaises(urllib.error.URLError): x.show(c,("x",))
+        s.assertTrue(x.slow)
         s.assertIsNone(x.door)
     def test_ip(s): s.assertEqual([B.home_ip(i) for i in("10.0.0.5 ","8.8.8.8","127.0.0.1","x/y")],["10.0.0.5",None,None,None])
 class C(unittest.TestCase):
