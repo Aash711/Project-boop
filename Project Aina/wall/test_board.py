@@ -590,6 +590,7 @@ class T(unittest.TestCase):
         real=time.time; off=[0]
         with mock.patch.object(b.pixoo,"command",cmd),mock.patch.object(B.time,"sleep",lambda t:(off.__setitem__(0,off[0]+t),nap(t))),mock.patch.object(B.time,"time",lambda:real()+off[0]),mock.patch("builtins.print"):
             with s.assertRaises(SystemExit): b.pixoo_loop()
+        s.assertEqual(did[:4],["OnOffScreen",2,"SetBrightness",2]); did=[d for d in did if d!=2]  # one thing at a time
         s.assertEqual(did[:4],["OnOffScreen","SetBrightness","ResetHttpGifId","SendHttpGif"]); bad=[i for i,d in enumerate(did) if d==15]; s.assertEqual(len(bad),3)
         k=did.index(10); s.assertEqual(did[k-2:k],["OnOffScreen","SetBrightness"]); s.assertEqual(did[k+1:k+3],["ResetHttpGifId","SendHttpGif"]); s.assertEqual(b.pixoo.error,"")
     def test_wifi(s):
@@ -597,6 +598,14 @@ class T(unittest.TestCase):
         with s.assertRaises(ValueError): b.show_wifi()
         c=lambda n,p:B.wifi_text({"wifi_name":n,"wifi_password":p}); s.assertEqual(c("Home","a;b\\c:d,e\"f"),'WIFI:T:WPA;S:Home;P:a\\;b\\\\c\\:d\\,e\\"f;;'); s.assertEqual((c("Open",""),c("","x")),("WIFI:T:nopass;S:Open;;",""))
         b.cfg.update(wifi_name="Home Net",wifi_password="sup3r-secret"); b.until=0; b.show_wifi(); s.assertEqual(b.view(),"wifi"); s.assertEqual(len(b.frames()),1); s.assertNotIn("sup3r",json.dumps(b.status())); B.scene_wifi(c("x"*20,"y"*50))
+    def test_no_rush(s):
+        """No command right after a picture, and no picture at all when the wall is switched on at night."""
+        x=B.Pixoo({"animate":True,"moves":False,"pixoo":"h"}); x.slow,x.lit,x.level=True,True,80; now=[1e9]; sent=[]; x.command=lambda **k:sent.append(k["Command"])
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"sleep"):
+            x.show([Image.new("RGB",(64,64),(9,9,9))],("clock",)); sent.clear(); now[0]+=1; x.light(True,26); s.assertEqual(sent,[]); now[0]+=4; x.light(True,26); s.assertEqual(sent,["Channel/SetBrightness"])
+        b=s.b; b.cfg["routine"]=True
+        with mock.patch.object(b,"night",lambda:True):
+            b.seed=0; b.kind="clock"; b.direct(); s.assertEqual(b.view(),"off"); b.kind="clock"; b.direct(); s.assertEqual(b.view(),"goodnight")
     def test_lively(s):
         """The plain scenes leave the auto mix once, and come back for good if the host wants them."""
         cfg={**B.copy.deepcopy(B.SETTINGS),"off":["tennis"]}; s.assertTrue(B.liven(cfg)); s.assertEqual(set(cfg["off"]),{"tennis",*B.PLAIN}); cfg["off"]=[]; s.assertFalse(B.liven(cfg)); s.assertEqual(cfg["off"],[])

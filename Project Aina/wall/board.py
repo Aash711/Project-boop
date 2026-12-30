@@ -10,7 +10,7 @@ Images are sent to the Pixoo over Wi-Fi. A home-made board can fetch /frame.rgb
 instead: 64*64*3 bytes, RGB, top-left first.
 Needs: sudo apt install python3-pil
 """
-import base64, calendar, copy, csv, datetime, getpass, gzip, hashlib, hmac, io, ipaddress, json, math, os, random, re, secrets, shutil, socket, sys, tempfile, threading, time, unicodedata, zipfile, zoneinfo
+import base64, calendar, copy, csv, datetime, getpass, gzip, hashlib, hmac, io, ipaddress, json, math, os, random, re, secrets, shutil, signal, socket, sys, tempfile, threading, time, unicodedata, zipfile, zoneinfo
 import http.client, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageStat
@@ -5871,6 +5871,7 @@ class Pixoo:
     # While loops are allowed, everything goes slowly: a loop stays five minutes, a still one minute, and neither is sent again meanwhile.
     HOLD, PAUSE, SETTLE, QUIET = 300, 60, 10, .035
     MOVING = ("house", "trippy", "fun", "dates", "photos", "art")
+    BREATH = 2  # seconds between two commands in a row
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
     def __init__(self, cfg):
@@ -5878,6 +5879,7 @@ class Pixoo:
         self.lit, self.level, self.looked_at, self.door = None, None, 0, None
         self.slow, self.turn = False, 0
         self.falls, self.since, self.sent_count, self.was, self.now, self.noted = [], None, 0, "", {}, time.time()
+        self.busy = threading.Lock()  # held while a picture is on its way
         self.quiet = None  # a scene that hardly moves goes up as a still
         self.heard_at, self.channel, self.put_back = 0, None, 0
 
@@ -5977,22 +5979,31 @@ class Pixoo:
 
     def light(self, on, level):
         """Screen on or off, and how bright. Only sent when it changes."""
+        if self.slow and time.time() - self.sent_at < self.REST[self.care]:
+            return  # right after a picture, one more command can be too much for it; there is another chance in a second
         if on != self.lit:
             self.command(Command="Channel/OnOffScreen", OnOff=int(on))
             self.lit, self.scene = on, None
+            self.breathe()
         if on and level != self.level:
             self.command(Command="Channel/SetBrightness", Brightness=level)
             self.level = level
+            self.breathe()
+
+    def breathe(self):
+        if self.slow:
+            time.sleep(self.BREATH)
 
     def upload(self, frames, ms=None):
         ms = ms or getattr(frames, "ms", STEP_MS)
         self.channel = None  # look again once this is up
         # Without a reset, the Pixoo stops responding after about 300 images.
-        self.command(Command="Draw/ResetHttpGifId")
-        for n, im in enumerate(frames):  # never stop halfway: that leaves the Pixoo loading for ever
-            self.command(Command="Draw/SendHttpGif", PicNum=len(frames), PicWidth=64, PicOffset=n, PicID=1,
-                         PicSpeed=ms, PicData=base64.b64encode(im.tobytes()).decode())
-            self.sent_count += 1
+        with self.busy:
+            self.command(Command="Draw/ResetHttpGifId")
+            for n, im in enumerate(frames):  # never stop halfway: that leaves the Pixoo loading for ever
+                self.command(Command="Draw/SendHttpGif", PicNum=len(frames), PicWidth=64, PicOffset=n, PicID=1,
+                             PicSpeed=ms, PicData=base64.b64encode(im.tobytes()).decode())
+                self.sent_count += 1
 
     def show_gently(self, frames, scene):
         """For the newer model: one still, then another moment of the same scene now and then."""
@@ -6371,7 +6382,10 @@ class Board:
                 save(self.cfg)
             if self.night() and not pressing and not self.focus and self.kind != "focusdone" and not any(q[0] == "focusdone" for q in self.queue):
                 if self.kind not in ("goodnight", "off"):
-                    self.start("goodnight", 60)
+                    if self.seed:
+                        self.start("goodnight", 60)
+                    else:  # the wall was only just switched on, in the middle of the night
+                        self.start("off", 86400)
                 elif self.kind == "goodnight" and now > self.until:
                     self.start("off", 86400)
                 return
@@ -7262,6 +7276,7 @@ class Board:
             time.sleep(1)
 
     def pixoo_loop(self):
+        self.direct()  # know what belongs up before saying the first word
         wait, misses = 1, 0
         while True:
             try:
@@ -8000,6 +8015,10 @@ def run():
         print("No Pixoo set yet, so this only shows the live view.", flush=True)
     for loop in loops:
         threading.Thread(target=loop, daemon=True).start()
+    def leave(*_):  # an update or a shutdown: let the picture that is on its way arrive first
+        board.pixoo.busy.acquire(timeout=20)
+        os._exit(0)
+    signal.signal(signal.SIGTERM, leave)
     ip = own_ip()
     board.find_address()
     print(f"Running.\n  You:    http://{ip or '<this Pi>'}:{PORT}   PIN {cfg['pin'] if sys.stdout.isatty() else '(the one from setup)'}\n  Guests: http://{ip or '<this Pi>'}:{PORT}/g", flush=True)
