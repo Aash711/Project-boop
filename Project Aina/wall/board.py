@@ -5089,7 +5089,7 @@ def scene_ganesh():
     gold, skin, shade = (255, 205, 60), (246, 172, 130), (222, 140, 104)
 
     def paint(im, d, i, turn):
-        rays(d, i, 32, 28, (255, 204, 104))
+        rays(d, i, 32, 28, (222, 52, 48))
         for x in range(1, 64, 5):  # marigolds
             y = 3 + 3 * math.sin(x / 63 * math.pi * 3) ** 2
             d.ellipse((x - 2, y - 2, x + 2, y + 2), fill=((255, 120, 20), (255, 210, 40))[x // 5 % 2])
@@ -5101,12 +5101,12 @@ def scene_ganesh():
                 d.ellipse((x - 8, 21, x + 8, 39), fill=shade)
                 d.ellipse((x - 5, 24, x + 5, 36), fill=(255, 200, 170))
             d.polygon([(23, 20), (41, 20), (37, 12), (32, 7), (27, 12)], fill=gold)  # crown
-            d.rectangle((22, 19, 42, 21), fill=(230, 60, 60))
+            d.rectangle((22, 19, 42, 21), fill=(255, 130, 30))
             for x in (26, 32, 38):
                 d.point((x, 20), fill=WHITE)
             d.ellipse((30, 12, 34, 16), fill=(230, 60, 90))
             d.ellipse((21, 19, 43, 41), fill=skin)
-            d.rectangle((23, 20, 41, 21), fill=(230, 60, 60))
+            d.rectangle((23, 20, 41, 21), fill=(255, 130, 30))
             d.line((28, 24, 36, 24), fill=WHITE)  # tilak
             d.line((32, 23, 32, 27), fill=(220, 40, 60))
             for x in (26, 38):
@@ -5124,13 +5124,13 @@ def scene_ganesh():
         moved(im, 4 * math.sin(turn), -1 - 2 * math.cos(turn * 2), ganesh)
         for n in range(12):  # petals
             x, y = (n * 23 + 5) % 64 + 3 * math.sin(turn + n), (n * 19 + i * 54 // FRAMES) % 54
-            d.rectangle((x, y, x + 1, y + 1), fill=((230, 50, 80), (255, 236, 130))[n % 2])
+            d.rectangle((x, y, x + 1, y + 1), fill=((255, 150, 40), (255, 236, 130))[n % 2])
         d.rectangle((3, 50, 15, 52), fill=gold)  # modaks on a plate
         for x in (5, 9, 13):
             d.polygon([(x - 2, 49), (x + 2, 49), (x, 44)], fill=CREAM)
         diya(d, 54, 53, i)
         caption(d, i, "GANPATI BAPPA", "MORYA!")
-    return animate(gradient((246, 130, 50), (250, 160, 80)), paint)
+    return animate(gradient((150, 16, 34), (190, 30, 40)), paint)
 
 
 def scene_raksha():
