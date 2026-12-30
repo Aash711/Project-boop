@@ -486,8 +486,27 @@ class T(unittest.TestCase):
                 s.b.cache=None
         t=[threading.Thread(target=look) for _ in range(8)]; [x.start() for x in t]; [x.join() for x in t]; s.assertEqual(bad,[])
     def test_slow_stay(s):
-        b=s.b; b.cfg["seconds"]=20; b.start("trippy"); s.assertLess(b.until-time.time(),21); s.assertFalse(b.status()["slow"]); b.pixoo.slow=True; b.start("trippy"); s.assertTrue(40<b.until-time.time()<46)
-        b.change({"loops":True}); s.assertTrue(b.status()["loops"] and b.status()["slow"]); b.start("trippy"); s.assertGreater(b.until-time.time(),118)
+        b=s.b; b.cfg["every"]=20; b.start("trippy"); s.assertLess(b.until-time.time(),21); s.assertFalse(b.status()["slow"]); b.pixoo.slow=True; b.cfg["every"]=15; b.start("trippy"); s.assertTrue(14<b.until-time.time()<16)
+        b.change({"loops":True}); s.assertTrue(b.status()["loops"] and b.status()["slow"]); b.start("trippy"); s.assertGreater(b.until-time.time(),58); b.change({"every":3}); s.assertEqual(b.cfg["every"],15); b.change({"every":120}); s.assertEqual(b.status()["every"],120)
+        b.pixoo.falls=[(time.time(),"restarted")]*2; b.cfg["every"]=15; b.start("trippy"); s.assertTrue(29<b.until-time.time()<31)  # calmer for a while after restarts, and no loops
+    def test_one_scene(s):
+        """A scene picked by hand stays, and is not sent over and over."""
+        b=s.b; now=[time.time()]; p=b.pixoo; p.slow=True; n=[]
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(p,"command",lambda **k:n.append(k["Command"])):
+            b.change({"mode":"match"})
+            for _ in range(600): b.direct(); p.show(b.frames(),b.scene()); now[0]+=1
+        s.assertEqual(b.view(),"match"); s.assertLessEqual(n.count("Draw/SendHttpGif"),600//20+2)
+    def test_careful(s):
+        x=B.Pixoo({"animate":True,"loops":True,"pixoo":"h"}); x.slow,x.level=True,80; now=[1e9]; sent=[]; x.command=lambda **k:sent.append(k)
+        import base64
+        white=Image.new("RGB",(64,64),(255,255,255)); dark=Image.new("RGB",(64,64),(40,0,0)); shine=lambda:base64.b64decode(sent[-1]["PicData"])[0]/255*.8
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch("builtins.print") as said:
+            s.assertTrue(x.show([white],("a",))); s.assertAlmostEqual(shine(),.45,2); now[0]+=30; x.show([dark],("b",)); s.assertEqual(base64.b64decode(sent[-1]["PicData"]),dark.tobytes())
+            x.since=now[0]-600; x.fell(ConnectionResetError()); s.assertEqual((x.care,x.health()["falls"],x.health()["last"][1],x.moving("house")),(1,1,"restarted",False)); s.assertIn("after 10 min and",said.call_args[0][0]); s.assertIn("after b (1 pictures",said.call_args[0][0])
+            now[0]+=9; x.show([white],("c",)); s.assertAlmostEqual(shine(),.30,2)
+            for e in (urllib.error.URLError(ConnectionRefusedError()),urllib.error.URLError(OSError(113,"No route")),TimeoutError()): x.since=now[0]; x.fell(e)
+            s.assertEqual([w for _,w in x.falls],["restarted","restarted","dropped off the Wi-Fi","dropped off the Wi-Fi"]); s.assertEqual((x.care,x.stay("clock")),(3,60)); json.dumps(x.health())
+            now[0]+=7300; s.assertEqual((x.care,x.health()["falls"]),(0,4)); now[0]+=86400; s.assertEqual(x.health()["falls"],0)
     def test_one_piece(s):
         """A picture's headers and body leave in one go, and a hang-up is told apart from no answer."""
         import socket
@@ -543,7 +562,7 @@ class T(unittest.TestCase):
         was=B.copy.deepcopy(b.cfg)
         for cfg in ({"leaving":[1]},{"notes":[{"id":1}]},{"packages":["x"]},{"taken":{n[0]:5}},{"years":{"2026":3,"2027":3}},{"wake":"zz:zz","notes":[{"text":1}]}): 
             s.assertRaises(ValueError,b.restore,pack(cfg)); s.assertEqual(b.cfg,was)
-        b.restore(pack({"mode":"nope","pin":"1","seconds":"x","unknown":1,"message":"ok"})); s.assertEqual((b.cfg["mode"],b.cfg["pin"],b.cfg["seconds"],b.cfg["message"]),("auto","9999",30,"ok")); s.assertNotIn("unknown",b.cfg)
+        b.restore(pack({"mode":"nope","pin":"1","every":"x","unknown":1,"message":"ok"})); s.assertEqual((b.cfg["mode"],b.cfg["pin"],b.cfg["every"],b.cfg["message"]),("auto","9999",15,"ok")); s.assertNotIn("unknown",b.cfg)
         big=io.BytesIO(); Image.new("RGB",(500,500)).save(big,"PNG"); s.assertIn("2 could not",b.restore(pack({},{"photos/../../evil.png":b"x","photos/1-aaaaaaaa.png":b"junk","photos/2-aaaaaaaa.png":big.getvalue(),"evil.txt":b"x"}))); s.assertEqual(len(B.photos()),4); s.assertEqual([x for x in os.listdir(B.MEDIA) if x.endswith("tmp")],[])
         v=ThreadingHTTPServer(("127.0.0.1",0),B.handler(b)); threading.Thread(target=v.serve_forever,daemon=True).start(); s.addCleanup(v.server_close); s.addCleanup(v.shutdown); u=f"http://127.0.0.1:{v.server_port}"; H={"X-Pin":"9999"}
         o=lambda p,d=None,h=H:urllib.request.urlopen(urllib.request.Request(u+p,d,h))
@@ -616,21 +635,21 @@ class P(unittest.TestCase):
         now=[1e9]; t=mock.patch.object(B.time,"time",lambda:now[0]); t.start(); s.addCleanup(t.stop)
         import base64
         sent=lambda:[(g["PicNum"],g["PicSpeed"],base64.b64decode(g["PicData"])[0]) for g in got if g["Command"]=="Draw/SendHttpGif"]
-        s.assertTrue(x.show(c,("fun",1))); s.assertEqual(sent(),[(1,1000,15)]); s.assertFalse(x.show(c,("trippy",1))); now[0]+=5; s.assertTrue(x.show(c,("trippy",1)))  # a rest first, even for a new scene
-        now[0]+=19; s.assertFalse(x.show(c,("trippy",1))); now[0]+=1; s.assertTrue(x.show(c,("trippy",1))); now[0]+=20; s.assertTrue(x.show(c,("trippy",1))); s.assertEqual([k[2] for k in sent()],[15,15,25,5])
+        s.assertTrue(x.show(c,("fun",1))); s.assertEqual(sent(),[(1,1000,15)]); s.assertFalse(x.show(c[1:],("trippy",1))); now[0]+=5; s.assertFalse(x.show(c,("trippy",1))); s.assertEqual(x.scene,("trippy",1))  # a rest first, and nothing to send if it is up already
+        now[0]+=14; s.assertFalse(x.show(c,("trippy",1))); now[0]+=1; s.assertTrue(x.show(c,("trippy",1))); now[0]+=20; s.assertTrue(x.show(c,("trippy",1))); s.assertEqual([k[2] for k in sent()],[15,25,5])
         got.clear(); same=[c[3]]*30; now[0]+=20; s.assertTrue(x.show(same,("qr",)))
         for _ in range(90): now[0]+=1; s.assertFalse(x.show(same,("qr",)))
         x.show(c,("spin",1)); s.assertEqual(sent()[-1][2],29); got.clear(); now[0]+=20
-        x.cfg["loops"]=True; s.assertEqual((x.stay("house"),x.stay("clock")),(120,45)); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(8,400)]*8)
+        x.cfg["loops"]=True; s.assertEqual((x.stay("house"),x.stay("clock")),(60,15)); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(8,400)]*8)
         for _ in range(200): now[0]+=1; s.assertFalse(x.show(c[1:],("house",1)))
         code[0]=1; got.clear()
         with mock.patch.object(B.time,"sleep") as nap,s.assertRaises(RuntimeError): x.show(c,("sky",))
         s.assertEqual((len(got),[k.args[0] for k in nap.call_args_list]),(3,[1,2])); got.clear()
         with mock.patch.object(B.time,"sleep",lambda t:code.__setitem__(0,0)): s.assertTrue(x.show(c,("sky",)))  # refused once, then fine
         s.assertEqual([k["Command"][5:] for k in got],["ResetHttpGifId","ResetHttpGifId","SendHttpGif"]); now[0]+=9; code[0]=1
-        with mock.patch.object(B.time,"sleep"),s.assertRaises(RuntimeError): x.show(c,("sky2",))
-        code[0]=0; s.assertTrue(x.show(c,("sky2",))); now[0]+=9; x.cfg["pixoo"]="127.0.0.2"
-        with mock.patch.object(B,"post_whole",side_effect=urllib.error.URLError(ConnectionRefusedError(111,"refused"))),s.assertRaises(urllib.error.URLError): x.show(c,("x",))
+        with mock.patch.object(B.time,"sleep"),s.assertRaises(RuntimeError): x.show(c[4:],("sky2",))
+        code[0]=0; s.assertTrue(x.show(c[4:],("sky2",))); now[0]+=9; x.cfg["pixoo"]="127.0.0.2"
+        with mock.patch.object(B,"post_whole",side_effect=urllib.error.URLError(ConnectionRefusedError(111,"refused"))),s.assertRaises(urllib.error.URLError): x.show(c[8:],("x",))
         s.assertTrue(x.slow)
         s.assertIsNone(x.door)
     def test_ip(s): s.assertEqual([B.home_ip(i) for i in("10.0.0.5 ","8.8.8.8","127.0.0.1","x/y")],["10.0.0.5",None,None,None])

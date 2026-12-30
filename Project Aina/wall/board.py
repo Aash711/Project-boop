@@ -13,7 +13,7 @@ Needs: sudo apt install python3-pil
 import base64, calendar, copy, datetime, getpass, gzip, hashlib, hmac, io, ipaddress, json, math, os, random, re, secrets, shutil, socket, sys, tempfile, threading, time, unicodedata, zipfile, zoneinfo
 import http.client, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageStat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "config.json")
@@ -55,7 +55,7 @@ SETTINGS = {"mode": "auto", "flight": "", "lat": None, "lon": None,
             "trash_day": None, "bins": {}, "trash_done": "", "trash_late": "", "packages": [], "leaving": [], "taken": {}, "cricket": ["India", "India Women"], "notes": [], "years": {},
             "wheels": ["Dinner: Biryani, Tacos, Pizza, Sushi, Pasta, Dosa", f"Dishes: {', '.join(OURS['names'])}", f"Movie pick: {', '.join(OURS['names'])}"],
             "wake": "07:00", "wake_weekend": "08:30", "sleep": "23:30", "routine": True, "bright": 80, "giphy_key": "",
-            "topics": ["funny animals", "cute dog", "pixel art", "cozy", "football goal", "formula 1"], "seconds": 30, "guests": True, "approve": True,
+            "topics": ["funny animals", "cute dog", "pixel art", "cozy", "football goal", "formula 1"], "every": 15, "guests": True, "approve": True,
             "scores": [], "pin": "",
             "wifi_name": "", "wifi_password": "", "transit_key": "", "station": OURS["station"], "trains": "both", "backed_up": "", "dark": False}
 CODES = {"host": "hostcode", "wifi": "wifi"}  # codes that show for a minute. The host one still asks for the PIN.
@@ -5571,7 +5571,9 @@ class Pixoo:
     DOORS = ("/post", ":9000/divoom_api")
     # The newer one needs about 1.5 seconds for each picture, shows an hourglass until a loop is complete, and
     # restarts itself when it is rushed. So it gets stills, with a rest after each; short loops only if the host asks.
-    REST, NEXT, LOOP = 4, 20, 8
+    # Every restart makes the wall more careful for the next two hours: longer rests and less light, as light is power.
+    LOOP, NEXT, CAREFUL = 8, 20, 7200
+    REST, EVERY, LIGHT = (4, 8, 15, 30), (15, 20, 30, 60), (0.45, 0.30, 0.22, 0.16)
     MOVING = ("house", "trippy", "fun", "dates", "photos")
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
@@ -5579,13 +5581,37 @@ class Pixoo:
         self.cfg, self.sent, self.sent_at, self.scene, self.error = cfg, None, 0, None, ""
         self.lit, self.level, self.looked_at, self.door = None, None, 0, None
         self.slow, self.turn = False, 0
+        self.falls, self.since, self.sent_count, self.was = [], None, 0, ""
+
+    @property
+    def care(self):
+        return min(3, sum(time.time() - at < self.CAREFUL for at, _ in self.falls))
+
+    def fell(self, e):
+        """Note that the Pixoo went away, and what it was doing, so that a pattern shows."""
+        now, why = time.time(), "restarted" if isinstance(getattr(e, "reason", e), ConnectionError) else "dropped off the Wi-Fi"
+        self.falls = [f for f in self.falls if now - f[0] < 86400][-99:] + [(now, why)]
+        up = f"{(now - self.since) / 60:.0f} min" if self.since else "no time"
+        print(f"pixoo: {why} after {up} and {self.sent_count} pictures, {now - self.sent_at:.0f}s after {self.was or 'nothing'}. Careful level {self.care}", flush=True)
+        self.since, self.sent_count = None, 0
+
+    def health(self):
+        return {"up": self.since and time.time() - self.since, "falls": len([1 for at, _ in self.falls if time.time() - at < 86400]),
+                "last": self.falls[-1] if self.falls else None, "care": self.care}
+
+    def dim(self, frames, kind):
+        """Very bright pictures draw a lot of power, and a weak charger then lets the Pixoo restart."""
+        load = max(sum(ImageStat.Stat(f).mean) / 765 for f in frames) * (self.level or 100) / 100
+        most = self.LIGHT[self.care]
+        self.was = f"{kind} ({len(frames)} pictures, {min(load, most):.0%} light)"
+        return frames if load <= most else [f.point(lambda v: round(v * most / load)) for f in frames]
 
     def moving(self, kind):
-        return self.cfg["loops"] and kind in self.MOVING
+        return self.cfg["loops"] and kind in self.MOVING and not self.care
 
     def stay(self, kind):
         """The least time a scene needs on the newer model, in seconds."""
-        return (120 if self.moving(kind) else 45) if self.slow else 0
+        return (60 if self.moving(kind) else self.EVERY[self.care]) if self.slow else 0
 
     def command(self, **body):
         """The newer model now and then refuses a command or hangs up for no reason, so ask it again calmly."""
@@ -5619,6 +5645,7 @@ class Pixoo:
                 why = str(reply.get("ReturnMessage") or "")[:60] if isinstance(reply, dict) else ""
                 raise Refused(f"The Pixoo refused {body['Command']} ({code}, {result}{', ' + why if why else ''})")
             if not self.door:
+                self.since = time.time()
                 print("pixoo: connected" + (" (the newer model)" if door == self.DOORS[1] else ""), flush=True)
             self.door, self.slow = door, door == self.DOORS[1]
             return
@@ -5640,28 +5667,36 @@ class Pixoo:
         for n, im in enumerate(frames):  # never stop halfway: that leaves the Pixoo loading for ever
             self.command(Command="Draw/SendHttpGif", PicNum=len(frames), PicWidth=64, PicOffset=n, PicID=1,
                          PicSpeed=ms, PicData=base64.b64encode(im.tobytes()).decode())
+            self.sent_count += 1
 
     def show_gently(self, frames, scene):
         """For the newer model: one still, then another moment of the same scene now and then."""
         now, fresh = time.time(), scene != self.scene
         age = now - self.sent_at
-        if age < self.REST:
+        if age < self.REST[self.care]:
             return False
         if self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"]:
             raw = hashlib.sha256(b"".join(f.tobytes() for f in frames)).digest()
+            if fresh and raw == self.sent and age < 900:
+                self.scene = scene
+                return False
             if not (fresh or (raw != self.sent and age >= 240) or age >= 900):
                 return False
             step = -(-len(frames) // self.LOOP)
-            self.upload(list(frames[::step]), getattr(frames, "ms", STEP_MS) * step)
+            self.upload(self.dim(list(frames[::step]), scene[0]), getattr(frames, "ms", STEP_MS) * step)
         else:
             turn = 0 if fresh else self.turn + 1
             at = 1 if scene[0] == "spin" else self.MOMENTS[turn % len(self.MOMENTS)]  # a wheel has to end on the winner
             still = frames[min(len(frames) - 1, int(len(frames) * at))]
             raw = hashlib.sha256(still.tobytes()).digest()
-            if not (fresh or age >= self.NEXT and raw != self.sent or age >= 600):
-                self.turn = turn if age >= self.NEXT else self.turn
+            pause, same = max(self.NEXT, 2 * self.REST[self.care]), raw == self.sent
+            if fresh and same and age < 180:  # it is up already
+                self.scene, self.turn = scene, 0
                 return False
-            self.upload([still], 1000)  # with a longer time, the next picture would have to wait
+            if not (fresh or age >= pause and not same or age >= 180):
+                self.turn = turn if age >= pause else self.turn
+                return False
+            self.upload(self.dim([still], scene[0]), 1000)  # with a longer time, the next picture would have to wait
             self.turn = turn
         self.sent, self.sent_at, self.scene, self.error = raw, time.time(), scene, ""
         return True
@@ -5879,7 +5914,7 @@ class Board:
         if kind == "house":
             dark = self.weather.now()["night"]
             self.caper = self.dice.choices(CAPERS, (4, 0 if dark else 3, 2 if dark else .4, 1, 2, 3))[0]
-        self.until = time.time() + (seconds or max(self.cfg["seconds"], self.pixoo.stay(kind)))
+        self.until = time.time() + (seconds or max(self.cfg["every"], self.pixoo.stay(kind)))
         self.wake.set()
 
     # The daily routine
@@ -5945,7 +5980,7 @@ class Board:
                     self.start("leave", 600)
                 return
             if self.kind == "leave":
-                self.until = min(self.until, now + self.cfg["seconds"]) if alert else 0
+                self.until = min(self.until, now + self.cfg["every"]) if alert else 0
             guest = self.queue or self.extra is not None and now < self.until
             if timer and self.focus and (timer[0] == "focus" or not guest):  # guests wait for the break
                 if self.kind != "focus" or now > self.until:
@@ -5968,7 +6003,7 @@ class Board:
             mode = self.cfg["mode"]
             if mode != "auto":
                 if self.kind != mode or now > self.until:
-                    self.start(mode)
+                    self.start(mode, None if mode in VARIED else 300)
                     self.step += 1
                 return
             if self.football.phase() == "live" and "match" not in self.cfg["off"]:
@@ -5988,7 +6023,7 @@ class Board:
             if song and song != self.song and "art" not in self.cfg["off"]:
                 self.song = song
                 self.tally("artists", plain(self.spotify.track["artist"]))
-                return self.start("art", max(40, self.cfg["seconds"]))
+                return self.start("art", max(30, self.cfg["every"]))
             self.song = song
             near = self.flights.near[0] if self.flights.near and now - self.flights.near_at < 60 else None
             if near and near["d"] < 6 and now - self.overhead_at > 900 and "sky" not in self.cfg["off"]:
@@ -6638,8 +6673,9 @@ class Board:
                     self.until = 0
             if new.get("goodbye"):
                 self.inside = []
-            if isinstance(new.get("seconds"), int):
-                c["seconds"] = max(20, min(300, new["seconds"]))
+            if isinstance(new.get("every"), int):
+                c["every"] = max(15, min(600, new["every"]))
+                self.until = min(self.until, time.time() + c["every"])
             for k in ("guests", "approve", "loops"):
                 if isinstance(new.get(k), bool):
                     c[k] = new[k]
@@ -6759,7 +6795,7 @@ class Board:
             t = self.spotify.track
             show = lambda g: {"id": g["id"], "name": g["name"], "text": g["text"],
                               "image": base64.b64encode(g["image"]).decode() if g["image"] else ""}
-            return {"slow": self.pixoo.slow, **{k: self.cfg[k] for k in ("loops", "dark", "mode", "flight", "message", "off", "house_facts", "family", "birthdays", "countdowns", "tennis", "cricket", "wheels", "station", "trains", "backed_up", "wake", "wake_weekend", "sleep", "routine", "bright", "topics", "seconds", "guests", "approve", "scores")},
+            return {"slow": self.pixoo.slow, "health": self.pixoo.health(), "ready": self.ready(), **{k: self.cfg[k] for k in ("every", "loops", "dark", "mode", "flight", "message", "off", "house_facts", "family", "birthdays", "countdowns", "tennis", "cricket", "wheels", "station", "trains", "backed_up", "wake", "wake_weekend", "sleep", "routine", "bright", "topics", "guests", "approve", "scores")},
                     "view": self.kind, "scenes": SCENES, "counting": self.counting(), "trash": self.trash.status(), "packages": self.cfg["packages"], "today": today().isoformat(), "leaving": self.cfg["leaving"], "alert": (lambda a: a and {"id": a[0]["id"], "left": a[1]})(self.alert()), "focus": self.timing(), "taken": self.cfg["taken"], "party": self.playing(), "waiting": len(self.line), "wifi": self.cfg["wifi_name"], "can_train": bool(self.cfg["transit_key"]),
                     "coming": [{"at": t["at"], "north": t["north"], "late": t["late"]} for t in self.trains.next()], "spins": [w[0] for w in map(read_wheel, self.cfg["wheels"]) if w],
                     "badwheels": [w for w in self.cfg["wheels"] if not read_wheel(w)], "notes": [{**n, "at": int(n["at"])} for n in self.cfg["notes"] if not n["shown"] or time.time() - n["shown"] < 43200],
@@ -6808,10 +6844,13 @@ class Board:
                 self.pixoo.show(frames, scene, cover, 15 if scene[0] == "sky" else 30)
                 wait = 1
             except Exception as e:
-                self.pixoo.error, wait = f"Can't reach the Pixoo: {e}", min(wait * 2 + 3, 60)
+                self.pixoo.error, wait = "The Pixoo is not answering. It will be back in a moment" if misses < 6 else "The Pixoo is not answering. Check that it has power and Wi-Fi", min(wait * 2 + 3, 60)
                 print(f"pixoo at {self.cfg['pixoo']}:", e, flush=True)
                 misses += 1
-                self.pixoo.lit = self.pixoo.level = self.pixoo.scene = None  # it may have forgotten everything
+                if self.pixoo.since and not isinstance(e, Refused):
+                    self.pixoo.fell(e)
+                    self.pixoo.door = None
+                self.pixoo.lit = self.pixoo.level = self.pixoo.scene = self.pixoo.sent = None  # it may have forgotten everything
                 if self.pixoo.slow:
                     wait = 15
                 try:
@@ -6942,6 +6981,7 @@ class Board:
 
 
 SCENES = ("art", "dates", "recap", "countdown", "trash", "package", "note", "memory", "match", "cricket", "f1", "tennis", "trains", "house", "sky", "flight", "fun", "cities", "game", "message", "trippy", "facts", "photos", "guests", "clock", "scan", "morning")
+VARIED = ("dates", "countdown", "package", "note", "memory", "recap", "tennis", "house", "fun", "trippy", "facts", "photos", "guests", "morning")  # these bring something new each time
 START = secrets.token_hex(4)
 
 STYLE = """*{box-sizing:border-box}body{margin:0;background:#ffd640;color:#3a1c5c;font:500 17px/1.45 ui-rounded,"Arial Rounded MT Bold",system-ui,sans-serif;overflow-x:hidden}
@@ -7004,42 +7044,56 @@ const top5=l=>$('top').textContent=l.length?'Top scores: '+l.map(s=>s.name+' '+s
 fetch('/scores').then(r=>r.json()).then(top5).catch(()=>{});flap($('gm'),async n=>{if(n>0){const r=await post('/score',{score:n});if(r.scores)top5(r.scores)}});
 </script>"""
 
-HOST = """<!DOCTYPE html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Matrix board</title><style>""" + STYLE + """</style>
+HOST = """<!DOCTYPE html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Party wall</title><style>""" + STYLE + """
+main{padding-bottom:110px}#im{width:min(100%,300px);border:10px solid #3a1c5c;margin:0 auto 14px}#top{justify-content:center;margin-bottom:6px}#stay{background:#3a1c5c;color:#fff;border-radius:22px;padding:10px 10px 10px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin:14px 0}#stay[hidden]{display:none}#stay button{background:#ffd640;color:#3a1c5c;flex:none}
+details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}details[open]{padding-bottom:18px}summary{font-weight:700;font-size:20px;min-height:58px;display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary:after{content:"+";font-size:28px;line-height:1}details[open]>summary:after{content:"\\2212"}summary i{font-style:normal;font-weight:500;font-size:14px;margin-left:auto;text-align:right}
+.big{width:100%;flex-direction:column;align-items:flex-start;border-radius:18px;margin-bottom:14px;font-size:20px}.big small{font-weight:500;font-size:15px}.big[aria-pressed=true]:after{content:"On now";font-size:14px}.n{font-size:15px;margin:10px 0}
+.sc{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:12px;min-height:60px;border-top:2px solid #3a1c5c1f}.sc b{display:block;line-height:1.2}.sc small{font-size:14px}.sc button{min-height:44px;padding:8px 16px}
+.sw{appearance:none;width:52px;height:32px;border-radius:16px;background:#a79db3;position:relative;margin:0;cursor:pointer}.sw:before{content:"";position:absolute;width:26px;height:26px;border-radius:50%;background:#fff;top:3px;left:3px;transition:left .15s}.sw:checked{background:#0b7f7c}.sw:checked:before{left:23px}
+#tabs{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:center;gap:4px;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:#ffd640;border-top:3px solid #3a1c5c;z-index:5}#tabs button{flex:1;max-width:112px;padding:8px 2px;justify-content:center;background:none;color:#3a1c5c;font-size:15px}#tabs button[aria-pressed=true]{background:#3a1c5c;color:#fff}@media(prefers-reduced-motion:reduce){.sw:before{transition:none}}</style>
 <main><form id=lock hidden><h1>Hello, host</h1><p>Enter the PIN that the Pi shows when it starts. Guests: <a href="/g">go here</a>.</p><input type=password id=pin inputmode=numeric autocomplete=off aria-label=PIN><button>Open</button><p id=bad role=alert></p></form>
-<div id=app hidden><h1>On the wall now</h1><p id=now role=status></p><img id=im alt="Live board view" style="width:100%;border:12px solid #3a1c5c"><p></p><div class=row><button id=skip>Skip to next</button></div>
+<div id=app hidden><h1>On the wall now</h1><p id=now role=status></p><img id=im alt="Live board view"><div class=row id=top><button id=skip>Next scene</button><button class=q id=pow1>Turn off</button></div>
+<p id=stay hidden><span id=stayt></span> <button id=back>Back to the mix</button></p>
 <section class=c id=ask hidden><h2>Guests are asking</h2><div id=pend></div></section>
-<section class=a id=findbox><h2>Today's finds</h2><p id=fm role=status></p><div class=t id=fl></div><div class=row style="margin:12px 0"><button id=look>Find some now</button></div><label>Look for (one per line)<textarea id=topics rows=5></textarea></label><button id=sendq>Save topics</button><p style="margin:12px 0 0">Powered by GIPHY</p></section>
-<section><h2>QR codes</h2><p>Tap one to make it bigger or print it.</p><div class=codes><a href="/qr#guest"><img src="/qr/guest.png" alt="Guest page QR code">Guest</a><a href="/qr#host"><img src="/qr/host.png" alt="Host page QR code">Host</a></div><div class=row style="margin-top:14px"><button id=scanb>Show guest code on the wall</button><button id=wfb>Show Wi-Fi code on the wall</button><a class=file id=wfc href="/qr#both">Guest + Wi-Fi card</a></div><p id=wfm role=status style="margin:12px 0 0"></p></section>
-<section><h2>Show</h2><div class=row id=modes></div></section>
-<section class=c><h2>Party time</h2><p id=gs role=status></p><div class=row id=gb style="margin-bottom:12px"><button id=ge></button><button class=q id=gc>Clear drawing</button><button class=q id=gk>Keep drawing</button></div>
-<div id=gn><label>Ice breaker<select id=gq></select></label><label>Question<input type=text id=gt maxlength=45></label><label>Answers, up to 4, with commas between<input type=text id=ga maxlength=90></label><div class=row><button id=gp>Start the vote</button><button id=gd>Draw together</button></div><p style="margin:12px 0 0">Guests join from the guest page. They can also send two truths and a lie, or throw emojis.</p></div></section>
-<section><h2>Spin the wheel</h2><div class=row id=wb></div><p id=wm role=status style="margin-top:12px"></p><label>Wheels, one per line<textarea id=wheels rows=4 placeholder="Dinner: Tacos, Dosa, Pizza"></textarea></label><button class=q id=sendw>Save wheels</button></section>
-<section class=c><h2>Love notes</h2><p>An envelope opens on the wall. Anyone in the room can read it.</p><div id=nl></div><p id=nm role=status></p><label>Your note<input type=text id=nt maxlength=60 placeholder="Dinner is on me tonight"></label><label>From<input type=text id=nf maxlength=10></label><label>Day (leave empty for right now)<input type=date id=nd></label><label>Time<input type=time id=nh></label><button id=na>Send note</button></section>
-<section class=a><h2>Your message</h2><input type=text id=message maxlength=80 aria-label="Your message"><button id=sendm>Show message</button></section>
-<section><h2>Track a flight</h2><input type=text id=flight maxlength=8 aria-label="Flight number"><button id=sendf>Track flight</button></section>
-<section><h2>Camera roll</h2><p>Add photos and GIFs. The board mixes them in, and brings back old ones on the day they were taken.</p><label class=file>Add photos or GIFs<input type=file id=up accept="image/*" multiple></label><p id=upm role=status></p><div class=t id=ph></div><button class=q id=phm style="margin-top:12px" hidden>Show all</button></section>
-<section class=a><h2>Morning and night</h2><p>The morning show plays for half an hour after you wake up. At bedtime the board says good night and goes dark, unless music, guests or a match keep it up.</p>
+<div class=pane id=p-scenes><section><h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button><label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label><div id=lp hidden><label class=s><input type=checkbox id=loops>Moving scenes</label><p class=n>Some scenes move, after an hourglass of about 12 seconds. Off is steadier.</p></div></section>
+<p class=n>Tap <b>Show</b> to keep one scene up. The switch decides if it joins the auto mix.</p><div id=groups></div></div>
+<div class=pane id=p-party hidden><details open><summary>QR codes for guests</summary><p>Tap one to make it bigger or print it.</p><div class=codes><a href="/qr#guest"><img src="/qr/guest.png" alt="Guest page QR code">Guest</a><a href="/qr#host"><img src="/qr/host.png" alt="Host page QR code">Host</a></div><div class=row style="margin-top:14px"><button id=scanb>Show guest code on the wall</button><button id=wfb>Show Wi-Fi code on the wall</button><a class=file id=wfc href="/qr#both">Guest + Wi-Fi card</a></div><p id=wfm role=status style="margin:12px 0 0"></p></details>
+<details><summary>Vote or draw together</summary><p id=gs role=status></p><div class=row id=gb style="margin-bottom:12px"><button id=ge></button><button class=q id=gc>Clear drawing</button><button class=q id=gk>Keep drawing</button></div>
+<div id=gn><label>Ice breaker<select id=gq></select></label><label>Question<input type=text id=gt maxlength=45></label><label>Answers, up to 4, with commas between<input type=text id=ga maxlength=90></label><div class=row><button id=gp>Start the vote</button><button id=gd>Draw together</button></div><p style="margin:12px 0 0">Guests join from the guest page. They can also send two truths and a lie, or throw emojis.</p></div></details>
+<details><summary>Spin the wheel</summary><div class=row id=wb></div><p id=wm role=status style="margin-top:12px"></p><label>Wheels, one per line<textarea id=wheels rows=4 placeholder="Dinner: Tacos, Dosa, Pizza"></textarea></label><button class=q id=sendw>Save wheels</button></details>
+<details><summary>Put up a message</summary><input type=text id=message maxlength=80 aria-label="Your message"><button id=sendm>Show message</button></details>
+<details><summary>Love notes</summary><p>An envelope opens on the wall. Anyone in the room can read it.</p><div id=nl></div><p id=nm role=status></p><label>Your note<input type=text id=nt maxlength=60 placeholder="Dinner is on me tonight"></label><label>From<input type=text id=nf maxlength=10></label><label>Day (leave empty for right now)<input type=date id=nd></label><label>Time<input type=time id=nh></label><button id=na>Send note</button></details>
+<details><summary>What guests can do</summary><label class=s><input type=checkbox id=guests>Guests can send things</label><label class=s><input type=checkbox id=approve>Ask me before showing them</label><p>Guest page: <b id=addr></b></p><p>Guests inside: <b id=inside></b></p><div class=row><button class=q id=bye>Everyone has gone home</button><button class=q id=clear>Clear high scores</button></div></details></div>
+<div class=pane id=p-plans hidden><details id=lvs><summary>Leave on time</summary><div id=lvl></div><p id=lvm role=status></p><label>Where to? Guests can see this.<input type=text id=lvn maxlength=30 placeholder="Work"></label><label>How often<select id=lvr><option value=once>Just once</option><option value=weekdays>Every weekday</option><option value=weekly>Every week</option></select></label><label>Day, or first day<input type=date id=lvd></label><label>Be there at<input type=time id=lvt></label><label>Minutes to get there, door to door<input type=number id=lvg min=0 max=600 inputmode=numeric value=20></label><button id=lva>Add</button></details>
+<details><summary>Focus timer</summary><p id=fcs role=status></p><div id=fcset><label>Working on (optional)<input type=text id=fcn maxlength=30></label><label>Focus for<select id=fcw><option value=15>15 minutes</option><option value=25 selected>25 minutes</option><option value=45>45 minutes</option><option value=50>50 minutes</option><option value=90>90 minutes</option></select></label><label>Break for<select id=fcb><option value=5>5 minutes</option><option value=10>10 minutes</option><option value=15>15 minutes</option></select></label><label>Rounds<select id=fcr><option>1</option><option>2</option><option>3</option><option>4</option></select></label></div><div class=row><button id=fcgo>Start</button><button id=fcp>Pause</button><button class=q id=fcx>Stop</button></div></details>
+<details><summary>Countdowns</summary><p>One per line, month first. Add the year for something that happens once.</p><textarea id=countdowns rows=4 aria-label="Countdowns, one per line" placeholder="Goa trip 3/14/2027"></textarea><button id=sendc>Save countdowns</button><div id=cdl role=status style="margin-top:12px"></div><p style="margin:8px 0 0">Birthdays and your special days join in by themselves 30 days before.</p></details>
+<details><summary>Trash day</summary><p id=tnext role=status></p><div class=row style="margin-bottom:14px"><button id=tout>Bins are out</button><button class=q id=tlate></button></div>
+<label>Collection day<select id=tday><option value="">Not set</option><option value=0>Monday</option><option value=1>Tuesday</option><option value=2>Wednesday</option><option value=3>Thursday</option><option value=4>Friday</option><option value=5>Saturday</option><option value=6>Sunday</option></select></label><div id=tbins></div><button id=sendb>Save trash day</button><p style="margin:12px 0 0">Reminders run from 5 PM the evening before until 10 AM.</p></details>
+<details><summary>Packages</summary><div id=pkl></div><p id=pkm role=status></p><label>What is coming? Guests can see this.<input type=text id=pkn maxlength=30 placeholder="Dog food"></label><label>Arrives<input type=date id=pkd></label><button id=pka>Add package</button></details>
+<details><summary>Caltrain times</summary><p id=trs role=status></p><label>Your station<input type=text id=station maxlength=30></label><label>Which way<select id=trains><option value=both>Both ways</option><option value=north>To San Francisco</option><option value=south>To San Jose</option></select></label><button id=sendtr>Save trains</button><p style="margin:12px 0 0">Shows on weekday mornings from 6 to 10, and when it is nearly time to leave.</p></details>
+<details><summary>Track a flight</summary><input type=text id=flight maxlength=8 aria-label="Flight number"><button id=sendf>Track flight</button></details></div>
+<div class=pane id=p-photos hidden><details open><summary>Your photos</summary><p>Add photos and GIFs. The board mixes them in, and brings back old ones on the day they were taken.</p><label class=file>Add photos or GIFs<input type=file id=up accept="image/*" multiple></label><p id=upm role=status></p><div class=t id=ph></div><button class=q id=phm style="margin-top:12px" hidden>Show all</button></details>
+<details id=findbox open><summary>Today's GIF finds</summary><p id=fm role=status></p><div class=t id=fl></div><div class=row style="margin:12px 0"><button id=look>Find some now</button></div><label>Look for (one per line)<textarea id=topics rows=5></textarea></label><button id=sendq>Save topics</button><p style="margin:12px 0 0">Powered by GIPHY</p></details></div>
+<div class=pane id=p-setup hidden><details><summary>Times and brightness</summary><p>The morning show plays for half an hour after you wake up. At bedtime the board says good night and goes dark, unless music, guests or a match keep it up.</p>
 <label>Wake up, weekdays<input type=time id=wake></label><label>Wake up, weekends<input type=time id=wake_weekend></label><label>Bedtime<input type=time id=sleep></label><label>Brightness<input type=range id=bright min=10 max=100 step=5 style="width:100%;height:44px"></label>
-<label class=s><input type=checkbox id=routine>Follow these times</label><button id=sendr>Save times</button><div class=row style="margin-top:12px"><button class=q id=up1>I'm up</button><button class=q id=bed1>Good night</button><button class=q id=pow1>Turn off</button></div><p>Good night brings the wall back in the morning. Turn off keeps it dark until you turn it on.</p></section>
-<section class=c id=lvs><h2>Leave on time</h2><div id=lvl></div><p id=lvm role=status></p><label>Where to? Guests can see this.<input type=text id=lvn maxlength=30 placeholder="Work"></label><label>How often<select id=lvr><option value=once>Just once</option><option value=weekdays>Every weekday</option><option value=weekly>Every week</option></select></label><label>Day, or first day<input type=date id=lvd></label><label>Be there at<input type=time id=lvt></label><label>Minutes to get there, door to door<input type=number id=lvg min=0 max=600 inputmode=numeric value=20></label><button id=lva>Add</button></section>
-<section class=a><h2>Caltrain</h2><p id=trs role=status></p><label>Your station<input type=text id=station maxlength=30></label><label>Which way<select id=trains><option value=both>Both ways</option><option value=north>To San Francisco</option><option value=south>To San Jose</option></select></label><button id=sendtr>Save trains</button><p style="margin:12px 0 0">Shows on weekday mornings from 6 to 10, and when it is nearly time to leave.</p></section>
-<section><h2>Focus timer</h2><p id=fcs role=status></p><div id=fcset><label>Working on (optional)<input type=text id=fcn maxlength=30></label><label>Focus for<select id=fcw><option value=15>15 minutes</option><option value=25 selected>25 minutes</option><option value=45>45 minutes</option><option value=50>50 minutes</option><option value=90>90 minutes</option></select></label><label>Break for<select id=fcb><option value=5>5 minutes</option><option value=10>10 minutes</option><option value=15>15 minutes</option></select></label><label>Rounds<select id=fcr><option>1</option><option>2</option><option>3</option><option>4</option></select></label></div><div class=row><button id=fcgo>Start</button><button id=fcp>Pause</button><button class=q id=fcx>Stop</button></div></section>
-<section><h2>Trash day</h2><p id=tnext role=status></p><div class=row style="margin-bottom:14px"><button id=tout>Bins are out</button><button class=q id=tlate></button></div>
-<label>Collection day<select id=tday><option value="">Not set</option><option value=0>Monday</option><option value=1>Tuesday</option><option value=2>Wednesday</option><option value=3>Thursday</option><option value=4>Friday</option><option value=5>Saturday</option><option value=6>Sunday</option></select></label><div id=tbins></div><button id=sendb>Save trash day</button><p style="margin:12px 0 0">Reminders run from 5 PM the evening before until 10 AM.</p></section>
-<section class=c><h2>Packages</h2><div id=pkl></div><p id=pkm role=status></p><label>What is coming? Guests can see this.<input type=text id=pkn maxlength=30 placeholder="Dog food"></label><label>Arrives<input type=date id=pkd></label><button id=pka>Add package</button></section>
-<section class=a><h2>Countdowns</h2><p>One per line, month first. Add the year for something that happens once.</p><textarea id=countdowns rows=4 aria-label="Countdowns, one per line" placeholder="Goa trip 3/14/2027"></textarea><button id=sendc>Save countdowns</button><div id=cdl role=status style="margin-top:12px"></div><p style="margin:8px 0 0">Birthdays and your special days join in by themselves 30 days before.</p></section>
-<section><h2>The living house</h2><label>Who lives here (up to 4, one per line)<textarea id=family rows=3></textarea></label><label>Birthdays, month first (one per line)<textarea id=birthdays rows=3 placeholder="Ana 3/14"></textarea></label><button id=sendh>Save</button><p style="margin-top:12px">Guests inside: <b id=inside></b></p><button class=q id=bye>Everyone has gone home</button></section>
-<section class=c><h2>Tennis players you follow</h2><p>Their matches always show. So do the big rounds.</p><textarea id=tennis rows=3 aria-label="Tennis players, one per line" placeholder="One surname per line"></textarea><button id=sendt>Save players</button></section>
-<section><h2>Cricket teams you follow</h2><p>Full names, like India, India Women or Mumbai Indians.</p><textarea id=cricket rows=3 aria-label="Cricket teams, one per line"></textarea><button id=sendk>Save teams</button></section>
-<section class=a><h2>Fun facts about you</h2><textarea id=facts rows=5 aria-label="Fun facts, one per line" placeholder="One per line"></textarea><button id=sendx>Save facts</button></section>
-<section><h2>In the auto mix</h2><div id=mix></div><div id=lp hidden><label class=s><input type=checkbox id=loops>Moving scenes</label><p>Your Pixoo loads slowly, so it shows still pictures. With this on, the house, trippy art, photos and fun scenes move, after an hourglass of about 12 seconds.</p></div><label class=s><input type=checkbox id=guests>Guests can send things</label><label class=s><input type=checkbox id=approve>Ask me before showing them</label><p>Guest page: <b id=addr></b></p><button class=q id=clear>Clear high scores</button></section>
-<section class=a><h2>Backup</h2><p id=bks></p><div class=row><button id=bkd>Save a backup</button><label class=file>Bring one back<input type=file id=bku accept=".zip,application/zip"></label></div><p id=bkm role=status style="margin:12px 0 0"></p><p style="margin:12px 0 0">It holds your photos, names, dates and settings, so keep it private. Your PIN, passwords and keys are left out.</p></section></div></main><script>
+<label class=s><input type=checkbox id=routine>Follow these times</label><button id=sendr>Save times</button><div class=row style="margin-top:12px"><button class=q id=up1>I'm up</button><button class=q id=bed1>Good night</button></div><p>Good night brings the wall back in the morning. Turn off, at the top, keeps it dark until you turn it on.</p></details>
+<details><summary>People and birthdays</summary><label>Who lives here (up to 4, one per line)<textarea id=family rows=3></textarea></label><label>Birthdays, month first (one per line)<textarea id=birthdays rows=3 placeholder="Ana 3/14"></textarea></label><button id=sendh>Save</button></details>
+<details><summary>Fun facts about you</summary><textarea id=facts rows=5 aria-label="Fun facts, one per line" placeholder="One per line"></textarea><button id=sendx>Save facts</button></details>
+<details><summary>Tennis players you follow</summary><p>Their matches always show. So do the big rounds.</p><textarea id=tennis rows=3 aria-label="Tennis players, one per line" placeholder="One surname per line"></textarea><button id=sendt>Save players</button></details>
+<details><summary>Cricket teams you follow</summary><p>Full names, like India, India Women or Mumbai Indians.</p><textarea id=cricket rows=3 aria-label="Cricket teams, one per line"></textarea><button id=sendk>Save teams</button></details>
+<details><summary>Backup</summary><p id=bks></p><div class=row><button id=bkd>Save a backup</button><label class=file>Bring one back<input type=file id=bku accept=".zip,application/zip"></label></div><p id=bkm role=status style="margin:12px 0 0"></p><p style="margin:12px 0 0">It holds your photos, names, dates and settings, so keep it private. Your PIN, passwords and keys are left out.</p></details>
+<details id=pxd><summary>Pixoo health</summary><p id=px role=status></p></details></div>
+<nav id=tabs><button data-t=scenes>Scenes</button><button data-t=party>Party</button><button data-t=plans>Plans</button><button data-t=photos>Photos</button><button data-t=setup>Setup</button></nav></div></main><script>
 const $=i=>document.getElementById(i),N={auto:'Auto mix',dates:'Special days',countdown:'Countdowns',trash:'Trash day',package:'Packages',memory:'On this day',recap:'Year in review',note:'Love notes',cricket:'Cricket',trains:'Caltrain',wifi:'Wi-Fi code',party:'Party game',storm:'Emoji storm',spin:'Spinning wheel',picked:'Spinning wheel',leave:'Time to leave',focus:'Focus timer',focusdone:'Focus timer',art:'Album art',match:'Barca match',f1:'F1 weekend',tennis:'Tennis scores',house:'Living house',sky:'Planes overhead',flight:'My flight',fun:'Random scenes',cities:'Mumbai and London',game:'Mini game',message:'My message',trippy:'Trippy art',facts:'Fun facts',photos:'Camera roll',guests:'Guest wall',clock:'Clock',scan:'Guest QR code',morning:'Morning show',goodnight:'Good night',off:'Asleep'};
+const G=[['Fun and art',['fun','trippy','house','facts','game']],['Music and photos',['art','photos','memory','guests']],['Today at home',['morning','clock','dates','countdown','trash','package','recap']],['Sports',['match','cricket','f1','tennis']],['Out and about',['sky','flight','trains','cities']],['Messages',['message','note','scan']]],
+WHY={art:'Plays when Spotify does',photos:'Add photos first',memory:'No photos from this day',guests:'No guest pictures yet',dates:'Not today',countdown:'Nothing to count down to',trash:'Not tonight',package:'Nothing on the way',recap:"Comes on New Year's Eve",match:'No match today',cricket:'No match today',f1:'No race this weekend',tennis:'No matches today',sky:'No planes nearby',flight:'Not in the air',trains:'Weekday mornings',message:'Write one under Party',note:'No notes today',morning:'After you wake up'};
 const pics={};let gsay='',shad='-';let all=0;let why='',pin='',S,had='',shots='',fhad='-',first=1;try{pin=localStorage.pin||''}catch{}
 const call=async(u,b,raw,more)=>{const r=await fetch(u,{method:b?'POST':'GET',headers:{'X-Pin':pin,...more,...(b&&!raw?{'Content-Type':'application/json'}:{})},body:raw?b:b?JSON.stringify(b):undefined});if(r.status===403){try{why=(await r.json()).say}catch{}throw 'pin'}return r.json()};
 const el=(t,o,...k)=>{const e=Object.assign(document.createElement(t),o);e.append(...k);return e},set=o=>call('/settings',o).then(tick);
 const show=()=>{$('now').textContent=[N[S.view]||'Guest request',S.song&&'Playing '+S.song,...S.errors].filter(Boolean).join('. ');$('im').src='/frame.gif?'+Date.now();
-for(const b of $('modes').children)b.setAttribute('aria-pressed',b.dataset.k===S.mode);$('addr').textContent=S.address;$('inside').textContent=S.inside.join(', ')||'nobody yet';
+$('auto').setAttribute('aria-pressed',S.mode==='auto');$('stay').hidden=S.mode==='auto';$('stayt').textContent='Staying on '+N[S.mode];if(![...$('every').options].some(o=>+o.value===S.every))$('every').append(el('option',{value:S.every,textContent:S.every+' seconds'}));if(document.activeElement!==$('every'))$('every').value=S.every;
+for(const d of $('groups').children){let on=0,all=0;for(const w of d.querySelectorAll('.sc')){const k=w.dataset.k,b=w.querySelector('button'),here=S.mode===k;all++;on+=!S.off.includes(k);b.setAttribute('aria-pressed',here);b.textContent=here?'On':'Show';w.querySelector('small').textContent=S.ready.includes(k)||S.off.includes(k)?'':WHY[k]||'Nothing to show right now';w.querySelector('input').checked=!S.off.includes(k)}d.querySelector('i').textContent=on+' of '+all+' in the mix'}
+const H=S.health,dur=t=>t<90?'a minute':t<5400?Math.round(t/60)+' minutes':Math.round(t/3600)+' hours';$('px').textContent=!H.up&&!H.falls?'Not connected yet.':(H.up?'Connected for '+dur(H.up)+'. ':'Not answering right now. ')+(H.falls?'It went away '+H.falls+(H.falls>1?' times':' time')+' in the last day. The last time, at '+new Date(H.last[0]*1000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})+', it '+H.last[1]+'.':'No restarts in the last day.')+(H.care?' The wall is taking it slower and dimmer for a while.':'');$('addr').textContent=S.address;$('inside').textContent=S.inside.join(', ')||'nobody yet';
 const ids=S.pending.map(p=>p.id).join();if(ids!==had){had=ids;$('ask').hidden=!ids;$('pend').replaceChildren(...S.pending.map(p=>{const box=el('div',{style:'margin-bottom:16px'},el('p',{textContent:p.text?p.name+': '+p.text:'From '+p.name}));
 if(p.image){const c=el('canvas',{width:96,height:96,style:'width:192px;margin-bottom:10px'}),g=c.getContext('2d'),d=g.createImageData(96,96),b=atob(p.image);for(let i=0,j=0;i<b.length;i+=3){d.data[j++]=b.charCodeAt(i);d.data[j++]=b.charCodeAt(i+1);d.data[j++]=b.charCodeAt(i+2);d.data[j++]=255}g.putImageData(d,0,0);box.append(c)}
 const ok=v=>()=>call('/review',{id:p.id,ok:v}).then(tick);box.append(el('div',{className:'row'},el('button',{textContent:'Put it up',onclick:ok(true)}),el('button',{textContent:'No thanks',className:'q',onclick:ok(false)})));return box}))}
@@ -7061,9 +7115,8 @@ $('cdl').replaceChildren(...S.counting.map(([n,d])=>el('div',{textContent:n+': '
 $('look').disabled=S.finding||!S.can_find;$('fm').textContent=!S.can_find?'Add a GIPHY key by running setup on the Pi.':S.finding?'Looking for new ones. This can take a few minutes.':S.finds.length?'Pick the ones you like. The rest disappear by themselves.':'Nothing waiting. New ones arrive each night.';
 const fk=S.finds.map(f=>f.name).join();if(fk!==fhad){fhad=fk;$('fl').replaceChildren(...S.finds.map(f=>{const im=el('img',{alt:f.about});fetch('/finds/'+f.name,{headers:{'X-Pin':pin}}).then(r=>r.blob()).then(b=>im.src=URL.createObjectURL(b));
 const go=ok=>()=>call('/find',{name:f.name,ok}).then(r=>{tick().then(()=>{if(r.say)$('fm').textContent=r.say})});return el('div',{},im,el('button',{textContent:'Add it',onclick:go(true)}),el('button',{textContent:'No',className:'q',onclick:go(false)}))}))}
-if(first){first=0;$('pkd').value=$('lvd').value=S.today;$('tday').value=T.day??'';for(const k in BN)$('b-'+k).value=T.day===null?'weekly':T.bins[k]||'';for(const k of ['station','trains','message','flight','wake','wake_weekend','sleep','bright'])$(k).value=S[k];$('facts').value=S.house_facts.join('\\n');for(const k of ['family','birthdays','countdowns','tennis','cricket','wheels','topics'])$(k).value=S[k].join('\\n');
-$('modes').replaceChildren(...['auto',...S.scenes].map(k=>{const b=el('button',{textContent:N[k],onclick:()=>set({mode:k})});b.dataset.k=k;b.setAttribute('aria-pressed',k===S.mode);return b}));
-$('mix').replaceChildren(...S.scenes.map(k=>{const c=el('input',{type:'checkbox',id:'x-'+k,checked:!S.off.includes(k),onchange:()=>set({off:S.scenes.filter(q=>!$('x-'+q).checked)})});return el('label',{className:'s'},c,N[k])}))}};
+if(first){$('pkd').value=$('lvd').value=S.today;$('tday').value=T.day??'';for(const k in BN)$('b-'+k).value=T.day===null?'weekly':T.bins[k]||'';for(const k of ['station','trains','message','flight','wake','wake_weekend','sleep','bright'])$(k).value=S[k];$('facts').value=S.house_facts.join('\\n');for(const k of ['family','birthdays','countdowns','tennis','cricket','wheels','topics'])$(k).value=S[k].join('\\n');
+const known=G.flatMap(g=>g[1]),rest=S.scenes.filter(k=>!known.includes(k));$('groups').replaceChildren(...G.concat(rest.length?[['More',rest]]:[]).map(([t,ks])=>el('details',{},el('summary',{},t,el('i')),...ks.filter(k=>S.scenes.includes(k)).map(k=>{const w=el('div',{className:'sc'},el('div',{},el('b',{textContent:N[k]}),el('small')),el('button',{onclick:()=>set({mode:S.mode===k?'auto':k}),ariaLabel:'Show '+N[k]}),el('input',{type:'checkbox',className:'sw',id:'x-'+k,ariaLabel:N[k]+' in the auto mix',onchange:e=>{S.off=e.target.checked?S.off.filter(q=>q!==k):[...S.off,k];set({off:S.off})}}));w.dataset.k=k;return w}))));first=0;return show()}};
 const tick=async()=>{try{S=await call('/status');$('lock').hidden=true;$('app').hidden=false;show()}catch(e){if(e==='pin'){$('lock').hidden=false;$('app').hidden=true;return false}$('now').textContent='The Pi is not answering.'}return true};
 $('lock').onsubmit=async e=>{e.preventDefault();pin=$('pin').value;if(await tick()){try{localStorage.pin=pin}catch{}}else $('bad').textContent=why.startsWith('Too')?why:'That PIN is not right.'};
 const lv=o=>call('/leave',o).then(async r=>{await tick();$('lvm').textContent=r.say||'';return r.ok});$('lva').onclick=()=>lv({name:$('lvn').value,day:$('lvd').value,time:$('lvt').value,travel:$('lvg').value===''?null:+$('lvg').value,repeat:$('lvr').value}).then(ok=>{if(ok)$('lvn').value=''});
@@ -7078,7 +7131,7 @@ $('bku').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f||!
 const BN={trash:'Trash',recycling:'Recycling',compost:'Compost'};$('tbins').replaceChildren(...Object.entries(BN).map(([k,n])=>el('label',{textContent:n},el('select',{id:'b-'+k},...[['weekly','Every week'],['now','Every 2 weeks, from this one'],['next','Every 2 weeks, from the next'],['','Never']].map(([v,t])=>el('option',{value:v,textContent:t}))))));
 $('sendb').onclick=()=>set({trash_day:$('tday').value===''?null:+$('tday').value,bins:Object.fromEntries(Object.keys(BN).map(k=>[k,$('b-'+k).value]))});$('tout').onclick=()=>set({trash_out:!S.trash.out});$('tlate').onclick=()=>set({trash_later:!S.trash.later});
 const pk=o=>call('/package',o).then(async r=>{await tick();$('pkm').textContent=r.say||'';return r.ok});$('pka').onclick=()=>pk({name:$('pkn').value,day:$('pkd').value}).then(ok=>{if(ok)$('pkn').value=''});
-$('sendc').onclick=()=>set({countdowns:$('countdowns').value.split('\\n')});$('sendh').onclick=()=>set({family:$('family').value.split('\\n'),birthdays:$('birthdays').value.split('\\n')});$('sendr').onclick=()=>set({wake:$('wake').value,wake_weekend:$('wake_weekend').value,sleep:$('sleep').value,bright:+$('bright').value});$('up1').onclick=()=>set({up:true});$('bed1').onclick=()=>set({bed:true});$('pow1').onclick=()=>set({power:!!S.dark});$('look').onclick=()=>call('/find',{look:true}).then(()=>setTimeout(tick,600));$('sendq').onclick=()=>set({topics:$('topics').value.split('\\n')});$('sendt').onclick=()=>set({tennis:$('tennis').value.split('\\n')});$('bye').onclick=()=>set({goodbye:true});$('scanb').onclick=()=>set({mode:'scan'});$('skip').onclick=()=>set({skip:true});$('sendm').onclick=()=>set({message:$('message').value});$('sendf').onclick=()=>set({flight:$('flight').value,mode:'flight'});
+$('sendc').onclick=()=>set({countdowns:$('countdowns').value.split('\\n')});$('sendh').onclick=()=>set({family:$('family').value.split('\\n'),birthdays:$('birthdays').value.split('\\n')});$('sendr').onclick=()=>set({wake:$('wake').value,wake_weekend:$('wake_weekend').value,sleep:$('sleep').value,bright:+$('bright').value});$('up1').onclick=()=>set({up:true});$('bed1').onclick=()=>set({bed:true});$('pow1').onclick=()=>set({power:!!S.dark});$('look').onclick=()=>call('/find',{look:true}).then(()=>setTimeout(tick,600));$('sendq').onclick=()=>set({topics:$('topics').value.split('\\n')});$('sendt').onclick=()=>set({tennis:$('tennis').value.split('\\n')});$('bye').onclick=()=>set({goodbye:true});$('every').onchange=()=>set({every:+$('every').value});$('auto').onclick=$('back').onclick=()=>set({mode:'auto'});const tab=t=>{for(const p of document.querySelectorAll('.pane'))p.hidden=p.id!=='p-'+t;for(const b of $('tabs').children)b.setAttribute('aria-pressed',b.dataset.t===t);try{localStorage.tab=t}catch{}};for(const b of $('tabs').children)b.onclick=()=>{tab(b.dataset.t);scrollTo(0,b.dataset.t==='scenes'?0:$('top').offsetTop)};let t0;try{t0=localStorage.tab}catch{}tab($('p-'+t0)?t0:'scenes');$('scanb').onclick=()=>set({mode:'scan'});$('skip').onclick=()=>set({skip:true});$('sendm').onclick=()=>set({message:$('message').value});$('sendf').onclick=()=>set({flight:$('flight').value,mode:'flight'});
 $('sendx').onclick=()=>set({house_facts:$('facts').value.split('\\n')});$('clear').onclick=()=>set({reset_scores:true});for(const k of ['guests','approve','routine','loops'])$(k).onchange=e=>set({[k]:e.target.checked});
 const shrink=f=>new Promise((ok,no)=>{const m=new Image(),u=URL.createObjectURL(f);m.onload=()=>{const k=Math.min(m.width,m.height),c=el('canvas',{width:192,height:192}),g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(m,(m.width-k)/2,(m.height-k)/2,k,k,0,0,192,192);URL.revokeObjectURL(u);c.toBlob(ok,'image/jpeg',.92)};m.onerror=no;m.src=u});
 // The date is written inside the photo, as 2024:08:16 10:30:00.
