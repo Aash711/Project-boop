@@ -9,8 +9,27 @@ pictures, a mini game, fun facts and little animations.
 Images are sent to the Pixoo over Wi-Fi. A home-made board can fetch /frame.rgb
 instead: 64*64*3 bytes, RGB, top-left first.
 Needs: sudo apt install python3-pil
+
+HOW IT WORKS
+  1. Services (Spotify, Flights, Football, Weather...) each have a thread that asks the internet for news.
+  2. Board.direct() runs every second and decides which kind of scene is up. Its rules are in order of importance.
+  3. Board.draw() turns that kind of scene into a loop: a list of thirty 64 by 64 pictures.
+     Every scene_... and fun_... function returns such a loop, and most of them only describe one picture, in paint().
+  4. Pixoo.show() sends as little of it as it can: a few pictures or one still, with rests, because the Pixoo restarts when it is rushed.
+  5. handler() is the web server: the host page, the guest page and what they send back.
+
+WHERE TO FIND THINGS (search for the line of dashes)
+  the people who live here, network, settings       names from personal.json, fetch(), config.json
+  Spotify, flights, match day, cricket, trains...   one class for each service, next to the scenes that show it
+  drawing                                           text, gradients and little helpers that every scene uses
+  the party scenes to festivals                     the pictures themselves
+  Pixoo 64                                          talking to the display
+  the board                                         class Board: what is up, and why
+  commands                                          setup, service and run
+
+TO ADD A SCENE: write fun_something(w), where w is the weather, and add it to FUN with how well it suits the moment.
 """
-import base64, calendar, copy, csv, datetime, getpass, gzip, hashlib, hmac, io, ipaddress, json, math, os, random, re, secrets, shutil, signal, socket, sys, tempfile, threading, time, unicodedata, zipfile, zoneinfo
+import base64, calendar, copy, csv, datetime, functools, getpass, gzip, hashlib, hmac, io, ipaddress, itertools, json, math, os, random, re, secrets, shutil, signal, socket, sys, tempfile, threading, time, unicodedata, zipfile, zoneinfo
 import http.client, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageStat
@@ -71,8 +90,7 @@ GLYPHS = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-:?!'.,&/+",
     ("25755 65656 34443 65556 74647 74644 34553 55755 72227 11152 55655 44447 57755 "
      "65555 25552 65644 25563 65655 34216 72222 55557 55552 55775 55255 55222 71247 "
      "75557 26227 61247 61216 55711 74616 34757 71122 75757 75716 00700 02020 61202 22202 22000 00002 00024 25253 11244 02720").split()))
-WHITE, BLUE, ORANGE, GREEN, YELLOW, PINK = (
-    (255, 255, 255), (95, 208, 255), (255, 179, 71), (142, 226, 142), (255, 217, 92), (255, 143, 168))
+WHITE, BLUE, ORANGE, YELLOW, PINK = (255, 255, 255), (95, 208, 255), (255, 179, 71), (255, 217, 92), (255, 143, 168)
 
 
 # ---------- network ----------
@@ -85,6 +103,7 @@ class Log:
         self.path, self.cfg, self.lock, self.last = None, {}, threading.Lock(), {}
 
     def say(self, part, event, **more):
+        """Print a line, and add it to the CSV file unless it just said the same."""
         event = " ".join(str(event).split())[:300]
         for k in PRIVATE:  # an error message must never carry a key out
             v = self.cfg.get(k)
@@ -181,6 +200,7 @@ def liven(cfg):
 
 
 def save(cfg):
+    """Write the settings so that a power cut at any moment leaves a good file: a new one first, then swap."""
     tmp = CONFIG + ".tmp"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(cfg, f, indent=1)
@@ -197,11 +217,13 @@ def save(cfg):
 
 
 def clean_flight(s):
+    """A flight number without spaces or odd characters."""
     return re.sub(r"[^A-Z0-9]", "", str(s).upper())[:8]
 
 
 # ---------- Spotify ----------
 class Spotify:
+    """What is playing, and its cover."""
     TOKEN = "https://accounts.spotify.com/api/token"
     NOW = "https://api.spotify.com/v1/me/player/currently-playing?additional_types=track,episode"
 
@@ -211,6 +233,7 @@ class Spotify:
         self.track, self.cover, self.cover_url, self.error = None, None, None, ""
 
     def refresh(self):
+        """Get a new pass for the next hour."""
         code, body, _ = fetch(self.TOKEN, {"grant_type": "refresh_token",
             "refresh_token": self.cfg["refresh_token"], "client_id": self.cfg["client_id"]})
         if code != 200:
@@ -269,18 +292,21 @@ class Spotify:
         return 5
 
     def playing(self):
+        """True while music plays. Old news does not count."""
         t = self.track
         return bool(t and t["playing"] and time.time() - t["seen"] < 90)
 
 
 # ---------- flights ----------
 def km(a, b):
+    """The distance between two (latitude, longitude) points over the globe."""
     la, lo, lb, mo = map(math.radians, (*a, *b))
     h = math.sin((lb - la) / 2) ** 2 + math.cos(la) * math.cos(lb) * math.sin((mo - lo) / 2) ** 2
     return 12742 * math.asin(min(1, math.sqrt(h)))
 
 
 class Flights:
+    """One flight to follow, and the planes overhead."""
     PLANES = "https://api.adsb.lol/v2"
     ROUTES = "https://api.adsbdb.com/v0/callsign/"
     RADIUS_KM = 45
@@ -315,6 +341,7 @@ class Flights:
         return two + self.code[2:] if two and self.code[2:].isdigit() else self.code
 
     def poll_one(self):
+        """Find the flight the host wants to follow."""
         code = clean_flight(self.cfg["flight"])
         if code != self.code:
             self.code, self.route, self.route_at, self.plane, self.seen = code, None, 0, None, 0
@@ -335,6 +362,7 @@ class Flights:
         self.error = ""
 
     def poll_near(self):
+        """Find the planes around the house, nearest first."""
         lat, lon = self.cfg["lat"], self.cfg["lon"]
         if lat is None or lon is None:
             return
@@ -382,20 +410,34 @@ class Flights:
 
 
 # ---------- drawing ----------
+@functools.lru_cache(maxsize=512)
+def stencil(text, k):
+    """The shape of a word, k dots to a pixel. Drawing letter by letter was most of the Pi's work,
+    and a scene writes the same few words thirty times, so each word is cut out once and kept."""
+    im = Image.new("L", (len(text) * 4 * k, 5 * k))
+    d = ImageDraw.Draw(im)
+    for n, ch in enumerate(text):
+        for row, bits in enumerate(GLYPHS.get(ch, "00000")):
+            for column in range(3):
+                if int(bits) & (4 >> column):
+                    x, y = (n * 4 + column) * k, row * k
+                    d.rectangle((x, y, x + k - 1, y + k - 1), fill=255)
+    return im
+
+
 def write(d, s, x, y, colour, k=1):
-    for ch in str(s).upper():
-        for r, bits in enumerate(GLYPHS.get(ch, "00000")):
-            for c in range(3):
-                if int(bits) & (4 >> c):
-                    d.rectangle((x + c * k, y + r * k, x + c * k + k - 1, y + r * k + k - 1), fill=colour)
-        x += 4 * k
+    """Write in the 3 by 5 pixel font, k times as large, from (x, y) at the top left."""
+    if s := str(s).upper():
+        d.bitmap((x, y), stencil(s, k), fill=colour)
 
 
 def centre(d, s, y, colour, k=1):
+    """Write a line in the middle."""
     write(d, s, (64 - (len(s) * 4 - 1) * k) // 2, y, colour, k)
 
 
 def blank(colour=(0, 0, 0)):
+    """An empty picture, and the pen to draw on it."""
     im = Image.new("RGB", (64, 64), colour)
     return im, ImageDraw.Draw(im)
 
@@ -407,6 +449,7 @@ TURN = 2 * math.pi
 
 
 def mix(a, b, t):
+    """A colour between a (t = 0) and b (t = 1)."""
     return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
@@ -438,6 +481,7 @@ STARS = [(random.Random(n).randrange(64), random.Random(n + 99).randrange(46)) f
 
 
 def stars(d, i, below):
+    """Twinkling stars, down to a certain line."""
     for n, (x, y) in enumerate(STARS):
         if y >= below:
             continue
@@ -470,6 +514,7 @@ def lines_of(text, most, width=15):
 
 
 def scene_art(sp):
+    """The album cover with a turning record, the title and how far the song is."""
     t = sp.track
     if not t:
         im, d = blank((12, 8, 20))
@@ -536,6 +581,7 @@ PLANE = ("....TT......................",
 
 
 def draw_plane(d, x, y, tail, night):
+    """The airliner, seen from the side."""
     ink = {"W": (246, 248, 252), "g": (178, 188, 206), "G": (120, 132, 156), "T": tail, "r": (86, 94, 116),
            "B": (60, 90, 140), "o": (255, 222, 120) if night else (70, 100, 150)}
     for j, row in enumerate(PLANE):
@@ -556,12 +602,14 @@ def turns(lines, i):
 
 
 def cloud(d, x, y, size, colour):
+    """A cloud of four circles."""
     for dx, dy, r in ((0, 0, 3), (4, -2, 4), (9, -1, 3), (13, 1, 2)):
         r = r * size
         d.ellipse((x + dx * size - r, y + dy * size - r * .8, x + dx * size + r, y + dy * size + r * .8), fill=colour)
 
 
 def scene_flight(fl):
+    """The followed flight: where it is between two airports, how high, and how long it still takes."""
     code, p = fl.code, fl.plane
     if not code or not p or time.time() - fl.seen > 900:
         im, night = sky_at(21, 64)
@@ -644,6 +692,7 @@ def scene_flight(fl):
 
 
 def scene_clock(clock24):
+    """The date and time over a skyline."""
     now = time.localtime()
     hour = now.tm_hour + now.tm_min / 60
     back, night = sky_at(hour, 64)
@@ -704,6 +753,7 @@ class Loop(list):
 
 
 def animate(back, paint):
+    """A loop of FRAMES pictures. `paint(im, d, i, turn)` draws number i on a copy of the background; `turn` goes round once, so sin(turn) loops without a jump."""
     out = Loop([])
     for i in range(FRAMES):
         im = back.copy()
@@ -713,6 +763,7 @@ def animate(back, paint):
 
 
 def gradient(*stops):
+    """A background that fades from one colour to the next, top to bottom."""
     im, d = blank()
     n = len(stops) - 1
     for y in range(64):
@@ -722,6 +773,7 @@ def gradient(*stops):
 
 
 def sprite(d, rows, x, y, ink):
+    """Draw a small picture made of letters, where `ink` says which letter is which colour."""
     for j, row in enumerate(rows):
         for i, c in enumerate(row):
             if c in ink:
@@ -729,15 +781,18 @@ def sprite(d, rows, x, y, ink):
 
 
 def pop(d, s, x, y, colour, k=1, shade=PLUM):
+    """Text with a shadow, so that it can be read on anything."""
     write(d, s, x + 1, y + 1, shade, k)
     write(d, s, x, y, colour, k)
 
 
 def pop_centre(d, s, y, colour, k=1, shade=PLUM):
+    """The same, in the middle."""
     pop(d, s, (64 - (len(s) * 4 - 1) * k) // 2, y, colour, k, shade)
 
 
 def confetti(d, i, seed, count=22):
+    """Falling paper. The same seed always gives the same confetti."""
     rnd = random.Random(seed)
     for n in range(count):
         x, y, speed = rnd.randrange(64), rnd.randrange(64), rnd.choice((1, 1, 2))
@@ -753,6 +808,7 @@ def bday(name):
 
 
 def wrap(text, width, most):
+    """Split a text over lines of at most `width` letters."""
     lines, words = [""], plain(text).split()
     for w in words:
         w = w[:width]
@@ -764,10 +820,12 @@ def wrap(text, width, most):
 
 
 def heart(d, x, y, colour):
+    """A small heart."""
     sprite(d, ("#.#", "###", ".#."), x, y, {"#": colour})
 
 
 def scene_message(text, who="", seed=0):
+    """A message in big letters, page by page if it is long."""
     words = plain(text).split()
     big = 0 < len(words) <= (3 if who else 4) and all(len(w) <= 7 for w in words)
     lines = words if big else wrap(text, 15, 6 if who else 7)
@@ -794,6 +852,7 @@ def scene_message(text, who="", seed=0):
 
 
 def scene_fact(text, asking, house, seed):
+    """A fun fact, a question for the room, or a fact about this house."""
     lines = wrap(text, 15, 6)
     colour, dark = ((AQUA, (10, 92, 104)), (CORAL, (150, 34, 52)), (BUBBLE, (150, 40, 110)), ((110, 120, 240), (44, 40, 130)))[seed % 4]
     head = "ICE BREAKER" if asking else "ABOUT US" if house else "FUN FACT"
@@ -893,6 +952,7 @@ def scene_game(best):
 
 
 def scene_best(name, score):
+    """Somebody beat the high score."""
     def paint(im, d, i, turn):
         for ray in range(10):
             a = TURN * (ray + i / FRAMES) / 10
@@ -905,6 +965,7 @@ def scene_best(name, score):
 
 
 def fun_runner(w):
+    """A jump-and-run game: coins ahead."""
     skin, cap, coat, leg = (255, 206, 160), AQUA, SUN, PLUM
     ink = {"c": cap, "s": skin, "k": PLUM, "j": coat, "l": leg}
     run = (("..cccc..", ".ccccccc", ".sssks..", ".sssss..", "..jjjj..", ".sjjjjs.", "..jjjj..", "..l..ll.", ".ll...l."),
@@ -980,6 +1041,7 @@ def fun_sunset(w):
 
 
 def fun_neon_drive(w):
+    """A car on a glowing road at night."""
     def palm(d, x, base, s, c):
         d.line((x, base, x + s // 5, base - s), fill=c)
         for a in (-2.9, -2.3, -1.2, -.6, -.1, 3.3):
@@ -1019,6 +1081,7 @@ def fun_neon_drive(w):
 
 
 def fun_night_ops(w):
+    """A helicopter with a searchlight, seen through night glasses."""
     def paint(im, d, i, turn):
         stars(d, i, 24)
         x, y = 16 + round(7 * math.sin(turn)), 13 + round(2 * math.sin(turn * 2))
@@ -1049,6 +1112,7 @@ def fun_night_ops(w):
 
 
 def fun_cactus(w):
+    """A cactus dances on a coloured floor."""
     def paint(im, d, i, turn):
         for n in range(16):
             for m in range(4):
@@ -1082,6 +1146,7 @@ def fun_cactus(w):
 
 
 def fun_ufo(w):
+    """A flying saucer borrows a cow."""
     def paint(im, d, i, turn):
         stars(d, i, 44)
         d.ellipse((-10, 50, 74, 90), fill=(60, 170, 120))
@@ -1199,6 +1264,7 @@ def fall(d, i, w, box):
 
 
 def fun_window_cat(w):
+    """A cat at the window, watching the real weather outside."""
     top, low = weather_sky(w)
     back = gradient(top, low, low)
     wall = (112, 76, 140) if w["night"] else (255, 176, 140)
@@ -1276,6 +1342,7 @@ def fun_window_cat(w):
 
 
 def fun_rainy_duck(w):
+    """A duck enjoys the rain."""
     duck = ("....yyyy.....", "...yyyyyy....", "...yyykyyoo..", "...yyyyyyooo.", "....yyyy.....", "y..yyyyyy....", "yyyyyyyyyyy..",
             "yyywwwwyyyy..", ".yywwwyyyyy..", "..yyyyyyyy...", "...yyyyyy....")
 
@@ -1350,6 +1417,7 @@ def fun_snowman(w):
 
 
 def fun_cozy_storm(w):
+    """Safe inside while it thunders."""
     def paint(im, d, i, turn):
         lit = max(0, 1 - abs(i - 6) / 4)
         for x in (-60, 0, 60):
@@ -1504,6 +1572,7 @@ def fun_coffee(w):
 
 
 def fun_fireworks(w):
+    """Fireworks over the city."""
     now = time.localtime()
     words = f"HAPPY {now.tm_year + (now.tm_mon == 12)}" if now.tm_mon in (1, 12) else "HOORAY!"
 
@@ -1767,10 +1836,12 @@ def scene_cities(places, clock24):
 
 
 def fun_aquarium(w):
+    """The fish tank."""
     return scene_aquarium(random.randrange(100), w["night"])
 
 
 def fun_astronaut(w):
+    """Floating in space."""
     def paint(im, d, i, turn):
         stars(d, i, 46)
         d.ellipse((38, 38, 78, 78), fill=(255, 140, 110))
@@ -1884,6 +1955,7 @@ def fun_campfire(w):
 
 
 def fun_invaders(w):
+    """An arcade classic."""
     foes = (("..#..#..", ".######.", "##.##.##", "########", ".#.##.#.", "#......#"), ("..####..", ".######.", "##.##.##", "########", "..#..#..", ".#.##.#."),
             ("#..##..#", "########", "#.####.#", "########", ".##..##.", "#..##..#"))
 
@@ -1916,6 +1988,7 @@ def fun_invaders(w):
 
 
 def fun_dino_skate(w):
+    """A dinosaur on a skateboard."""
     dino = (".........ggggg..", ".........gkgggg.", ".........gggggg.", ".........ggggg..", ".........gggww..", "g.......ggggg...", "gg....gggggggg..",
             "ggg..ggggggg.g..", ".gggggggwwgg....", "..ggggggwwg.....", "...ggggggg......", "....ggg.ggg.....", "....gg...gg.....")
 
@@ -1952,6 +2025,7 @@ def fun_dino_skate(w):
 
 
 def fun_karts(w):
+    """A kart race."""
     def kart(d, x, y, c, face):
         d.rounded_rectangle((x, y + 5, x + 17, y + 10), 2, fill=c)
         d.rectangle((x + 13, y + 4, x + 17, y + 6), fill=mix(c, WHITE, .5))
@@ -1990,6 +2064,7 @@ def fun_karts(w):
 
 
 def fun_blocks(w):
+    """The long block falls into the gap, and the rows are gone."""
     skyline = (3, 5, 4, 6, 6, 0, 5, 3)
     piece = ((0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (0, 5))
 
@@ -2026,6 +2101,7 @@ def fun_blocks(w):
 
 
 def fun_car_chase(w):
+    """The police are right behind."""
     def car(d, x, y, c, cop=False, i=0):
         d.rounded_rectangle((x + 4, y - 4, x + 14, y + 2), 2, fill=PLUM)
         d.rectangle((x + 6, y - 3, x + 8, y), fill=AQUA)
@@ -2065,6 +2141,7 @@ def fun_car_chase(w):
 
 
 def fun_airdrop(w):
+    """Parachutes come down over the hills."""
     def paint(im, d, i, turn):
         d.ellipse((6, 8, 24, 26), fill=(255, 220, 150))
         px = 78 - i * 110 // FRAMES
@@ -2097,6 +2174,7 @@ def fun_airdrop(w):
 
 
 def fun_penguins(w):
+    """Penguins on the ice, under the northern lights."""
     def penguin(d, x, y, flap, scarf):
         d.ellipse((x, y, x + 10, y + 15), fill=(40, 44, 84))
         d.ellipse((x + 2, y + 4, x + 8, y + 15), fill=WHITE)
@@ -2126,6 +2204,7 @@ def fun_penguins(w):
 
 
 def fun_sushi(w):
+    """Sushi on a belt."""
     def paint(im, d, i, turn):
         for k in range(8):
             d.rectangle((k * 8, 0, k * 8 + 7, 5 + k % 2 * 3), fill=(CORAL, CREAM)[k % 2])
@@ -2167,6 +2246,7 @@ def fun_sushi(w):
 
 
 def fun_balloons(w):
+    """Hot air balloons."""
     def paint(im, d, i, turn):
         d.ellipse((24, 22, 48, 46), fill=(255, 244, 190))
         for x in (-60, 0, 60):
@@ -2189,6 +2269,7 @@ def fun_balloons(w):
 
 
 def fun_toaster(w):
+    """Breakfast jumps out of the toaster."""
     def toast(d, x, y, happy):
         d.rounded_rectangle((x, y, x + 13, y + 14), 3, fill=(200, 124, 60))
         d.rounded_rectangle((x + 1, y + 1, x + 12, y + 13), 3, fill=(255, 212, 140))
@@ -2225,6 +2306,7 @@ def fun_toaster(w):
 
 
 def fun_lava_lamp(w):
+    """Blobs that melt together. The nearer a pixel is to the blobs, the hotter its colour."""
     def paint(im, d, i, turn):
         glow = Image.new("L", (64, 64))
         for r in range(30, 8, -4):
@@ -2290,6 +2372,7 @@ def fun_frog(w):
 
 
 def fun_train(w):
+    """A train through the mountains."""
     def paint(im, d, i, turn):
         d.ellipse((8, 6, 22, 20), fill=(255, 236, 160))
         for x in (-60, 0, 60):
@@ -2380,11 +2463,13 @@ BLAU, GRANA, GOLD = (20, 70, 180), (180, 20, 70), (255, 200, 40)
 
 
 def stripes(d, x0, y0, x1, y1, wide=2, first=0):
+    """Upright stripes in the club's colours."""
     for k, x in enumerate(range(x0, x1 + 1, wide)):
         d.rectangle((x, y0, min(x1, x + wide - 1), y1), fill=(BLAU, GRANA)[(k + first) % 2])
 
 
 def fun_barca_goal(w):
+    """A shot, the net, and a crowd that goes wild."""
     def paint(im, d, i, turn):
         rnd = random.Random(4)
         goal = i >= 13
@@ -2570,6 +2655,7 @@ def racket_player(d, x, feet, facing, shirt, skin, swing, hair):
 
 
 def swing_at(i, hit):
+    """How far a racket has swung, from 0 to 1, when it hits the ball in picture `hit`."""
     away = (i - hit + 15) % 30 - 15
     return max(0, min(1, (away + 3) / 5)) if away < 6 else max(0, 1 - (away - 5) / 5)
 
@@ -2616,6 +2702,7 @@ def fun_tennis(w):
 
 
 def fun_badminton(w):
+    """A rally with a shuttlecock."""
     def paint(im, d, i, turn):
         for x in range(0, 64, 9):
             d.rectangle((x, 0, x + 7, 33), fill=(92, 74, 170))
@@ -2692,6 +2779,7 @@ def f1_front(d, x, y, colour, size=1.0):
 
 
 def fun_f1_start(w):
+    """Five red lights, and they are off."""
     def paint(im, d, i, turn):
         for x in range(0, 64, 3):
             for y in (18, 21, 24):
@@ -2728,6 +2816,7 @@ def fun_f1_start(w):
 
 
 def fun_f1_race(w):
+    """Two cars, wheel to wheel."""
     def paint(im, d, i, turn):
         for x in (-60, 0, 60):
             cloud(d, x - i * 2 + 66, 8, .8, WHITE)
@@ -2762,6 +2851,7 @@ def fun_f1_race(w):
 
 
 def fun_f1_pit(w):
+    """In for new tyres."""
     def crew(d, x, y, colour, busy, flip=1):
         d.ellipse((x - 2, y - 11, x + 2, y - 7), fill=colour)
         d.line((x - 1, y - 9, x + 1, y - 9), fill=PLUM)
@@ -2888,6 +2978,7 @@ def fun_dog(w):
 
 
 def fun_dog_fetch(w):
+    """The dog brings the ball back."""
     def paint(im, d, i, turn):
         d.ellipse((44, 5, 58, 19), fill=SUN)
         for x in (-60, 0, 60):
@@ -2935,6 +3026,7 @@ class Football:
 
     @staticmethod
     def surname(name):
+        """The name on the shirt, with its DE or VAN."""
         words = plain(str(name).split(". ")[-1]).split()
         return " ".join(words[-2:] if len(words) > 1 and words[-2] in ("DE", "VAN", "TER", "TEN", "DI", "DA", "EL", "LE", "LO", "LA") else words[-1:])
 
@@ -3029,6 +3121,7 @@ class Football:
                 "pens": tuple(int(sides[k]["shootoutScore"]) for k in ("home", "away")) if all(sides[k].get("shootoutScore") is not None for k in sides) else None}
 
     def matches(self, path, league=""):
+        """Our matches from one address of the feed."""
         code, body, _ = fetch(self.HOME + path)
         if code != 200:
             raise RuntimeError(f"Scores answered {code}")
@@ -3123,6 +3216,7 @@ class Racing:
         return 45 if best and best["state"] == "in" else max(30, min(4 * 3600, soonest))
 
     def live_race(self):
+        """True during a race, not during qualifying."""
         return bool(self.show and self.show["state"] == "in" and self.show["kind"] != "QUALI")
 
 
@@ -3196,6 +3290,7 @@ class Tennis:
         return 2 if final else 0
 
     def poll(self):
+        """Look at both tours. Returns the seconds until the next look."""
         found, soonest, bad = {}, 3600, None
         now = time.time()
         for tour in ("atp", "wta"):
@@ -3228,6 +3323,7 @@ class Tennis:
         return 90 if live else soonest
 
     def read(self, event, c, now):
+        """One match from the feed, or None if there is nothing to show."""
         status = c["status"]["type"]
         people = c["competitors"]
         start = calendar.timegm(time.strptime(c["date"][:16], "%Y-%m-%dT%H:%M"))
@@ -3251,10 +3347,12 @@ class Tennis:
                 "stage": plain((c.get("round") or {}).get("displayName") or "")[:15]}
 
     def big(self):
+        """True if a match is big enough to interrupt the mix."""
         return bool(self.shows and self.shows[0]["state"] == "in" and self.shows[0]["rank"] >= 4)
 
 
 def scene_tennis_score(m):
+    """The sets of one match, and who won."""
     court, lit = next((v for k, v in Tennis.COURTS.items() if k in m["title"]), ((30, 100, 190), (46, 124, 214)))
     over = m["state"] == "post"
     played = max(len(s["sets"]) for s in m["sides"])
@@ -3421,6 +3519,7 @@ def scene_moment(m, e):
 
 
 def scene_match(m, phase):
+    """The football match: before, during and after."""
     if phase == "live":
         return scene_live(m)
     home, away, ours, theirs = m["home"], m["away"], m[m["ours"]], m[m["theirs"]]
@@ -3537,6 +3636,7 @@ def person(d, x, feet, name, pose="stand", i=0, light=1.0):
 
 
 def small_cat(d, x, feet, i, flip=False, run=False, light=1.0):
+    """The cat of the house, standing on line `feet`."""
     fur = mix((18, 16, 50), (255, 170, 80), light)
     rows = (("......#.#", "......###", "#.....###", ".#######.", "..#####..", ("..#...#.." if i // 2 % 2 else ".#.....#.") if run else "..#.#.#.."))
     for j, row in enumerate(rows):
@@ -3547,6 +3647,7 @@ def small_cat(d, x, feet, i, flip=False, run=False, light=1.0):
 
 
 def small_dog(d, x, feet, i, flip=False):
+    """A visiting dog."""
     rows = ("........wbw", "w.......www", ".w......bwwk", ".wwbbwwwbw..", "..wwbwwwww..", "..wwwwwww...", "..w.w..w.w.." if i // 2 % 2 else ".w..w.w...w.")
     ink = {"w": WOOL, "b": SPOT, "k": PLUM}
     sprite(d, [r.ljust(12, ".")[::-1] if flip else r for r in rows], x - 6, feet - 6 - i // 2 % 2, ink)
@@ -3786,6 +3887,7 @@ def scene_house(w, family, guests=(), accent=None, song="", arrival=None, birthd
 
 # ---------- the daily routine ----------
 def scene_sunrise(name=""):
+    """Good morning, or happy birthday."""
     today = plain(time.strftime("%A", time.localtime()))
     lines = [bday(name) if name else "GOOD MORNING", f"HAPPY {today}"[:16]]
 
@@ -3858,6 +3960,7 @@ def scene_forecast(w):
 
 
 def fun_brush_teeth(w):
+    """Two minutes, please."""
     def paint(im, d, i, turn):
         for y in range(0, 64, 8):
             for x in range(0, 64, 8):
@@ -3934,6 +4037,7 @@ def fun_stretch(w):
 
 
 def fun_make_bed(w):
+    """The blanket goes flat, and the day can start."""
     def paint(im, d, i, turn):
         for x in range(0, 64, 8):
             d.rectangle((x, 0, x + 3, 45), fill=(255, 196, 150))
@@ -4004,6 +4108,7 @@ def fun_breakfast_pets(w):
 
 
 def scene_goodnight():
+    """The last thing before the wall goes dark."""
     def paint(im, d, i, turn):
         stars(d, i, 46)
         sway = 1.5 * math.sin(turn)
@@ -4059,6 +4164,7 @@ def since(day):
 
 
 def big_heart(d, x, y, r, colour):
+    """A heart of any size."""
     if r < 1:
         return
     for side in (-1, 1):
@@ -4068,6 +4174,7 @@ def big_heart(d, x, y, r, colour):
 
 
 def hearts_up(d, i, x, y, count=4, rise=34, colours=(CORAL, BUBBLE, WHITE)):
+    """Little hearts that float up."""
     for k in range(count):
         t = (i / FRAMES + k / count) % 1
         heart(d, round(x + 7 * math.sin(t * 5 + k * 2.1)) - 1, round(y - t * rise), colours[k % len(colours)])
@@ -4495,6 +4602,7 @@ DATES = [(day["date"].month, day["date"].day, OUR_SCENES[k][0]) for k, day in OU
 
 
 def dates_today():
+    """The scenes of today's special days."""
     t = time.localtime()
     return [scene for month, day, scene in DATES if (month, day) == (t.tm_mon, t.tm_mday)] + festivals_today()
 
@@ -4506,6 +4614,7 @@ YEARLY = [(1, 1, "New Year")] + [(day["date"].month, day["date"].day, OUR_SCENES
 
 
 def today():
+    """Today's date, by the clock on the wall."""
     t = time.localtime()
     return datetime.date(t.tm_year, t.tm_mon, t.tm_mday)
 
@@ -4534,6 +4643,7 @@ def read_countdown(line):
 
 
 def theme_of(name):
+    """What kind of picture suits a countdown, judged by its name."""
     words = set(plain(name).replace("'S", "").split())
     if words & {"BIRTHDAY", "BDAY", "TURNS"}:
         return "birthday"
@@ -4649,6 +4759,7 @@ EVENING, TRUCK = 17, 10  # reminders run from 5 PM the evening before until 10 A
 
 
 def week_of(day):
+    """0 or 1, for bins that go out every other week."""
     return day.toordinal() // 7 % 2
 
 
@@ -4704,6 +4815,7 @@ class Trash:
             c["trash_late"] = coming[1].isoformat() if new["trash_later"] else ""
 
     def status(self):
+        """What the host page shows about the bins."""
         coming, out = self.next(), {"day": self.cfg["trash_day"], "bins": {}, "next": "", "due": bool(self.due()), "out": False, "later": False}
         if self.cfg["trash_day"] is not None:
             now = today()
@@ -4859,6 +4971,7 @@ HEADS_UP, TAKE_OVER, TOO_LATE = 30, 10, -10  # minutes before it is time to go
 
 
 def local_now():
+    """The local date and time."""
     return datetime.datetime(*time.localtime()[:6])
 
 
@@ -4981,6 +5094,7 @@ def scene_focus(name, phase, rounds, paused):
 
 
 def scene_focus_done(rounds):
+    """All rounds done."""
     def paint(im, d, i, turn):
         confetti(d, i, 25, 26)
         flower(d, 32, 54, 1, turn)
@@ -5020,6 +5134,7 @@ def moved(im, dx, dy, draw):
 
 
 def firework(d, i, x, y, r, colour, delay=0):
+    """One firework: up, open, and gone. `delay` keeps several apart."""
     t = ((i + delay) % FRAMES) / FRAMES
     if t < .25:
         d.line((x, y + round(40 * (.25 - t) / .25), x, y + round(40 * (.25 - t) / .25) + 3), fill=SUN)
@@ -5044,6 +5159,7 @@ def diya(d, x, foot, i, n=0):
 
 
 def scene_diwali():
+    """Oil lamps and fireworks."""
     def paint(im, d, i, turn):
         firework(d, i, 12, 24, 19, BUBBLE)
         firework(d, i, 51, 24, 19, AQUA, 12)
@@ -5063,6 +5179,7 @@ def scene_diwali():
 
 
 def scene_holi():
+    """Clouds of colour."""
     puffs = [(12, 24, CORAL), (50, 22, AQUA), (32, 20, SUN), (6, 40, (120, 220, 90)), (58, 40, BUBBLE), (24, 32, (170, 90, 240)), (42, 32, (255, 140, 50))]
 
     def paint(im, d, i, turn):
@@ -5086,6 +5203,7 @@ def scene_holi():
 
 
 def scene_ganesh():
+    """Ganpati on red, with marigolds, modaks and a lamp."""
     gold, skin, shade = (255, 205, 60), (246, 172, 130), (222, 140, 104)
 
     def paint(im, d, i, turn):
@@ -5134,6 +5252,7 @@ def scene_ganesh():
 
 
 def scene_raksha():
+    """A rakhi that opens and closes on its thread."""
     def paint(im, d, i, turn):
         rays(d, i, 32, 29, (140, 40, 140))
         for y, c in ((27, CORAL), (29, SUN), (31, CORAL)):  # the thread
@@ -5159,6 +5278,7 @@ def scene_raksha():
 
 
 def scene_navratri(night=1):
+    """Dancing in a circle, and which of the nine nights it is."""
     looks = ((CORAL, SUN), ((60, 180, 110), BUBBLE), ((90, 90, 230), SUN), (BUBBLE, AQUA))
 
     def paint(im, d, i, turn):
@@ -5172,7 +5292,7 @@ def scene_navratri(night=1):
             a = turn + TURN * n / 4
             order.append((math.sin(a), n, 32 + 21 * math.cos(a), look))
         for depth, n, x, (skirt, dot) in sorted(order):
-            feet, face = round(49 + 3 * depth), 1 if depth < 0 else -1
+            feet = round(49 + 3 * depth)
             x = round(x)
             wide = 6 + (i // 3 + n) % 2
             d.line((x - 1, feet - 2, x - 1, feet), fill=SKIN)
@@ -5193,6 +5313,7 @@ def scene_navratri(night=1):
 
 
 def scene_dussehra():
+    """The arrow flies, and good wins."""
     def paint(im, d, i, turn):
         firework(d, i, 10, 22, 10, SUN, 8)
         firework(d, i, 54, 20, 10, BUBBLE, 20)
@@ -5236,6 +5357,7 @@ FESTIVE = (("Holi", scene_holi), ("Raksha Bandhan", scene_raksha), ("Ganesh Chat
 
 
 def festivals_today():
+    """The scenes of today's festivals."""
     now = today()
     days = [datetime.date(now.year, *md) for md in FESTIVALS.get(now.year, ())]
     out = [scene for (name, scene), day in zip(FESTIVE, days) if day == now and name != "Navratri"]
@@ -5261,6 +5383,7 @@ class Cricket:
         self.cfg, self.match, self.looked_at, self.error, self.seen = cfg, None, 0, "", {}
 
     def read(self, event):
+        """One match from the feed, or None if it is not one of our teams."""
         teams = [plain(t) for t in self.cfg["cricket"]]
         sides = [{"id": str(c["id"]), "full": plain(c["displayName"]), "name": plain(c.get("abbreviation") or c["displayName"]).removesuffix("-W")[:4],
                   "colour": str(c.get("color") or "").strip("#"), "score": c.get("score"), "won": c.get("winner") is True} for c in event["competitors"]]
@@ -5274,6 +5397,7 @@ class Cricket:
                 "result": plain(str(full.get("summary") or "")), "resting": said in ("STUMPS", "BAD LIGHT", "MATCH DELAYED", "RAIN", "NO PLAY")}
 
     def matches(self, when):
+        """Our matches around a certain moment."""
         code, body, _ = fetch(self.URL + time.strftime("%Y%m%d", time.gmtime(when)))
         if code != 200:
             raise RuntimeError(f"Cricket scores answered {code}")
@@ -5325,6 +5449,7 @@ class Cricket:
 
 
 def scene_cricket(m, phase):
+    """The cricket match: before, during and after."""
     ours, theirs = m["sides"][m["ours"]], m["sides"][1 - m["ours"]]
     kind = f"WOMEN'S {m['kind'][:7]}".strip() if ours["full"].endswith(" WOMEN") else m["kind"]
     told = [innings(c["score"]) for c in m["sides"]]
@@ -5371,7 +5496,6 @@ def scene_cricket(m, phase):
             k = 2 if len(score) <= 5 else 1
             pop(d, score, 63 - (len(score) * 4 - 1) * k, y + (0 if k == 2 else 3), SUN if n == bat else WHITE, k)
         # the batter and the ball
-        t = i / FRAMES
         blue = tint(ours)
         for x in (15, 17, 19):
             d.line((x, 41, x, 48), fill=CREAM)
@@ -5402,6 +5526,7 @@ def scene_cricket(m, phase):
 
 
 def recap_day():
+    """True on the last day of the year and the first."""
     now = today()
     return (now.month, now.day) in ((12, 31), (1, 1))
 
@@ -5421,6 +5546,7 @@ MOJI = {  # nine pixels wide
 
 
 def scene_storm(names):
+    """Emoji from the guests, all over the wall."""
     names = (list(names) or list(MOJI))[-16:]
     while len(names) < 12:
         names = names + names
@@ -5435,6 +5561,7 @@ def scene_storm(names):
 
 
 def scene_poll(question, options, counts, done):
+    """A question with a bar for every answer."""
     total, best = sum(counts), max(counts)
     winners = [o for o, c in zip(options, counts) if c == best]
     asked = wrap(question, 15, 3)
@@ -5472,6 +5599,7 @@ TURN_PAGE = 20  # seconds for each line, if they are too long to be up together
 
 
 def scene_truths(name, lines, counts, lie, done):
+    """Three statements, the votes, and at the end which one was the lie."""
     rows = [wrap(line, 13, 4) for line in lines]
     if not done and sum(map(len, rows)) <= 6:  # they fit together
         def all_three(im, d, i, turn):
@@ -5508,12 +5636,14 @@ def scene_truths(name, lines, counts, lie, done):
 
 
 def drawing(grid):
+    """What the guests painted together, as a small picture."""
     im = Image.new("RGB", (PAINT, PAINT))
     im.putdata([PAINTS[c] for c in grid])
     return im
 
 
 def scene_drawing(grid):
+    """The painting on the wall."""
     if any(grid):
         return Loop([drawing(grid).resize((64, 64), Image.NEAREST)])
 
@@ -5537,6 +5667,7 @@ def read_wheel(line):
 
 
 def wheel(d, cx, cy, r, n, angle):
+    """The wheel of choices, turned by `angle`."""
     for k in range(n):
         d.pieslice((cx - r, cy - r, cx + r, cy + r), math.degrees(angle) + 360 * k / n, math.degrees(angle) + 360 * (k + 1) / n,
                    fill=(CORAL, SUN, AQUA, BUBBLE, (120, 210, 100), (255, 150, 50), (110, 120, 250), CREAM)[k])
@@ -5548,6 +5679,7 @@ def wheel(d, cx, cy, r, n, angle):
 
 
 def scene_spin(name, choices):
+    """The wheel spins, slower and slower, up to the winner."""
     def paint(im, d, i, turn):
         wheel(d, 32, 33, 19, len(choices), turn * 2)
         pop_centre(d, plain(name)[:15], 2, WHITE)
@@ -5558,6 +5690,7 @@ def scene_spin(name, choices):
 
 
 def scene_picked(name, choices, pick):
+    """What the wheel picked."""
     said = wrap(choices[pick], 7, 2) if all(len(w) <= 7 for w in plain(choices[pick]).split()) else wrap(choices[pick], 15, 2)
     k = 2 if all(len(line) <= 7 for line in said) else 1
 
@@ -5576,6 +5709,7 @@ def scene_picked(name, choices, pick):
 
 # ---------- love notes ----------
 def scene_note(text, who):
+    """A love note."""
     lines = [line for line in wrap(text, 13, 5) if line]
 
     def paint(im, d, i, turn):
@@ -5621,12 +5755,14 @@ MORNING = ("sunrise", "forecast", fun_brush_teeth, fun_coffee, "forecast", fun_s
 
 
 def minutes(text, fallback):
+    """Minutes since midnight from a time like 07:30, or the fallback."""
     m = re.fullmatch(r"(\d{1,2}):(\d{2})", str(text).strip())
     return int(m[1]) * 60 + int(m[2]) if m and int(m[1]) < 24 and int(m[2]) < 60 else fallback
 
 
 # ---------- the world outside ----------
 class Weather:
+    """The weather at home and in the other cities."""
     URL = "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&current=temperature_2m,weather_code,is_day,wind_speed_10m&daily=sunset,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=1&timezone=auto"
 
     def __init__(self, cfg):
@@ -5634,11 +5770,13 @@ class Weather:
         self.away = {}  # city name: (when, what it is like)
 
     def poll(self):
+        """Look outside. What was known stays if this fails."""
         if self.cfg["lat"] is not None:
             self.data = self.look(self.cfg["lat"], self.cfg["lon"])
             self.at, self.error = time.time(), ""
 
     def poll_cities(self):
+        """Look at the other cities."""
         for name, _, lat, lon in CITIES:
             self.away[name] = (time.time(), self.look(lat, lon))
 
@@ -5655,9 +5793,11 @@ class Weather:
         return out
 
     def show(self, c):
+        """A temperature the way the host likes it."""
         return None if c is None else round(c if self.cfg["celsius"] else c * 9 / 5 + 32)
 
     def look(self, lat, lon):
+        """The weather in one place. Raises when the answer makes no sense."""
         code, body, _ = fetch(self.URL.format(lat, lon))
         if code != 200:
             raise RuntimeError(f"Weather answered {code}")
@@ -5901,6 +6041,7 @@ class Trains:
         self.cfg, self.found, self.at, self.error, self.stations = cfg, [], 0, "", []
 
     def poll(self):
+        """Get all departures, and keep the ones from our station."""
         code, body, _ = fetch(self.URL + urllib.parse.urlencode({"api_key": self.cfg["transit_key"], "agency": "CT", "format": "json"}), limit=20_000_000)
         if code in (401, 403):
             raise RuntimeError("511 did not accept the train key. Run setup again to change it.")
@@ -5948,6 +6089,7 @@ class Trains:
 
 
 def scene_trains(station, trains):
+    """The next three trains."""
     now = time.time()
     rows = [(t, time.strftime("%I:%M", time.localtime(t["at"])).lstrip("0"), f"{int((t['at'] - now) // 60)}M") for t in trains]
     late = next((t for t in trains if t["late"] >= 3), None)
@@ -6054,6 +6196,7 @@ PHOTO = 96  # kept a little larger than the board, to leave room for the zoom
 
 
 def square(im, size):
+    """The middle of a picture, cut square."""
     im = im.convert("RGB")
     k = min(im.size)
     x, y = (im.width - k) // 2, (im.height - k) // 2
@@ -6087,6 +6230,7 @@ def add_photo(raw, folder=None):
 
 
 def photos(folder=None):
+    """The names of all stored pictures, oldest first."""
     try:
         return sorted(n for n in os.listdir(folder or MEDIA) if re.fullmatch(r"\d+-[0-9a-f]{8}\.png", n))
     except FileNotFoundError:
@@ -6094,6 +6238,7 @@ def photos(folder=None):
 
 
 def load_photo(name):
+    """A stored picture or GIF as a loop."""
     with Image.open(os.path.join(MEDIA, name)) as im:
         out = Loop([], round(im.info.get("duration") or STEP_MS))
         for n in range(getattr(im, "n_frames", 1)):
@@ -6104,45 +6249,61 @@ def load_photo(name):
 
 
 # ---------- Pixoo 64 ----------
+def without_flashes(grey, change):
+    """The pictures that are fit to stand on their own. A wipe is fine in a smooth loop, but as one picture in four it is a flash."""
+    detail = [ImageStat.Stat(g.resize((16, 16), Image.BOX)).stddev[0] for g in grey]
+    enough = sorted(detail)[len(detail) // 2] * .45
+    full = [n for n, much in enumerate(detail) if much >= enough]
+    if len(full) == len(grey):
+        return full
+    middle = full[len(full) // 2]  # and none that is quite unlike the others
+    unlike = {n: change(*sorted((n, middle))) for n in full}
+    most = max(.4, 2 * sorted(unlike.values())[len(full) // 2])
+    return [n for n in full if unlike[n] <= most]
+
+
 def liveliest(frames, count):
     """The few pictures of a loop that show the most movement, and how much of the picture changes between them (0 to 1).
     Evenly spaced ones can all catch a waving arm in the same place, and then nothing seems to move."""
     total = len(frames)
-    even = [n * total // count for n in range(count)]
-    grey, known = [f.convert("L") for f in frames], {}
+    if count < 2:
+        return list(frames[:count]), 0
+    grey = [f.convert("L") for f in frames]
 
+    @functools.cache
     def change(a, b):
-        a, b = min(a, b), max(a, b)
-        if (a, b) not in known:
-            seen = ImageChops.difference(grey[a], grey[b]).histogram()
-            known[a, b] = sum(seen[25:]) / (grey[a].width * grey[a].height)
-        return known[a, b]
+        """How much of the picture is different, from 0 to 1."""
+        return sum(ImageChops.difference(grey[a], grey[b]).histogram()[25:]) / (grey[a].width * grey[a].height)
 
     def steps(picks):
-        return [change(p, picks[(n + 1) % count]) for n, p in enumerate(picks)]
-    # A wipe or a curtain is fine in a smooth loop, but as one picture in four it is a flash.
-    detail = [ImageStat.Stat(g.resize((16, 16), Image.BOX)).stddev[0] for g in grey]
-    full = [n for n in range(total) if detail[n] >= sorted(detail)[total // 2] * .45]
-    if count > 1 and count <= len(full) < total:
-        look = [change(n, full[len(full) // 2]) for n in range(total)]
-        good = [n for n in full if look[n] <= max(.4, 2 * sorted(look[n] for n in full)[len(full) // 2])]
-        good = good if len(good) >= count else full
-        even = [good[n * len(good) // count] for n in range(count)]
-    else:
-        good = list(range(total))
-    best, most = even, sum(steps(even)) / count
-    if most < .12 and count > 1:  # plenty of movement already: keep it smooth
-        dice, score = random.Random(1), lambda x: sum(x) + 2 * min(x)
-        top = score(steps(even))
-        # As many from each half, so that captions that take turns stay up equally long.
-        halves = [n for n in good if n < total / 2], [n for n in good if n >= total / 2]
-        fair = count % 2 == 0 and min(map(len, halves)) >= count // 2
-        for _ in range(300):
-            picks = sorted(sum((dice.sample(h, count // 2) for h in halves), [])) if fair else sorted(dice.sample(good, count))
-            told = steps(picks)
-            if score(told) > top:
-                best, most, top = picks, sum(told) / count, score(told)
-    return [frames[n] for n in best], most
+        return [change(*sorted((p, picks[(n + 1) % count]))) for n, p in enumerate(picks)]
+
+    def score(picks):
+        told = steps(picks)
+        return sum(told) + 2 * min(told)  # no step may stand still
+
+    good = without_flashes(grey, change)
+    good = good if len(good) >= count else list(range(total))
+    picks = [good[n * len(good) // count] for n in range(count)]
+    if sum(steps(picks)) / count < .12:  # otherwise there is plenty of movement already, so keep it smooth
+        # Try every choice from about fifteen pictures: few enough to be quick, and close enough together to miss nothing.
+        some = good[::max(1, len(good) // 15)]
+        halves = [p for p in some if p < total / 2], [p for p in some if p >= total / 2]
+        if count % 2 == 0 and min(map(len, halves)) >= count // 2:
+            # As many from each half, so that captions that take turns are up equally long.
+            choices = (a + b for a, b in itertools.product(*(itertools.combinations(h, count // 2) for h in halves)))
+        else:
+            choices = itertools.combinations(some if len(some) >= count else good, count)
+        picks = max(choices, key=score)
+    return [frames[n] for n in picks], sum(steps(picks)) / count
+
+
+def fingerprint(frames):
+    """Tells whether pictures changed since they were sent, without keeping them."""
+    digest = hashlib.sha256()
+    for f in frames:
+        digest.update(f.tobytes())
+    return digest.digest()
 
 
 class Refused(RuntimeError):
@@ -6150,6 +6311,7 @@ class Refused(RuntimeError):
 
 
 class Pixoo:
+    """The display: finds it, talks to it, and never rushes it."""
     FIND = "https://app.divoom-gz.com/Device/ReturnSameLANDevice"
     # The first Pixoo 64 and the newer one (Pixoo 64 II) take the same commands at different addresses.
     DOORS = ("/post", ":9000/divoom_api")
@@ -6181,6 +6343,7 @@ class Pixoo:
 
     @property
     def care(self):
+        """How careful to be, from 0 to 3: the number of restarts in the last two hours."""
         return min(3, sum(time.time() - at < self.CAREFUL for at, _ in self.falls))
 
     def fell(self, e):
@@ -6197,6 +6360,7 @@ class Pixoo:
                 "careful_level": self.care, "moving_scenes": "on" if self.cfg.get("moves") else "off"}
 
     def health(self):
+        """What the host page shows about the Pixoo."""
         return {"up": self.since and time.time() - self.since, "falls": len([1 for at, _ in self.falls if time.time() - at < 86400]),
                 "last": self.falls[-1] if self.falls else None, "care": self.care, "still_until": self.resting() if self.cfg["moves"] else 0}
 
@@ -6216,9 +6380,11 @@ class Pixoo:
         return back if back > time.time() else 0
 
     def moving(self, kind):
+        """May this kind of scene go up as a loop right now?"""
         return self.cfg["moves"] and kind in self.MOVING and not self.resting() and not self.brief
 
     def calm(self):
+        """True when everything has to go slowly, because loops are on."""
         return self.slow and self.cfg["moves"]
 
     def loop_up(self, scene):
@@ -6303,10 +6469,12 @@ class Pixoo:
             self.breathe()
 
     def breathe(self):
+        """A little rest between two commands."""
         if self.slow:
             time.sleep(self.BREATH)
 
     def upload(self, frames, ms=None):
+        """Send pictures, and wait for each to arrive."""
         ms = ms or getattr(frames, "ms", STEP_MS)
         self.channel = None  # look again once this is up
         # Without a reset, the Pixoo stops responding after about 300 images.
@@ -6318,42 +6486,53 @@ class Pixoo:
                 self.sent_count += 1
 
     def show_gently(self, frames, scene):
-        """For the newer model: one still, then another moment of the same scene now and then."""
-        now, fresh = time.time(), scene != self.scene
-        age = now - self.sent_at
+        """For the newer model: a loop now and then, or one still after another. True if something was sent."""
         if self.due():
             return False
+        now, fresh = time.time(), scene != self.scene
+        age = now - self.sent_at
         moves = self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"] and scene != self.quiet
         if moves and not fresh and self.looped == scene and age < self.HOLD:
             return False  # the loop is up
         if moves and now - self.loop_at >= self.APART:
-            raw = hashlib.sha256(b"".join(f.tobytes() for f in frames)).digest()
-            if fresh and raw == self.sent and age < 900:
-                self.scene = self.looped = scene
-                return False
-            if self.looped == scene and raw == self.sent and age < 900:
-                return False
-            count = min(self.LOOP, len(frames))
-            some, change = liveliest(frames, count)
-            if change < self.QUIET and scene[0] != "art":
-                self.quiet = scene
-                return self.show_gently(frames, scene)
-            self.upload(self.dim(some, scene[0]), round(getattr(frames, "ms", STEP_MS) * len(frames) / count))
-            self.looped, self.loop_at = scene, time.time()
-        else:
-            turn = 0 if fresh else self.turn + 1
-            at = 1 if scene[0] == "spin" else self.MOMENTS[turn % len(self.MOMENTS)]  # a wheel has to end on the winner
-            still = frames[min(len(frames) - 1, int(len(frames) * at))]
-            raw = hashlib.sha256(still.tobytes()).digest()
-            pause, same = max(self.PAUSE if self.calm() else 10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care]), raw == self.sent
-            if fresh and same and age < 180:  # it is up already
-                self.scene, self.turn = scene, 0
-                return False
-            if not (fresh or age >= pause and not same or age >= 180):
-                self.turn = turn if age >= pause else self.turn
-                return False
-            self.upload(self.dim([still], scene[0]), 1000)  # with a longer time, the next picture would have to wait
-            self.turn = turn
+            return self.send_loop(frames, scene, fresh, age)
+        return self.send_still(frames, scene, fresh, age)
+
+    def send_loop(self, frames, scene, fresh, age):
+        """Send the liveliest few pictures of a loop, unless they are up already."""
+        raw = fingerprint(frames)
+        if raw == self.sent and age < 900 and (fresh or self.looped == scene):  # it is up already
+            self.scene = self.looped = scene
+            return False
+        count = min(self.LOOP, len(frames))
+        some, change = liveliest(frames, count)
+        if change < self.QUIET and scene[0] != "art":  # hardly anything moves, so one picture does as well
+            self.quiet = scene
+            return self.send_still(frames, scene, fresh, age)
+        self.upload(self.dim(some, scene[0]), round(getattr(frames, "ms", STEP_MS) * len(frames) / count))
+        self.looped, self.loop_at = scene, time.time()
+        return self.arrived(raw, scene)
+
+    def send_still(self, frames, scene, fresh, age):
+        """Send one picture: the best moment first, and other moments of the same scene later."""
+        turn = 0 if fresh else self.turn + 1
+        at = 1 if scene[0] == "spin" else self.MOMENTS[turn % len(self.MOMENTS)]  # a wheel has to end on the winner
+        still = frames[min(len(frames) - 1, int(len(frames) * at))]
+        raw = fingerprint([still])
+        same = raw == self.sent
+        pause = max(self.PAUSE if self.calm() else 10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care])
+        if fresh and same and age < 180:  # it is up already
+            self.scene, self.turn = scene, 0
+            return False
+        if not (fresh or age >= pause and not same or age >= 180):
+            self.turn = turn if age >= pause else self.turn
+            return False
+        self.upload(self.dim([still], scene[0]), 1000)  # with a longer time, the next picture would have to wait
+        self.turn = turn
+        return self.arrived(raw, scene)
+
+    def arrived(self, raw, scene):
+        """Remember what is up now."""
         self.sent, self.sent_at, self.scene, self.error = raw, time.time(), scene, ""
         return True
 
@@ -6362,18 +6541,17 @@ class Pixoo:
         image `first`; small changes within a scene wait `gap` seconds to spare the Pixoo."""
         if self.slow:
             return self.show_gently(frames, scene)
-        raw, age = hashlib.sha256(b"".join(f.tobytes() for f in frames)).digest(), time.time() - self.sent_at
-        fresh = scene != self.scene
+        raw, age, fresh = fingerprint(frames), time.time() - self.sent_at, scene != self.scene
         if not (fresh or (raw != self.sent and age >= gap) or age >= 300):
             return False
         if fresh and first:
             self.upload([first])
         self.upload(frames if self.cfg["animate"] else frames[:1])
-        self.sent, self.sent_at, self.scene, self.error = raw, time.time(), scene, ""
-        return True
+        return self.arrived(raw, scene)
 
     @classmethod
     def find(cls):
+        """Ask Divoom which Pixoos are on this network, as (name, address)."""
         code, raw, _ = fetch(cls.FIND, b"{}", {"Content-Type": "application/json"})
         found = json.loads(raw).get("DeviceList") or [] if code == 200 else []
         return [(d.get("DeviceName", "Pixoo"), d["DevicePrivateIP"]) for d in found if d.get("DevicePrivateIP")]
@@ -6415,6 +6593,7 @@ class Phones:
 
     @staticmethod
     def router():
+        """The address of the router."""
         with open("/proc/net/route") as f:
             for r in (line.split() for line in f.readlines()[1:]):
                 if r[1] == "00000000" and int(r[2], 16):
@@ -6434,6 +6613,7 @@ class Phones:
         return {ip: mac for ip, mac in self.table().items() if ip in ips}
 
     def add(self, name, ip):
+        """Remember the phone that is asking, by its hardware address."""
         mac = self.table().get(ip)
         if not mac:
             raise ValueError("The Pi cannot see this phone. Is it on the home Wi-Fi?")
@@ -6442,6 +6622,7 @@ class Phones:
         self.seen[name] = time.time()
 
     def out(self):
+        """Who is not at home."""
         now = time.time()
         return [n for n in self.cfg["phones"] if now - self.seen.get(n, self.began) > self.AWAY]
 
@@ -6487,16 +6668,19 @@ class Finds:
             self.book = {"day": "", "seen": [], "titles": {}}
 
     def write(self):
+        """Save the list, in one go."""
         os.makedirs(FINDS, exist_ok=True)
         with open(self.path + ".tmp", "w") as f:
             json.dump(self.book, f)
         os.replace(self.path + ".tmp", self.path)
 
     def due(self):
+        """True once a day, from four in the morning."""
         t = time.localtime()
         return bool(self.cfg["giphy_key"] and self.cfg["topics"]) and t.tm_hour >= 4 and self.book["day"] != time.strftime("%Y-%m-%d", t)
 
     def search(self, topic, offset):
+        """Ask GIPHY for a few GIFs about a topic."""
         code, body, _ = fetch(self.API + urllib.parse.urlencode({
             "api_key": self.cfg["giphy_key"], "q": topic[:50], "limit": 12, "offset": offset, "rating": "g"}))
         if code in (401, 403):
@@ -6536,6 +6720,7 @@ class Finds:
             self.busy.release()
 
     def take(self, g, topic):
+        """Store one GIF for the host to look at. False if it cannot be used."""
         try:
             sizes = g["images"]
             wide = int(sizes["original"]["width"]) >= int(sizes["original"]["height"])
@@ -6555,6 +6740,7 @@ class Finds:
             return False
 
     def drop(self, name):
+        """Throw a find away."""
         self.book["titles"].pop(name, None)
         try:
             os.remove(os.path.join(FINDS, name))
@@ -6562,6 +6748,7 @@ class Finds:
             pass
 
     def decide(self, name, keep):
+        """The host keeps a find for the camera roll, or not."""
         if name not in photos(FINDS):
             return
         if keep:
@@ -6575,6 +6762,7 @@ class Finds:
 
 # ---------- the board ----------
 class Board:
+    """What is on the wall, and why. One lock guards everything, because the web server and all services come in at once."""
     def __init__(self, cfg):
         self.cfg, self.lock, self.wake = cfg, threading.RLock(), threading.Event()
         self.spotify, self.flights, self.pixoo = Spotify(cfg, self.lock), Flights(cfg), Pixoo(cfg)
@@ -6600,6 +6788,7 @@ class Board:
 
     # What could be shown at the moment.
     def ready(self):
+        """The kinds of scenes that have something to show at the moment."""
         near = self.flights.near and time.time() - self.flights.near_at < 120
         flying = self.cfg["flight"] and self.flights.plane and time.time() - self.flights.seen < 900
         have = {"art": self.spotify.playing(), "match": bool(self.football.phase()), "f1": bool(self.racing.show), "tennis": bool(self.tennis.shows), "sky": near, "flight": flying, "message": bool(self.cfg["message"]),
@@ -6631,6 +6820,7 @@ class Board:
                         break
 
     def start(self, kind, seconds=None, extra=None):
+        """Put a kind of scene up, for a number of seconds. `extra` is what a guest sent or who scored."""
         self.kind, self.extra = kind, extra
         if kind != "art":
             self.before = kind
@@ -6652,6 +6842,7 @@ class Board:
 
     # The daily routine
     def wake_today(self, t):
+        """The time to get up, in minutes: later at the weekend."""
         return minutes(self.cfg["wake_weekend" if t.tm_wday >= 5 else "wake"], 420)
 
     def morning(self):
@@ -6707,269 +6898,375 @@ class Board:
         self.pixoo.falls = [(at + shift if at > now else at, why) for at, why in self.pixoo.falls]
         self.weather.away = {}
 
+    # ----- what goes up next
+    # Every second the rules below are asked in order of importance. The first one that has something to say wins,
+    # and if none has, the shuffled mix goes on.
+
     def direct(self):
         """Called every second: decide whether it is time for something else."""
         with self.lock:
             self.mind_the_clock()
             now, alert = time.time(), self.alert()
-            timer = focus_phase(self.focus, now) if self.focus else None
-            if self.focus and (not timer or self.focus["paused"] and now - self.focus["paused"] > 7200):
-                if not timer:
-                    self.queue.insert(0, ("focusdone", 20, self.focus["rounds"]))
-                self.focus = None
-            pressing = alert and alert[1] <= TAKE_OVER
-            if self.cfg["dark"]:  # switched off by hand: dark until somebody switches it on
-                if self.kind != "off" or now > self.until:
+            timer = self.focus_now(now)
+            if self.asleep(now, alert) or self.leaving_soon(now, alert) or self.working(now, timer) or self.with_guests(now) or self.as_chosen() or self.big_moment(now):
+                return
+            if not self.just_happened(now):
+                self.next_in_mix(now, alert)
+
+    def up(self, kind, seconds):
+        """Keep a scene on the wall. True if it had to be started, because something else was up or its time had run out."""
+        if self.kind == kind and time.time() <= self.until:
+            return False
+        self.start(kind, seconds)
+        return True
+
+    def allowed(self, kind):
+        """True unless the host switched this kind of scene off."""
+        return kind not in self.cfg["off"]
+
+    def having_a_moment(self, now):
+        """Is something from a guest, or a goal, still having its time?"""
+        return self.extra is not None and now < self.until
+
+    def focus_now(self, now):
+        """Where the focus timer stands, or None. It ends by itself when it is done, or after two hours on pause."""
+        if not self.focus:
+            return None
+        timer = focus_phase(self.focus, now)
+        if not timer:
+            self.queue.insert(0, ("focusdone", 20, self.focus["rounds"]))
+        if not timer or self.focus["paused"] and now - self.focus["paused"] > 7200:
+            self.focus = timer = None
+        return timer
+
+    def asleep(self, now, alert):
+        """Dark, because somebody switched it off or because it is night."""
+        if self.cfg["dark"]:  # switched off by hand: dark until somebody switches it on
+            self.up("off", 86400)
+            return True
+        if self.dirty and now - self.saved_at > 900:  # little writes wear out the card, so save them up
+            self.dirty, self.saved_at = False, now
+            save(self.cfg)
+        needed = alert and alert[1] <= TAKE_OVER or self.focus or self.kind == "focusdone" or any(q[0] == "focusdone" for q in self.queue)
+        if not needed and self.night():
+            if self.kind == "goodnight":
+                if now > self.until:
                     self.start("off", 86400)
-                return
-            if self.dirty and now - self.saved_at > 900:  # little writes wear out the card, so save them up
-                self.dirty, self.saved_at = False, now
-                save(self.cfg)
-            if self.night() and not pressing and not self.focus and self.kind != "focusdone" and not any(q[0] == "focusdone" for q in self.queue):
-                if self.kind not in ("goodnight", "off"):
-                    if self.seed:
-                        self.start("goodnight", 60)
-                    else:  # the wall was only just switched on, in the middle of the night
-                        self.start("off", 86400)
-                elif self.kind == "goodnight" and now > self.until:
+            elif self.kind != "off":
+                if self.seed:
+                    self.start("goodnight", 60)
+                else:  # the wall was only just switched on, in the middle of the night
                     self.start("off", 86400)
-                return
-            if self.kind in ("goodnight", "off"):
-                self.until, self.step = 0, 0
-            if pressing:  # nothing else until everybody is out of the door
-                if self.kind != "leave" or now > self.until:
-                    self.start("leave", 600)
-                return
-            if self.kind == "leave":
-                self.until = min(self.until, now + self.cfg["every"]) if alert else 0
-            guest = self.queue or self.extra is not None and now < self.until
-            if timer and self.focus and (timer[0] == "focus" or not guest):  # guests wait for the break
-                if self.kind != "focus" or now > self.until:
-                    self.start("focus", 600)
-                return
-            if self.kind == "focus" and not self.focus:
-                self.until = 0
-            self.deliver(now)
-            self.play_on(now)
-            if self.game and not self.queue and not (self.extra is not None and now < self.until):
-                if self.kind != "party" or now > self.until:
-                    self.start("party", 600)
-                return
-            if self.kind == "party" and not self.game:
-                self.until = 0
-            if self.queue and (now > self.until or self.extra is None):
-                return self.start(*self.queue.pop(0))
-            if self.extra is not None and now < self.until:  # a guest is having their moment
-                return
-            mode = self.cfg["mode"]
-            if mode != "auto":
-                if self.kind != mode or now > self.until:
-                    self.start(mode, None if mode in VARIED else 300)
-                    self.step += 1
-                return
-            eve = new_year()
-            if eve is not None:
-                kind = "midnight" if eve else "newyear"
-                if self.kind != kind or now > self.until:
-                    self.start(kind, 600)
-                return
-            if self.kind in ("midnight", "newyear"):
-                self.until = 0
-            if self.football.phase() == "live" and "match" not in self.cfg["off"]:
-                if self.kind != "match" or now > self.until:  # the score stays up for the whole game
-                    self.start("match", 600)
-                return
-            if self.racing.live_race() and "f1" not in self.cfg["off"]:
-                if self.kind != "f1" or now > self.until:
-                    self.start("f1", 600)
-                return
-            if self.morning() and "morning" not in self.cfg["off"]:
-                if self.kind != "morning" or now > self.until:
-                    self.start("morning", 40)
-                    self.step += 1
-                return
-            song = (self.spotify.track["title"], self.spotify.cover_url) if self.spotify.playing() else None
-            if song and song != self.song and "art" not in self.cfg["off"]:
-                self.song = song
-                self.tally("artists", plain(self.spotify.track["artist"]))
-                return self.start("art", max(30, self.cfg["every"], self.pixoo.stay("art")))
+            return True
+        if self.kind in ("goodnight", "off"):
+            self.until, self.step = 0, 0
+        return False
+
+    def leaving_soon(self, now, alert):
+        """Nothing else until everybody is out of the door."""
+        if alert and alert[1] <= TAKE_OVER:
+            self.up("leave", 600)
+            return True
+        if self.kind == "leave":
+            self.until = min(self.until, now + self.cfg["every"]) if alert else 0
+        return False
+
+    def working(self, now, timer):
+        """The focus timer. Guests wait for the break."""
+        if timer and (timer[0] == "focus" or not (self.queue or self.having_a_moment(now))):
+            self.up("focus", 600)
+            return True
+        if self.kind == "focus" and not self.focus:
+            self.until = 0
+        return False
+
+    def with_guests(self, now):
+        """Party games, and whatever is waiting in line: guest messages, notes, goals."""
+        self.deliver(now)
+        self.play_on(now)
+        if self.game and not self.queue and not self.having_a_moment(now):
+            self.up("party", 600)
+            return True
+        if self.kind == "party" and not self.game:
+            self.until = 0
+        if self.queue and (now > self.until or self.extra is None):
+            self.start(*self.queue.pop(0))
+            return True
+        return self.having_a_moment(now)
+
+    def as_chosen(self):
+        """The host picked one kind of scene."""
+        mode = self.cfg["mode"]
+        if mode == "auto":
+            return False
+        if self.up(mode, None if mode in VARIED else 300):
+            self.step += 1
+        return True
+
+    def big_moment(self, now):
+        """New Year, a live match or race, and the morning have the wall to themselves."""
+        eve = new_year()
+        if eve is not None:
+            self.up("midnight" if eve else "newyear", 600)
+            return True
+        if self.kind in ("midnight", "newyear"):
+            self.until = 0
+        if self.football.phase() == "live" and self.allowed("match"):  # the score stays up for the whole game
+            self.up("match", 600)
+            return True
+        if self.racing.live_race() and self.allowed("f1"):
+            self.up("f1", 600)
+            return True
+        if self.morning() and self.allowed("morning"):
+            if self.up("morning", 40):
+                self.step += 1
+            return True
+        return False
+
+    def just_happened(self, now):
+        """A new song, or a plane right overhead."""
+        song = self.playing_now()
+        if song and song != self.song and self.allowed("art"):
             self.song = song
-            near = self.flights.near[0] if self.flights.near and now - self.flights.near_at < 60 else None
-            if near and near["d"] < 6 and now - self.overhead_at > 900 and "sky" not in self.cfg["off"]:
-                self.overhead_at = now
-                self.tally("planes")
-                return self.start("sky")
-            if now > self.until or (self.kind == "art" and not song):
-                skipped, self.skipped = self.skipped, False  # Skip always brings something new, not the cover again
-                if song and self.kind != "art" and "art" not in self.cfg["off"] and not skipped:
-                    return self.start("art")
-                # What matters today comes up every other time: a special day, bins, a package at the door, a big match.
-                urgent = {"leave": alert, "trains": alert and self.trains.next(), "dates": dates_today(), "trash": self.trash.due(), "package": any(left is None for _, left in self.parcels()), "tennis": self.tennis.big(), "cricket": self.cricket.phase() == "live", "recap": recap_day() and self.seed % 3 == 0}
-                urgent = [k for k, on in urgent.items() if on and k not in self.cfg["off"]]
-                if urgent and self.before not in urgent:
-                    self.turn += 1
-                    return self.start(urgent[self.turn % len(urgent)])
-                ready = self.ready()
-                self.bag = [k for k in self.bag if k in ready]
-                if not self.bag:
-                    self.fill_bag()
-                fresh = next((n for n, k in enumerate(self.bag) if k not in (self.kind, self.before)), 0)
-                self.start(self.bag.pop(fresh) if self.bag else "clock")
+            self.tally("artists", plain(self.spotify.track["artist"]))
+            self.start("art", max(30, self.cfg["every"], self.pixoo.stay("art")))
+            return True
+        self.song = song
+        near = self.flights.near[0] if self.flights.near and now - self.flights.near_at < 60 else None
+        if near and near["d"] < 6 and now - self.overhead_at > 900 and self.allowed("sky"):
+            self.overhead_at = now
+            self.tally("planes")
+            self.start("sky")
+            return True
+        return False
+
+    def playing_now(self):
+        """What tells one song from the next, or None when it is quiet."""
+        return (self.spotify.track["title"], self.spotify.cover_url) if self.spotify.playing() else None
+
+    def next_in_mix(self, now, alert):
+        """The album cover, what matters today and the shuffled bag take turns."""
+        if now <= self.until and (self.kind != "art" or self.song):
+            return
+        skipped, self.skipped = self.skipped, False  # Skip always brings something new, not the cover again
+        if self.song and self.kind != "art" and self.allowed("art") and not skipped:
+            return self.start("art")
+        urgent = self.urgent(alert)
+        if urgent and self.before not in urgent:  # every other time
+            self.turn += 1
+            return self.start(urgent[self.turn % len(urgent)])
+        ready = self.ready()
+        self.bag = [k for k in self.bag if k in ready]
+        if not self.bag:
+            self.fill_bag()
+        fresh = next((n for n, k in enumerate(self.bag) if k not in (self.kind, self.before)), 0)
+        self.start(self.bag.pop(fresh) if self.bag else "clock")
+
+    def urgent(self, alert):
+        """What matters today: a special day, bins, a package at the door, a big match."""
+        matters = {"leave": alert, "trains": alert and self.trains.next(), "dates": dates_today(), "trash": self.trash.due(),
+                  "package": any(left is None for _, left in self.parcels()), "tennis": self.tennis.big(),
+                  "cricket": self.cricket.phase() == "live", "recap": recap_day() and self.seed % 3 == 0}
+        return [k for k, on in matters.items() if on and self.allowed(k)]
 
     def view(self):
+        """The kind of scene that is up."""
         return self.kind
+
+    # What each kind of scene depends on, apart from being started anew. Kinds that are not here never change by themselves.
+    WATCH = {
+        "art": lambda b: (b.spotify.cover_url, (b.spotify.track or {}).get("title", ""), b.spotify.playing()),
+        "flight": lambda b: (b.cfg["flight"], bool(b.flights.plane), bool(b.flights.route)),
+        "clock": lambda b: (time.strftime("%H:%M"),),
+        "midnight": lambda b: (time.strftime("%H:%M"),),
+        "leave": lambda b: ((b.alert() or (0, 0))[1],),
+        "focus": lambda b: (str((focus_phase(b.focus, time.time()) or ())[:3]), b.focus["paused"]) if b.focus else (),
+        "party": lambda b: (b.settled(), int(time.time() // TURN_PAGE) if (b.game or {}).get("kind") == "truths" else 0),
+        "storm": lambda b: (b.settled(), int(time.time() // TURN_PAGE) if (b.game or {}).get("kind") == "truths" else 0),
+        "cricket": lambda b: (str(b.cricket.match and [c["score"] for c in b.cricket.match["sides"]]), b.cricket.phase()),
+        "trains": lambda b: (str([(t["at"], int((t["at"] - time.time()) // 60)) for t in b.trains.next()]),),
+        "countdown": lambda b: (str(b.counting()),),
+        "trash": lambda b: (str(b.trash.due()),),
+        "package": lambda b: (str(b.parcels()),),
+        "cities": lambda b: tuple((c["time24"], c["temp"], c["sky"]) for c in b.weather.cities()),
+        "message": lambda b: (b.cfg["message"],),
+        "house": lambda b: (b.spotify.cover_url, b.spotify.playing(), len(b.home()), str(b.phones.out()), b.birthday()),
+        "match": lambda b: b.score_line(),
+        "f1": lambda b: (b.racing.show and b.racing.show["state"],),
+    }
 
     def scene(self):
         """What the current loop depends on: a change here means a new picture at once."""
-        t, k = self.spotify.track, self.kind
-        return (k, self.seed, *(
-            (self.spotify.cover_url, t["title"] if t else "", self.spotify.playing()) if k == "art" else
-            (self.cfg["flight"], bool(self.flights.plane), bool(self.flights.route)) if k == "flight" else
-            (time.strftime("%H:%M"),) if k in ("clock", "midnight") else
-            ((self.alert() or (0, 0))[1],) if k == "leave" else (str((focus_phase(self.focus, time.time()) or ())[:3]), self.focus["paused"]) if k == "focus" and self.focus else
-            (self.settled(), int(time.time() // TURN_PAGE) if (self.game or {}).get("kind") == "truths" else 0) if k in ("party", "storm") else (str(self.cricket.match and [c["score"] for c in self.cricket.match["sides"]]), self.cricket.phase()) if k == "cricket" else
-            (str([(t["at"], int((t["at"] - time.time()) // 60)) for t in self.trains.next()]),) if k == "trains" else
-            (str(self.counting()),) if k == "countdown" else (str(self.trash.due()),) if k == "trash" else (str(self.parcels()),) if k == "package" else
-            tuple((c["time24"], c["temp"], c["sky"]) for c in self.weather.cities()) if k == "cities" else (self.cfg["message"],) if k == "message" else
-            (self.spotify.cover_url, self.spotify.playing(), len(self.home()), str(self.phones.out()), self.birthday()) if k == "house" else
-            self.score_line() if k == "match" else
-            (self.racing.show and self.racing.show["state"],) if k == "f1" else ()))
+        watch = self.WATCH.get(self.kind)
+        return (self.kind, self.seed, *(watch(self) if watch else ()))
+
+    # ----- drawing: one line or one small function for each kind of scene. Nothing to draw means the clock.
 
     def draw(self):
-        k, seed = self.kind, self.seed
-        pick = lambda items: items[(seed * 7 + self.dice_offset(k)) % len(items)]
-        if k == "art":
-            return scene_art(self.spotify)
-        if k == "off":
-            return [blank()[0]]
-        if k in ("midnight", "newyear"):
-            return scene_new_year(new_year() or 0)
-        if k == "goodnight":
-            return scene_goodnight()
+        """The loop for the current scene."""
+        make = self.DRAW.get(self.kind)
+        return make and make(self) or scene_clock(self.cfg["clock24"])
+
+    def pick(self, items):
+        """One of many. It goes through them in big steps, and starts somewhere else after every forty scenes."""
+        return items[(self.seed * 7 + self.dice_offset(self.kind)) % len(items)]
+
+    def in_turn(self, items):
+        """One of many, the next each time."""
+        return items[self.seed % len(items)]
+
+    def draw_dates(self):
+        """Today's, or all of them in turn when the host asks on another day."""
+        return self.in_turn(dates_today() or [scene for *_, scene in DATES] + [scene for _, scene in FESTIVE])()
+
+    def draw_countdown(self):
+        waiting = self.counting()
+        return scene_countdown(*self.in_turn(waiting)) if waiting else scene_message("Add a countdown")
+
+    def draw_leave(self):
+        alert = self.alert()
+        return alert and scene_leave(alert[0]["name"], alert[1], self.weather.now())
+
+    def draw_focus(self):
+        phase = focus_phase(self.focus, time.time()) if self.focus else None
+        return phase and scene_focus(self.focus["name"], phase, self.focus["rounds"], self.focus["paused"])
+
+    def draw_party(self):
+        g = self.game
+        if not g:
+            return None
+        if g["kind"] == "draw":
+            return scene_drawing(self.grid)
+        if g["kind"] == "truths":
+            return scene_truths(g["name"], g["options"], self.counts(), g["lie"], g["done"])
+        return scene_poll(g["question"], g["options"], self.counts(), g["done"])
+
+    def draw_note(self):
+        """The note that just arrived, or an earlier one, newest first."""
+        lately = self.lately_noted()[::-1]
+        n = self.extra or (self.in_turn(lately) if lately else None)
+        return scene_note(n["text"], n["name"]) if n else scene_message("Leave a love note on the host page")
+
+    def draw_hostcode(self):
+        return self.address and scene_scan(self.address[:-1], True)
+
+    def draw_wifi(self):
+        text = wifi_text(self.cfg)
+        return text and scene_wifi(text)
+
+    def draw_trains(self):
+        coming = self.trains.next()
+        return scene_trains(self.cfg["station"], coming) if coming else scene_message("No trains right now" if self.cfg["transit_key"] else "Add a 511 key for trains")
+
+    def draw_cricket(self):
+        phase = self.cricket.phase()
+        return scene_cricket(self.cricket.match, phase) if phase else scene_message("No cricket today")
+
+    def draw_memory(self):
+        found = self.memories()
+        if not found:
+            return scene_message("No photos from this week yet")
+        name, taken, _ = self.in_turn(found)
+        return scene_memory(load_photo(name), taken)
+
+    def draw_trash(self):
+        return scene_trash(*(self.trash.due() or ("tonight", (self.trash.next() or (0, 0, list(BINS)))[2])))
+
+    def draw_package(self):
+        parcels = self.parcels()
+        return scene_package(*self.in_turn(parcels)) if parcels else scene_message("No packages today")
+
+    def draw_morning(self):
+        """What to know before going out takes turns with the sunrise, the forecast and the morning animations."""
+        step, alert, due = self.step, self.alert(), self.trash.due()
+        if alert and step % 2 == 0:
+            return scene_leave(alert[0]["name"], alert[1], self.weather.now())
+        if due and step % 4 == 2 and self.allowed("trash"):
+            return scene_trash(*due)
+        coming = self.trains.next() if self.train_time() and self.allowed("trains") else ()
+        if coming and step % 4 == 3:
+            return scene_trains(self.cfg["station"], coming)
+        waiting = self.counting()
+        if step == 4 and waiting and waiting[0][1] <= SOON and self.allowed("countdown"):
+            return scene_countdown(*waiting[0])
         special = dates_today()
-        if k == "dates":  # today's, or all of them in turn when the host asks on another day
-            options = special or [scene for *_, scene in DATES] + [scene for _, scene in FESTIVE]
-            return options[seed % len(options)]()
-        if k == "countdown":
-            waiting = self.counting()
-            return scene_countdown(*waiting[seed % len(waiting)]) if waiting else scene_message("Add a countdown")
-        if k == "leave" and self.alert():
-            trip, left, _ = self.alert()
-            return scene_leave(trip["name"], left, self.weather.now())
-        if k == "focus" and self.focus:
-            phase = focus_phase(self.focus, time.time())
-            if phase:
-                return scene_focus(self.focus["name"], phase, self.focus["rounds"], self.focus["paused"])
-        if k == "party" and self.game:
-            g = self.game
-            if g["kind"] == "draw":
-                return scene_drawing(self.grid)
-            counts = self.counts()
-            if g["kind"] == "truths":
-                return scene_truths(g["name"], g["options"], counts, g["lie"], g["done"])
-            return scene_poll(g["question"], g["options"], counts, g["done"])
-        if k == "storm":
-            return scene_storm([name for _, name in self.storm])
-        if k == "spin":
-            return scene_spin(*self.extra[:2])
-        if k == "picked":
-            return scene_picked(*self.extra)
-        if k == "note":
-            n = self.extra or next(iter(self.lately_noted()[::-1][seed % max(1, len(self.lately_noted())):]), None)
-            return scene_note(n["text"], n["name"]) if n else scene_message("Leave a love note on the host page")
-        if k == "recap":
-            return self.recap_scene()
-        if k == "hostcode" and self.address:
-            return scene_scan(self.address[:-1], True) or scene_clock(self.cfg["clock24"])
-        if k == "wifi" and wifi_text(self.cfg):
-            return scene_wifi(wifi_text(self.cfg))
-        if k == "trains":
-            coming = self.trains.next()
-            return scene_trains(self.cfg["station"], coming) if coming else scene_message("No trains right now" if self.cfg["transit_key"] else "Add a 511 key for trains")
-        if k == "cricket":
-            phase = self.cricket.phase()
-            return scene_cricket(self.cricket.match, phase) if phase else scene_message("No cricket today")
-        if k == "focusdone":
-            return scene_focus_done(self.extra)
-        if k == "memory":
-            found = self.memories()
-            if not found:
-                return scene_message("No photos from this week yet")
-            name, taken, _ = found[seed % len(found)]
-            return scene_memory(load_photo(name), taken)
-        if k == "trash":
-            due = self.trash.due()
-            return scene_trash(*(due or ("tonight", (self.trash.next() or (0, 0, list(BINS)))[2])))
-        if k == "package":
-            parcels = self.parcels()
-            return scene_package(*parcels[seed % len(parcels)]) if parcels else scene_message("No packages today")
-        if k == "morning":
-            alert, due = self.alert(), self.trash.due()
-            if alert and self.step % 2 == 0:
-                return scene_leave(alert[0]["name"], alert[1], self.weather.now())
-            if due and self.step % 4 == 2 and "trash" not in self.cfg["off"]:
-                return scene_trash(*due)
-            coming = self.trains.next() if self.train_time() and "trains" not in self.cfg["off"] else ()
-            if coming and self.step % 4 == 3:
-                return scene_trains(self.cfg["station"], coming)
-            waiting = self.counting()
-            if self.step == 4 and waiting and waiting[0][1] <= SOON and "countdown" not in self.cfg["off"]:
-                return scene_countdown(*waiting[0])
-            if special and self.step % 3 == 2 and "dates" not in self.cfg["off"]:
-                return special[0]()
-            part, w = MORNING[(self.step - 1) % len(MORNING)], self.weather.now()
-            if part == "forecast" and not w["known"]:
-                part = fun_window_cat
-            return scene_sunrise(self.birthday()) if part == "sunrise" else scene_forecast(w) if part == "forecast" else part(w)
-        if k == "flight":
-            return scene_flight(self.flights)
-        if k == "match" and self.football.match:
-            return scene_match(self.football.match, self.football.phase() or "today")
-        if k == "f1" and self.racing.show:
-            return scene_f1_live(self.racing.show)
-        if k == "tennis" and self.tennis.shows:
-            return scene_tennis_score(self.tennis.shows[0 if self.tennis.big() else seed % len(self.tennis.shows)])
-        if k == "moment":
-            return scene_moment(*self.extra)
-        if k == "goal":
-            return scene_goal(self.extra)
-        if k == "house":
-            music = self.spotify.playing()
-            cover = self.spotify.cover or Image.new("RGB", (8, 8), CORAL)
-            names = [g["name"] for g in self.home() if g["name"] != self.extra]
-            out = self.phones.out()
-            family = [n for n in self.cfg["family"] if n not in out] if self.cfg["family"] else None
-            return scene_house(self.weather.now(), family, names, accent_of(cover) if music else None,
-                               self.spotify.track["title"] if music else "", self.extra, self.birthday(), self.caper)
-        if k == "sky":
-            # the nearest plane first, then the next ones
-            return scene_sky(self.flights, self.weather.now(), int((time.time() - self.started_at) // (self.pixoo.stay("sky") or 15)))
-        if k == "message":
-            return scene_message(self.cfg["message"] or "Hello!", seed=seed)
-        if k == "facts":
-            items = ([(f, False, False) for f in FACTS] + [(q, True, False) for q in QUESTIONS]
-                     + [(f, False, True) for f in self.cfg["house_facts"]] * 2)
-            return scene_fact(*pick(items), seed)
-        if k == "fun":
-            return (self.fun or fun_window_cat)(self.weather.now())
-        if k == "cities":
-            return scene_cities(self.weather.cities(), self.cfg["clock24"])
-        if k == "trippy":
-            return scene_trippy(pick(range(20)))
-        if k == "game":
-            return scene_game(self.cfg["scores"])
-        if k == "best":
-            return scene_best(*self.extra)
-        if k == "photos" and photos():
-            return scene_picture(load_photo(pick(photos())))
-        if k == "guest" or (k == "guests" and self.guests):
-            g = self.extra if k == "guest" else pick(self.guests)
-            if g["text"]:
-                return scene_message(g["text"], g["name"], seed)
-            return scene_picture([Image.frombytes("RGB", (PHOTO, PHOTO), g["image"])], g["name"])
-        return (scene_scan(self.address) if k == "scan" and self.address else None) or scene_clock(self.cfg["clock24"])
+        if special and step % 3 == 2 and self.allowed("dates"):
+            return special[0]()
+        part, w = MORNING[(step - 1) % len(MORNING)], self.weather.now()
+        if part == "sunrise":
+            return scene_sunrise(self.birthday())
+        if part == "forecast":
+            return scene_forecast(w) if w["known"] else fun_window_cat(w)
+        return part(w)
+
+    def draw_match(self):
+        m = self.football.match
+        return m and scene_match(m, self.football.phase() or "today")
+
+    def draw_tennis(self):
+        shows = self.tennis.shows
+        return shows and scene_tennis_score(shows[0] if self.tennis.big() else self.in_turn(shows))
+
+    def draw_house(self):
+        music = self.spotify.playing()
+        cover = self.spotify.cover or Image.new("RGB", (8, 8), CORAL)
+        names = [g["name"] for g in self.home() if g["name"] != self.extra]
+        out = self.phones.out()
+        family = [n for n in self.cfg["family"] if n not in out] if self.cfg["family"] else None
+        return scene_house(self.weather.now(), family, names, accent_of(cover) if music else None,
+                           self.spotify.track["title"] if music else "", self.extra, self.birthday(), self.caper)
+
+    def draw_sky(self):
+        """The nearest plane first, then the next ones."""
+        return scene_sky(self.flights, self.weather.now(), int((time.time() - self.started_at) // (self.pixoo.stay("sky") or 15)))
+
+    def draw_facts(self):
+        """Facts, questions, and the family's own facts twice as often."""
+        return scene_fact(*self.pick([(f, False, False) for f in FACTS] + [(q, True, False) for q in QUESTIONS]
+                                     + [(f, False, True) for f in self.cfg["house_facts"]] * 2), self.seed)
+
+    def draw_photos(self):
+        names = photos()
+        return names and scene_picture(load_photo(self.pick(names)))
+
+    def draw_guest(self):
+        """What a guest sent: the one that just came in, or an earlier one."""
+        g = self.extra if self.kind == "guest" else self.guests and self.pick(self.guests)
+        if not g:
+            return None
+        return scene_message(g["text"], g["name"], self.seed) if g["text"] else scene_picture([Image.frombytes("RGB", (PHOTO, PHOTO), g["image"])], g["name"])
+
+    DRAW = {
+        "off": lambda b: [blank()[0]],
+        "art": lambda b: scene_art(b.spotify),
+        "midnight": lambda b: scene_new_year(new_year() or 0),
+        "newyear": lambda b: scene_new_year(new_year() or 0),
+        "goodnight": lambda b: scene_goodnight(),
+        "storm": lambda b: scene_storm([name for _, name in b.storm]),
+        "spin": lambda b: scene_spin(*b.extra[:2]),
+        "picked": lambda b: scene_picked(*b.extra),
+        "recap": lambda b: b.recap_scene(),
+        "focusdone": lambda b: scene_focus_done(b.extra),
+        "flight": lambda b: scene_flight(b.flights),
+        "f1": lambda b: b.racing.show and scene_f1_live(b.racing.show),
+        "moment": lambda b: scene_moment(*b.extra),
+        "goal": lambda b: scene_goal(b.extra),
+        "message": lambda b: scene_message(b.cfg["message"] or "Hello!", seed=b.seed),
+        "fun": lambda b: (b.fun or fun_window_cat)(b.weather.now()),
+        "cities": lambda b: scene_cities(b.weather.cities(), b.cfg["clock24"]),
+        "trippy": lambda b: scene_trippy(b.pick(range(20))),
+        "game": lambda b: scene_game(b.cfg["scores"]),
+        "best": lambda b: scene_best(*b.extra),
+        "scan": lambda b: b.address and scene_scan(b.address),
+        "dates": draw_dates, "countdown": draw_countdown, "leave": draw_leave, "focus": draw_focus, "party": draw_party,
+        "note": draw_note, "hostcode": draw_hostcode, "wifi": draw_wifi, "trains": draw_trains, "cricket": draw_cricket,
+        "memory": draw_memory, "trash": draw_trash, "package": draw_package, "morning": draw_morning, "match": draw_match,
+        "tennis": draw_tennis, "house": draw_house, "sky": draw_sky, "facts": draw_facts, "photos": draw_photos,
+        "guest": draw_guest, "guests": draw_guest,
+    }
 
     def score_line(self):
+        """Everything about a match that deserves a new picture when it changes."""
         m = self.football.match
         return (m["home"]["score"], m["away"]["score"], m["state"], m["clock"] == "HT", m.get("period"), len(m.get("every", ())), str(m.get("reds")), str(m.get("pens")), len(m.get("kicks", ()))) if m else ()
 
@@ -6991,6 +7288,7 @@ class Board:
         self.wake.set()
 
     def phone_loop(self):
+        """Notice who comes home and who leaves."""
         while True:
             try:
                 back, moved = self.phones.poll()
@@ -7014,12 +7312,14 @@ class Board:
 
     # Party games
     def new_game(self, game):
+        """Start a party game."""
         self.game = {"id": secrets.token_hex(4), "name": "", "votes": {}, "done": 0, "at": time.time(), **game}
         self.moved = time.time()
         self.fresh += 1
         self.tally("games")
 
     def counts(self):
+        """The votes for each answer."""
         votes = list(self.game["votes"].values())
         return [votes.count(n) for n in range(len(self.game["options"]))]
 
@@ -7041,6 +7341,7 @@ class Board:
             self.new_game(self.line.pop(0))
 
     def finish(self):
+        """End the game and show the result."""
         self.game["done"] = time.time()
         self.fresh += 1
         self.shown_at = 0
@@ -7139,6 +7440,7 @@ class Board:
             return out
 
     def spin(self, new):
+        """Spin one of the wheels."""
         found = next((w for w in map(read_wheel, self.cfg["wheels"]) if w and w[0] == new.get("name")), None)
         if not found:
             raise ValueError("That wheel needs a name and at least two choices.")
@@ -7157,6 +7459,7 @@ class Board:
         return bool(self.cfg["transit_key"]) and (self.cfg["mode"] == "trains" or t.tm_wday < 5 and 6 <= t.tm_hour < 10 or bool(self.alert()))
 
     def show_wifi(self):
+        """Show the code for the guest Wi-Fi."""
         if not wifi_text(self.cfg):
             raise ValueError("Add your Wi-Fi by running setup on the Pi.")
         self.change({"wifi": True})
@@ -7188,9 +7491,11 @@ class Board:
 
     # Love notes
     def lately_noted(self):
+        """Notes from the last twelve hours."""
         return [n for n in self.cfg["notes"] if n["shown"] and time.time() - n["shown"] < 43200]
 
     def deliver(self, now):
+        """Put the notes in line whose time has come."""
         due = [n for n in self.cfg["notes"] if not n["shown"] and n["at"] <= now]
         for n in due:
             n["shown"] = now
@@ -7199,6 +7504,7 @@ class Board:
             save(self.cfg)
 
     def note(self, new):
+        """Add a love note, for now or for later, or take one back."""
         with self.lock:
             now, notes = time.time(), self.cfg["notes"]
             if "id" in new:
@@ -7227,6 +7533,7 @@ class Board:
 
     # The year so far
     def tally(self, what, value=None):
+        """Keep count of things for the end of the year."""
         now = today().year
         years = self.cfg["years"]
         year = years.setdefault(str(now), {"guests": {}, "artists": {}, "planes": 0, "games": 0, "best": 0})
@@ -7242,6 +7549,7 @@ class Board:
         self.dirty = True
 
     def recap_scene(self):
+        """One card, or one photo, from the past year."""
         now = today()
         y = now.year - 1 if (now.month, now.day) == (1, 1) else now.year
         got = self.cfg["years"].get(str(y)) or {}
@@ -7267,6 +7575,7 @@ class Board:
         return scene_recap(y, cards[(n // 2 if pics else n) % len(cards)])
 
     def alert(self):
+        """What to leave the house for, as (trip, minutes left, day), or None."""
         return next_leave(self.cfg["leaving"])
 
     def leave(self, new):
@@ -7328,6 +7637,7 @@ class Board:
         self.wake.set()
 
     def timing(self):
+        """What the host page shows about the focus timer."""
         phase = focus_phase(self.focus, time.time()) if self.focus else None
         return phase and {"phase": phase[0], "left": phase[1], "round": phase[2], "rounds": self.focus["rounds"], "paused": bool(self.focus["paused"])}
 
@@ -7407,9 +7717,11 @@ class Board:
         return sorted(mine + [c for c in soon if 0 < c[1] <= SOON], key=lambda c: c[1])
 
     def dice_offset(self, kind):
+        """Where to start in a list. It stays the same for forty scenes, so that nothing repeats too soon."""
         return random.Random(f"{kind}{self.seed // 40}{START}").randrange(1000)
 
     def frames(self):
+        """The current loop. It is drawn once and kept until something in it changes."""
         with self.lock:
             key = self.scene()
             stale = {"art": 15, "sky": 15, "flight": 20, "house": 60, "match": 30, "cricket": 60, "f1": 45, "tennis": 30}.get(self.kind, 1e9)
@@ -7425,6 +7737,7 @@ class Board:
             return self.cache
 
     def frame(self):
+        """The one picture that belongs up at this very moment."""
         frames = self.frames()
         return frames[int(time.time() * 1000 / getattr(frames, "ms", STEP_MS)) % len(frames)]
 
@@ -7434,94 +7747,110 @@ class Board:
             return {"on": self.kind != "off", "bright": self.cfg["bright"], "mode": self.cfg["mode"], "bed": self.slept > self.woke and self.night(),
                     **{k: self.kind == code and time.time() < self.until or any(q[0] == code for q in self.queue) for k, code in CODES.items()}}
 
+    # ----- the host page
+    # Lists the host can edit: how many entries at most, and how long each may be.
+    LISTS = {"house_facts": (40, 90), "wheels": (12, 200), "birthdays": (60, 40), "countdowns": (30, 50), "topics": (15, 40), "tennis": (12, 30), "cricket": (12, 40)}
+
     def change(self, new):
+        """Whatever the host page or a light switch sends. Only what is in `new`, and makes sense, is changed."""
         with self.lock:
-            c = self.cfg
-            if new.get("power") is False:
-                c["dark"] = True
-            elif new.get("power") is True or not new.get("quiet") and any(new.get(k) for k in ("mode", "skip", "message", "up", *CODES)):
-                c["dark"] = False
-            if new.get("mode") in ("auto", *SCENES):
-                c["mode"], self.until = new["mode"], 0
-            if "flight" in new:
-                c["flight"] = clean_flight(new["flight"])
-            if "message" in new:
-                c["message"] = str(new["message"])[:80].strip()
-            if isinstance(new.get("off"), list):
-                c["off"] = [k for k in SCENES if k in new["off"]]
-                self.bag = []
-            if isinstance(new.get("house_facts"), list):
-                c["house_facts"] = [str(f)[:90].strip() for f in new["house_facts"][:40] if str(f).strip()]
-            if isinstance(new.get("family"), list):
-                c["family"] = [plain(str(f))[:10] for f in new["family"][:4] if plain(str(f))]
-                c["phones"] = {n: p for n, p in c["phones"].items() if n in c["family"]}
-            if isinstance(new.get("tennis"), list):
-                c["tennis"] = [str(n)[:30].strip() for n in new["tennis"][:12] if plain(str(n))]
-            if new.get("trains") in ("both", "north", "south"):
-                c["trains"] = new["trains"]
-            if "station" in new and plain(str(new["station"])):
-                c["station"] = str(new["station"])[:30].strip()
-                self.trains.at = 0
-            if isinstance(new.get("cricket"), list):
-                c["cricket"] = [str(n)[:40].strip() for n in new["cricket"][:12] if plain(str(n))]
-                self.cricket.match, self.cricket.looked_at = None, 0
-            if isinstance(new.get("wheels"), list):
-                c["wheels"] = [str(w)[:200].strip() for w in new["wheels"][:12] if str(w).strip()]
-            if isinstance(new.get("birthdays"), list):
-                c["birthdays"] = [str(b)[:40].strip() for b in new["birthdays"][:60] if str(b).strip()]
-            if isinstance(new.get("countdowns"), list):
-                c["countdowns"] = [str(b)[:50].strip() for b in new["countdowns"][:30] if str(b).strip()]
-                self.bag = []
-            if any(k in new for k in ("trash_day", "bins", "trash_out", "trash_later")):
-                self.trash.change(new)
-                if self.kind == "trash" and c["mode"] == "auto" and not self.trash.due():
-                    self.until = 0
-            if new.get("goodbye"):
-                self.inside = []
-            if isinstance(new.get("every"), int):
-                c["every"] = max(15, min(600, new["every"]))
-                self.until = min(self.until, time.time() + c["every"])
-            if isinstance(new.get("moves"), bool) and new["moves"] != c["moves"]:
-                c["moves"] = new["moves"]
-                LOG.say("pixoo", "moving scenes switched " + ("on" if c["moves"] else "off"), **self.pixoo.facts())
-            for k in ("guests", "approve"):
-                if isinstance(new.get(k), bool):
-                    c[k] = new[k]
-            if isinstance(new.get("topics"), list):
-                c["topics"] = [str(q)[:40].strip() for q in new["topics"][:15] if str(q).strip()]
-            for k in ("wake", "wake_weekend", "sleep"):
-                if k in new and minutes(new[k], None) is not None:
-                    c[k] = str(new[k]).strip()
-            if isinstance(new.get("bright"), int):
-                c["bright"] = max(10, min(100, new["bright"]))
-            if isinstance(new.get("routine"), bool):
-                c["routine"] = new["routine"]
-            if new.get("skip"):
-                self.until, self.skipped = 0, True
-            if new.get("bed"):
-                self.slept, self.up_until = time.time(), 0
-            elif new.get("bed") is False or new.get("power") is True:  # up again, without the whole morning
-                self.slept, self.up_until = 0, time.time() + 3600
-            elif new.get("up"):
-                self.woke, self.step, self.until = time.time(), 0, 0
-                c["mode"] = "auto"
-            elif any(k in new for k in ("mode", "skip", "message")) and not new.get("quiet"):
-                self.up_until = time.time() + 3600  # somebody is awake after all
-            for k, code in CODES.items():  # up for a minute, then away again
-                if k not in new:
-                    continue
-                self.queue = [q for q in self.queue if q[0] != code]
-                if new[k] and (k != "wifi" or wifi_text(c)):
-                    self.queue.insert(0, (code, 60, True))
-                    self.up_until = max(self.up_until, time.time() + 600)
-                elif self.kind == code:
-                    self.until, self.extra = 0, None
-            if new.get("reset_scores"):
-                c["scores"] = []
-            save(c)
-            if "message" in new and c["message"]:
+            self.change_power(new)
+            self.change_lists(new)
+            self.change_settings(new)
+            self.change_day(new)
+            self.show_codes(new)
+            save(self.cfg)
+            if "message" in new and self.cfg["message"]:
                 self.start("message")
         self.direct()
+
+    def change_power(self, new):
+        """On and off. Asking for a scene also switches the wall on, unless it is done quietly."""
+        if new.get("power") is False:
+            self.cfg["dark"] = True
+        elif new.get("power") is True or not new.get("quiet") and any(new.get(k) for k in ("mode", "skip", "message", "up", *CODES)):
+            self.cfg["dark"] = False
+
+    def change_lists(self, new):
+        """Names, birthdays, countdowns, wheels, teams."""
+        c = self.cfg
+        for k, (most, length) in self.LISTS.items():
+            if isinstance(new.get(k), list):
+                readable = plain if k in ("tennis", "cricket") else str.strip  # names have to be in letters the wall can show
+                c[k] = [str(x)[:length].strip() for x in new[k][:most] if readable(str(x))]
+        if isinstance(new.get("cricket"), list):  # look the new teams up at once
+            self.cricket.match, self.cricket.looked_at = None, 0
+        if isinstance(new.get("off"), list):
+            c["off"] = [k for k in SCENES if k in new["off"]]
+        if isinstance(new.get("off"), list) or isinstance(new.get("countdowns"), list):
+            self.bag = []  # shuffle again
+        if isinstance(new.get("family"), list):
+            c["family"] = [plain(str(f))[:10] for f in new["family"][:4] if plain(str(f))]
+            c["phones"] = {n: p for n, p in c["phones"].items() if n in c["family"]}
+
+    def change_settings(self, new):
+        """Everything with one value."""
+        c = self.cfg
+        if new.get("mode") in ("auto", *SCENES):
+            c["mode"], self.until = new["mode"], 0
+        if "flight" in new:
+            c["flight"] = clean_flight(new["flight"])
+        if "message" in new:
+            c["message"] = str(new["message"])[:80].strip()
+        if new.get("trains") in ("both", "north", "south"):
+            c["trains"] = new["trains"]
+        if "station" in new and plain(str(new["station"])):
+            c["station"] = str(new["station"])[:30].strip()
+            self.trains.at = 0
+        if any(k in new for k in ("trash_day", "bins", "trash_out", "trash_later")):
+            self.trash.change(new)
+            if self.kind == "trash" and c["mode"] == "auto" and not self.trash.due():
+                self.until = 0
+        if isinstance(new.get("every"), int):
+            c["every"] = max(15, min(600, new["every"]))
+            self.until = min(self.until, time.time() + c["every"])
+        if isinstance(new.get("bright"), int):
+            c["bright"] = max(10, min(100, new["bright"]))
+        if isinstance(new.get("moves"), bool) and new["moves"] != c["moves"]:
+            c["moves"] = new["moves"]
+            LOG.say("pixoo", "moving scenes switched " + ("on" if c["moves"] else "off"), **self.pixoo.facts())
+        for k in ("guests", "approve", "routine"):
+            if isinstance(new.get(k), bool):
+                c[k] = new[k]
+        for k in ("wake", "wake_weekend", "sleep"):
+            if k in new and minutes(new[k], None) is not None:
+                c[k] = str(new[k]).strip()
+        if new.get("goodbye"):
+            self.inside = []
+        if new.get("reset_scores"):
+            c["scores"] = []
+
+    def change_day(self, new):
+        """Next, good night and good morning."""
+        now = time.time()
+        if new.get("skip"):
+            self.until, self.skipped = 0, True
+        if new.get("bed"):
+            self.slept, self.up_until = now, 0
+        elif new.get("bed") is False or new.get("power") is True:  # up again, without the whole morning
+            self.slept, self.up_until = 0, now + 3600
+        elif new.get("up"):
+            self.woke, self.step, self.until = now, 0, 0
+            self.cfg["mode"] = "auto"
+        elif any(k in new for k in ("mode", "skip", "message")) and not new.get("quiet"):
+            self.up_until = now + 3600  # somebody is awake after all
+
+    def show_codes(self, new):
+        """A QR code goes up for a minute, then away again."""
+        for k, code in CODES.items():
+            if k not in new:
+                continue
+            self.queue = [q for q in self.queue if q[0] != code]
+            if new[k] and (k != "wifi" or wifi_text(self.cfg)):
+                self.queue.insert(0, (code, 60, True))
+                self.up_until = max(self.up_until, time.time() + 600)
+            elif self.kind == code:
+                self.until, self.extra = 0, None
 
     # Guests
     def ask(self, new, who):
@@ -7560,6 +7889,7 @@ class Board:
             return "Sent! Look at the wall."
 
     def put_up(self, g):
+        """A guest's request is on: in line for the wall, and the guest gets a little person in the house."""
         self.up_until = time.time() + 3600
         self.tally("guests", g["name"])
         if g.get("truths"):
@@ -7574,6 +7904,7 @@ class Board:
             self.queue.append(("house", 25, g["name"]))
 
     def review(self, new):
+        """The host says yes or no to a guest's request."""
         with self.lock:
             for g in self.pending:
                 if g["id"] == new.get("id"):
@@ -7584,6 +7915,7 @@ class Board:
         self.direct()
 
     def score(self, new):
+        """Add a score from the mini game. True if it is the best ever."""
         n = new.get("score")
         if type(n) is not int or not 0 < n < 1000:
             raise ValueError("No score")
@@ -7598,24 +7930,63 @@ class Board:
                 self.queue.append(("best", 20, (name, n)))
         return best
 
-    def status(self):
-        with self.lock:
-            t = self.spotify.track
-            show = lambda g: {"id": g["id"], "name": g["name"], "text": g["text"],
-                              "image": base64.b64encode(g["image"]).decode() if g["image"] else ""}
-            return {"slow": self.pixoo.slow, "health": self.pixoo.health(), "ready": self.ready(), **{k: self.cfg[k] for k in ("every", "moves", "dark", "mode", "flight", "message", "off", "house_facts", "family", "birthdays", "countdowns", "tennis", "cricket", "wheels", "station", "trains", "backed_up", "wake", "wake_weekend", "sleep", "routine", "bright", "topics", "guests", "approve", "scores")},
-                    "view": self.kind, "scenes": SCENES, "counting": self.counting(), "trash": self.trash.status(), "packages": self.cfg["packages"], "today": today().isoformat(), "leaving": self.cfg["leaving"], "alert": (lambda a: a and {"id": a[0]["id"], "left": a[1]})(self.alert()), "focus": self.timing(), "taken": self.cfg["taken"], "party": self.playing(), "waiting": len(self.line), "wifi": self.cfg["wifi_name"], "can_train": bool(self.cfg["transit_key"]),
-                    "coming": [{"at": t["at"], "north": t["north"], "late": t["late"]} for t in self.trains.next()], "spins": [w[0] for w in map(read_wheel, self.cfg["wheels"]) if w],
-                    "badwheels": [w for w in self.cfg["wheels"] if not read_wheel(w)], "notes": [{**n, "at": int(n["at"])} for n in self.cfg["notes"] if not n["shown"] or time.time() - n["shown"] < 43200],
-                    "passed": [c[0] for c in map(read_countdown, self.cfg["countdowns"]) if c and c[1] < 0],
-                    "unread": [b for b in self.cfg["countdowns"] if not read_countdown(b)], "inside": [g["name"] for g in self.home()], "phones": {n: n not in self.phones.out() for n in self.cfg["phones"]}, "ready": self.ready(), "photos": photos(), "finds": [{"name": n, "about": self.finds.book["titles"].get(n, "")} for n in photos(FINDS)],
-                    "finding": self.finds.busy.locked(), "can_find": bool(self.cfg["giphy_key"]), "address": self.address,
-                    "song": f"{t['title']} by {t['artist']}" if t and t["artist"] else t["title"] if t else "",
-                    "pending": [show(g) for g in self.pending],
-                    "errors": [e for e in (self.spotify.error, self.flights.error, self.weather.error, self.football.error, self.cricket.error, self.trains.error, self.racing.error, self.tennis.error, self.finds.error, self.pixoo.error) if e]}
+    # Settings that the host page shows just as they are
+    PLAINLY = ("every", "moves", "dark", "mode", "flight", "message", "off", "house_facts", "family", "birthdays", "countdowns", "tennis", "cricket", "wheels", "station",
+               "trains", "packages", "leaving", "taken", "backed_up", "wake", "wake_weekend", "sleep", "routine", "bright", "topics", "guests", "approve", "scores")
 
-    # Loops
+    def status(self):
+        """Everything the host page needs to know, asked every few seconds while it is open."""
+        with self.lock:
+            c, track, alert, out = self.cfg, self.spotify.track, self.alert(), self.phones.out()
+            services = self.spotify, self.flights, self.weather, self.football, self.cricket, self.trains, self.racing, self.tennis, self.finds, self.pixoo
+            return {
+                **{k: c[k] for k in self.PLAINLY},
+                # now
+                "view": self.kind, "scenes": SCENES, "ready": self.ready(), "today": today().isoformat(), "address": self.address,
+                "song": f"{track['title']} by {track['artist']}" if track and track["artist"] else track["title"] if track else "",
+                "slow": self.pixoo.slow, "health": self.pixoo.health(), "errors": [s.error for s in services if s.error],
+                # plans
+                "counting": self.counting(), "trash": self.trash.status(), "alert": alert and {"id": alert[0]["id"], "left": alert[1]}, "focus": self.timing(),
+                "passed": [found[0] for found in map(read_countdown, c["countdowns"]) if found and found[1] < 0],
+                "unread": [b for b in c["countdowns"] if not read_countdown(b)],
+                "notes": [{**n, "at": int(n["at"])} for n in c["notes"] if not n["shown"] or time.time() - n["shown"] < 43200],
+                "can_train": bool(c["transit_key"]), "coming": [{k: t[k] for k in ("at", "north", "late")} for t in self.trains.next()],
+                # guests and games
+                "pending": [{"id": g["id"], "name": g["name"], "text": g["text"], "image": base64.b64encode(g["image"]).decode() if g["image"] else ""} for g in self.pending],
+                "inside": [g["name"] for g in self.home()], "phones": {n: n not in out for n in c["phones"]},
+                "party": self.playing(), "waiting": len(self.line), "wifi": c["wifi_name"],
+                "spins": [w[0] for w in map(read_wheel, c["wheels"]) if w], "badwheels": [w for w in c["wheels"] if not read_wheel(w)],
+                # pictures
+                "photos": photos(), "finds": [{"name": n, "about": self.finds.book["titles"].get(n, "")} for n in photos(FINDS)],
+                "finding": self.finds.busy.locked(), "can_find": bool(c["giphy_key"]),
+            }
+
+    # ----- background loops: each service has its own thread, so a slow one never holds up the others
+
+    def wanted(self, kind):
+        """Is it any use to ask for news about this?"""
+        return self.allowed(kind) or self.cfg["mode"] == kind
+
+    def keep_asking(self, name, service, look, retry, say=str, again=None):
+        """Ask one service for news, for ever. `look` returns the seconds until the next time, and after trouble it is `retry`.
+        `say` puts trouble into words for the host page. With `again`, it may ask sooner, when the host changes something."""
+        while True:
+            wait, fine = retry, True
+            try:
+                wait = look()
+            except Exception as e:
+                service.error, fine = say(e), False
+                LOG.say(name, service.error)
+            if not (again and fine):
+                time.sleep(wait)
+                continue
+            for _ in range(int(wait // 5)):
+                time.sleep(5)
+                if again():
+                    break
+
     def music_loop(self):
+        """Follow Spotify every few seconds, and more slowly when that fails."""
         wait = 5
         while True:
             try:
@@ -7626,6 +7997,7 @@ class Board:
             time.sleep(wait)
 
     def director_loop(self):
+        """The heartbeat: once a second."""
         while True:
             try:
                 self.direct()
@@ -7634,8 +8006,9 @@ class Board:
             time.sleep(1)
 
     def pixoo_loop(self):
+        """Keep the Pixoo showing what it should, and be patient with it."""
         self.direct()  # know what belongs up before saying the first word
-        wait, misses = 1, 0
+        self.misses, wait = 0, 1
         while True:
             try:
                 with self.lock:
@@ -7645,66 +8018,71 @@ class Board:
                 time.sleep(2)
                 continue
             try:
-                with self.lock:
-                    # A new song opens with its cover filling the screen, then the record starts.
-                    cover = self.spotify.cover if scene[0] == "art" and self.spotify.playing() else None
-                self.pixoo.light(scene[0] != "off", self.brightness())
-                if misses and self.pixoo.slow:
-                    time.sleep(10)  # it has probably just restarted, and is still waking up
-                misses = 0
-                self.pixoo.listen()
-                if time.time() - self.pixoo.noted > 3600:  # quiet hours count too
-                    self.pixoo.noted = time.time()
-                    LOG.say("pixoo", f"fine at {time.strftime('%H:%M')}", **self.pixoo.facts())
-                if scene[0] == "off":
-                    self.pixoo.error, wait = "", 2
-                    time.sleep(wait)
-                    continue
-                self.pixoo.show(frames, scene, cover, 15 if scene[0] == "sky" else 30)
-                if self.pixoo.quiet == scene and self.extra is None:  # a still does not need a moving scene's five minutes
-                    self.until = min(self.until, self.pixoo.sent_at + max(self.cfg["every"], self.pixoo.PAUSE))
-                wait = 1
+                wait = self.send(scene, frames)
             except Exception as e:
-                self.pixoo.error, wait = "The Pixoo is not answering. It will be back in a moment" if misses < 6 else "The Pixoo is not answering. Check that it has power and Wi-Fi", min(wait * 2 + 3, 60)
-                LOG.say("pixoo", f"no luck at {self.cfg['pixoo']}: {e}", **self.pixoo.facts())
-                misses += 1
-                if self.pixoo.since and isinstance(e, OSError):
-                    self.pixoo.fell(e)
-                    self.pixoo.door = None
-                self.pixoo.lit = self.pixoo.level = self.pixoo.scene = self.pixoo.sent = None  # it may have forgotten everything
-                if self.pixoo.slow:
-                    wait = 15
-                try:
-                    if misses >= 3 and self.pixoo.moved():
-                        LOG.say("pixoo", f"found it at {self.cfg['pixoo']}")
-                        with self.lock:
-                            save(self.cfg)
-                        wait = 1
-                except Exception as e:
-                    LOG.say("pixoo search", e)
+                wait = self.lost_pixoo(e, wait)
             time.sleep(wait)
+
+    def send(self, scene, frames):
+        """One round with the Pixoo: light, a hello, and a picture if it is time for one. Returns the seconds until the next round."""
+        p = self.pixoo
+        with self.lock:
+            # A new song opens with its cover filling the screen, then the record starts.
+            cover = self.spotify.cover if scene[0] == "art" and self.spotify.playing() else None
+        p.light(scene[0] != "off", self.brightness())
+        if self.misses and p.slow:
+            time.sleep(10)  # it has probably just restarted, and is still waking up
+        self.misses = 0
+        p.listen()
+        if time.time() - p.noted > 3600:  # quiet hours count too
+            p.noted = time.time()
+            LOG.say("pixoo", f"fine at {time.strftime('%H:%M')}", **p.facts())
+        if scene[0] == "off":
+            p.error = ""
+            return 2
+        p.show(frames, scene, cover, 15 if scene[0] == "sky" else 30)
+        if p.quiet == scene and self.extra is None:  # a still does not need a moving scene's five minutes
+            self.until = min(self.until, p.sent_at + max(self.cfg["every"], p.PAUSE))
+        return 1
+
+    def lost_pixoo(self, e, wait):
+        """The Pixoo did not answer. Note it, forget what we thought it knew, and return the seconds until the next try."""
+        p = self.pixoo
+        p.error = "The Pixoo is not answering. " + ("It will be back in a moment" if self.misses < 6 else "Check that it has power and Wi-Fi")
+        LOG.say("pixoo", f"no luck at {self.cfg['pixoo']}: {e}", **p.facts())
+        self.misses += 1
+        if p.since and isinstance(e, OSError):
+            p.fell(e)
+            p.door = None
+        p.lit = p.level = p.scene = p.sent = None  # it may have forgotten everything
+        try:
+            if self.misses >= 3 and p.moved():
+                LOG.say("pixoo", f"found it at {self.cfg['pixoo']}")
+                with self.lock:
+                    save(self.cfg)
+                return 1
+        except Exception as trouble:
+            LOG.say("pixoo search", trouble)
+        return 15 if p.slow else min(wait * 2 + 3, 60)
 
     def football_loop(self):
-        while True:
-            wait = 120
-            try:
-                if "match" not in self.cfg["off"] or self.cfg["mode"] == "match":
-                    wait, goal = self.football.poll()
-                    with self.lock:
-                        news, self.football.news = self.football.news, []
-                        show = [("moment", 12, (self.football.match, e)) for e in news]
-                        if goal:
-                            show.insert(0, ("goal", 20, goal))
-                        if show and not self.cfg["dark"] and self.kind not in ("off", "goodnight"):
-                            self.queue[:0] = show
-                    if show:
-                        self.direct()
-            except Exception as e:
-                self.football.error = str(e)
-                LOG.say("football", e)
-            time.sleep(wait)
+        """Follow the match. Goals and cards go to the front of the line."""
+        def look():
+            if not self.wanted("match"):
+                return 120
+            wait, goal = self.football.poll()
+            with self.lock:
+                news, self.football.news = self.football.news, []
+                show = ([("goal", 20, goal)] if goal else []) + [("moment", 12, (self.football.match, e)) for e in news]
+                if show and not self.cfg["dark"] and self.kind not in ("off", "goodnight"):
+                    self.queue[:0] = show
+            if show:
+                self.direct()
+            return wait
+        self.keep_asking("football", self.football, look, 120)
 
     def find_now(self):
+        """Look for today's GIFs. False if that failed."""
         try:
             self.finds.look()
         except Exception as e:
@@ -7714,60 +8092,33 @@ class Board:
         return True
 
     def finds_loop(self):
+        """New GIFs once a day."""
         while True:
             time.sleep(120 if not self.finds.due() or self.find_now() else 3600)
 
     def tennis_loop(self):
+        """Follow the tennis."""
         time.sleep(20)  # the biggest download, so let the others go first
-        while True:
-            wait = 600
-            try:
-                if "tennis" not in self.cfg["off"] or self.cfg["mode"] == "tennis":
-                    wait = self.tennis.poll()
-            except Exception as e:
-                self.tennis.error = str(e)
-                LOG.say("tennis", e)
-            time.sleep(wait)
+        self.keep_asking("tennis", self.tennis, lambda: self.tennis.poll() if self.wanted("tennis") else 600, 600)
 
     def racing_loop(self):
-        while True:
-            wait = 300
-            try:
-                if "f1" not in self.cfg["off"] or self.cfg["mode"] == "f1":
-                    wait = self.racing.poll()
-            except Exception as e:
-                self.racing.error = str(e)
-                LOG.say("f1", e)
-            time.sleep(wait)
+        """Follow Formula 1."""
+        self.keep_asking("f1", self.racing, lambda: self.racing.poll() if self.wanted("f1") else 300, 300)
 
     def train_loop(self):
-        while True:
-            wait = 20
-            try:
-                if self.train_time() and ("trains" not in self.cfg["off"] or self.cfg["mode"] == "trains"):
-                    wait = 150  # 511 allows 60 looks an hour
-                    self.trains.poll()
-            except Exception as e:
-                self.trains.error, wait = str(e) if isinstance(e, RuntimeError) else "Train times could not be reached", 600
-                LOG.say("trains", self.trains.error)  # not the address, which holds the key
-            for _ in range(wait // 5):
-                time.sleep(5)
-                if not self.trains.at and wait == 150:
-                    break
+        """Follow the trains, but only when somebody has to leave."""
+        def look():
+            if not (self.train_time() and self.wanted("trains")):
+                return 20
+            self.trains.poll()
+            return 150  # 511 allows 60 looks an hour
+        # The address holds the key, so only our own words may reach the log.
+        self.keep_asking("trains", self.trains, look, 600, lambda e: str(e) if isinstance(e, RuntimeError) else "Train times could not be reached", lambda: not self.trains.at)
 
     def cricket_loop(self):
-        while True:
-            wait = 300
-            try:
-                if "cricket" not in self.cfg["off"] or self.cfg["mode"] == "cricket":
-                    wait = self.cricket.poll()
-            except Exception as e:
-                self.cricket.error = "Cricket scores could not be reached"
-                LOG.say("cricket", e)
-            for _ in range(int(wait // 5)):  # new teams are looked up at once
-                time.sleep(5)
-                if not self.cricket.looked_at:
-                    break
+        """Follow the cricket."""
+        self.keep_asking("cricket", self.cricket, lambda: self.cricket.poll() if self.wanted("cricket") else 300, 300,
+                         lambda e: f"Cricket scores could not be reached ({type(e).__name__})", lambda: not self.cricket.looked_at)  # new teams are looked up at once
 
     def find_address(self):
         """The guest link, kept right if the router gives the Pi a new number."""
@@ -7777,18 +8128,16 @@ class Board:
         return self.address
 
     def weather_loop(self):
-        while True:
+        """Look at the weather every quarter of an hour, and check our own address on the way."""
+        def look():
             self.find_address()
-            wait = 900
-            try:
-                self.weather.poll()
-                self.weather.poll_cities()
-            except Exception as e:
-                self.weather.error, wait = str(e), 300
-                LOG.say("weather", e)
-            time.sleep(wait)
+            self.weather.poll()
+            self.weather.poll_cities()
+            return 900
+        self.keep_asking("weather", self.weather, look, 300)
 
     def flight_loop(self):
+        """Follow the planes, while a scene needs them."""
         wait = 20
         while True:
             try:
@@ -7811,64 +8160,561 @@ PLAIN = ("scan", "clock", "cities", "game")  # useful, but no fun to look at: ou
 VARIED = ("dates", "countdown", "package", "note", "memory", "recap", "tennis", "house", "fun", "trippy", "facts", "photos", "guests", "morning")  # these bring something new each time
 START = secrets.token_hex(4)
 
-STYLE = """*{box-sizing:border-box}body{margin:0;background:#ffd640;color:#3a1c5c;font:500 17px/1.45 ui-rounded,"Arial Rounded MT Bold",system-ui,sans-serif;overflow-x:hidden}
-main{max-width:560px;margin:auto;padding:22px 16px 48px}h1{font-size:36px;line-height:1.05;margin:0 0 6px}h2{font-size:23px;margin:0 0 10px}p{margin:0 0 12px}
-section{background:#fff4e0;border-radius:22px;padding:18px;margin:16px 0}section.c{background:#ff5c4d;color:#fff}section.a{background:#26c8c4}
-button,.file{font:inherit;font-weight:700;min-height:48px;padding:10px 18px;border:0;border-radius:24px;background:#3a1c5c;color:#fff;cursor:pointer;display:inline-flex;align-items:center}
-button[aria-pressed=true]{background:#ff5c4d}button.q{background:#3a1c5c22;color:inherit}:focus-visible,.file:focus-within{outline:3px solid #3a1c5c;outline-offset:3px}
-input[type=text],input[type=password],input[type=time],input[type=date],input[type=number],select,textarea{font:inherit;width:100%;min-height:48px;padding:10px 14px;border:2px solid #3a1c5c;border-radius:14px;background:#fff;color:#3a1c5c;margin-bottom:12px;display:block}
-.row{display:flex;flex-wrap:wrap;gap:8px}.file input{position:absolute;opacity:0;width:1px}canvas,img{image-rendering:pixelated;border-radius:14px;display:block}label{display:block}[hidden]{display:none!important}
-.t{display:grid;grid-template-columns:repeat(auto-fill,minmax(124px,1fr));gap:10px}.t img{width:100%}.t button{width:100%;padding:4px;justify-content:center;margin-top:4px}label.s{display:flex;gap:10px;align-items:center;min-height:44px}label.s input{width:22px;height:22px;accent-color:#ff5c4d}
-.mj{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.mj button{font-size:28px;justify-content:center;min-height:60px;padding:4px}button.o{display:flex;width:100%;margin-bottom:8px;text-align:left}section.c button.o[aria-pressed=true]{background:#ffd640;color:#3a1c5c}button:disabled{cursor:default}.pal{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}.pal button{min-height:44px;padding:0;border:2px solid #fff8;border-radius:12px}.pal button[aria-pressed=true]{outline:4px solid #3a1c5c;outline-offset:1px}
-input.d{font-size:13px;padding:4px;min-height:44px;margin:4px 0}.codes{display:grid;grid-template-columns:1fr 1fr;gap:14px}.codes a{color:inherit;font-weight:700;text-align:center}.codes img{width:100%;margin-bottom:6px}a.file{text-decoration:none}"""
+STYLE = """* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #ffd640;
+  color: #3a1c5c;
+  font:
+    500 17px/1.45 ui-rounded,
+    'Arial Rounded MT Bold',
+    system-ui,
+    sans-serif;
+  overflow-x: hidden;
+}
+main {
+  max-width: 560px;
+  margin: auto;
+  padding: 22px 16px 48px;
+}
+h1 {
+  font-size: 36px;
+  line-height: 1.05;
+  margin: 0 0 6px;
+}
+h2 {
+  font-size: 23px;
+  margin: 0 0 10px;
+}
+p {
+  margin: 0 0 12px;
+}
+section {
+  background: #fff4e0;
+  border-radius: 22px;
+  padding: 18px;
+  margin: 16px 0;
+}
+section.c {
+  background: #ff5c4d;
+  color: #fff;
+}
+section.a {
+  background: #26c8c4;
+}
+button,
+.file {
+  font: inherit;
+  font-weight: 700;
+  min-height: 48px;
+  padding: 10px 18px;
+  border: 0;
+  border-radius: 24px;
+  background: #3a1c5c;
+  color: #fff;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+button[aria-pressed='true'] {
+  background: #ff5c4d;
+}
+button.q {
+  background: #3a1c5c22;
+  color: inherit;
+}
+:focus-visible,
+.file:focus-within {
+  outline: 3px solid #3a1c5c;
+  outline-offset: 3px;
+}
+input[type='text'],
+input[type='password'],
+input[type='time'],
+input[type='date'],
+input[type='number'],
+select,
+textarea {
+  font: inherit;
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 14px;
+  border: 2px solid #3a1c5c;
+  border-radius: 14px;
+  background: #fff;
+  color: #3a1c5c;
+  margin-bottom: 12px;
+  display: block;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.file input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+}
+canvas,
+img {
+  image-rendering: pixelated;
+  border-radius: 14px;
+  display: block;
+}
+label {
+  display: block;
+}
+[hidden] {
+  display: none !important;
+}
+.t {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  gap: 10px;
+}
+.t img {
+  width: 100%;
+}
+.t button {
+  width: 100%;
+  padding: 4px;
+  justify-content: center;
+  margin-top: 4px;
+}
+label.s {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+}
+label.s input {
+  width: 22px;
+  height: 22px;
+  accent-color: #ff5c4d;
+}
+.mj {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.mj button {
+  font-size: 28px;
+  justify-content: center;
+  min-height: 60px;
+  padding: 4px;
+}
+button.o {
+  display: flex;
+  width: 100%;
+  margin-bottom: 8px;
+  text-align: left;
+}
+section.c button.o[aria-pressed='true'] {
+  background: #ffd640;
+  color: #3a1c5c;
+}
+button:disabled {
+  cursor: default;
+}
+.pal {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 8px;
+}
+.pal button {
+  min-height: 44px;
+  padding: 0;
+  border: 2px solid #fff8;
+  border-radius: 12px;
+}
+.pal button[aria-pressed='true'] {
+  outline: 4px solid #3a1c5c;
+  outline-offset: 1px;
+}
+input.d {
+  font-size: 13px;
+  padding: 4px;
+  min-height: 44px;
+  margin: 4px 0;
+}
+.codes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.codes a {
+  color: inherit;
+  font-weight: 700;
+  text-align: center;
+}
+.codes img {
+  width: 100%;
+  margin-bottom: 6px;
+}
+a.file {
+  text-decoration: none;
+}"""
 
 # A one-button game, drawn in the same pixels as the board.
-GAME = """function flap(cv,over){const g=cv.getContext('2d'),C={y:'#ffd640',w:'#fff',k:'#3a1c5c',o:'#ff5c4d',p:'#ff82be'},
-B=['...yyyy...','..yyywwy..','.yyyywkwy.','ppyyywwoo.','pppyyyoooo','.ppyyyyoo.','..yyyyy...'];let y,v,ps,n,on=0,dead=0,last=0,left=0;
-const reset=()=>{y=26;v=0;ps=[{x:70,t:22,d:0}];n=0;dead=0},R=(x,a,w,h,c)=>{g.fillStyle=c;g.fillRect(Math.round(x),Math.round(a),w,h)};
-const step=()=>{v+=.085;y+=v;const s=.55+Math.min(n,30)*.012;for(const p of ps){p.x-=s;if(!p.d&&p.x+9<14){p.d=1;n++}}if(ps[0].x<-12)ps.shift();
-const e=ps[ps.length-1];if(e.x<36)ps.push({x:68,t:14+Math.random()*26,d:0});if(y>50||y<-6||ps.some(p=>p.x<22&&p.x+9>14&&(y<p.t-9||y+6>p.t+10))){on=0;dead=1;setTimeout(()=>{dead=2},500);over(n)}};
-const draw=()=>{const s=g.createLinearGradient(0,0,0,64);s.addColorStop(0,'#5cd6f0');s.addColorStop(1,'#bef4ec');g.fillStyle=s;g.fillRect(0,0,64,64);
-for(const p of ps){R(p.x,0,9,p.t-10,'#ff5c4d');R(p.x+1,0,1,p.t-10,'#ffaea6');R(p.x,p.t+11,9,64,'#ff5c4d');R(p.x+1,p.t+11,1,64,'#ffaea6');R(p.x-1,p.t-13,11,4,'#ff826e');R(p.x-1,p.t+11,11,4,'#ff826e')}
-R(0,56,64,8,'#ffc46e');R(0,56,64,1,'#78e6a0');B.forEach((r,j)=>[...r].forEach((c,i)=>{if(C[c])R(13+i,y+j,1,1,C[c])}));
-g.fillStyle='#3a1c5c';g.font='bold 9px ui-monospace,monospace';g.textAlign='center';g.fillText(n,32,64);if(!on)g.fillText(dead?'AGAIN?':'TAP!',34,14)};
-const tap=e=>{e.preventDefault();if(dead===1)return;if(!on){reset();on=1}v=-1.25};cv.addEventListener('pointerdown',tap);cv.addEventListener('keydown',e=>{if(e.key===' '||e.key==='Enter')tap(e)});
-reset();const loop=t=>{left+=Math.min(60,t-last);last=t;while(left>16){left-=16;if(on)step()}draw();requestAnimationFrame(loop)};requestAnimationFrame(loop)}"""
+GAME = """function flap(cv, over) {
+  const g = cv.getContext('2d'),
+    C = { y: '#ffd640', w: '#fff', k: '#3a1c5c', o: '#ff5c4d', p: '#ff82be' },
+    B = ['...yyyy...', '..yyywwy..', '.yyyywkwy.', 'ppyyywwoo.', 'pppyyyoooo', '.ppyyyyoo.', '..yyyyy...'];
+  let y,
+    v,
+    ps,
+    n,
+    on = 0,
+    dead = 0,
+    last = 0,
+    left = 0;
+  const reset = () => {
+      y = 26;
+      v = 0;
+      ps = [{ x: 70, t: 22, d: 0 }];
+      n = 0;
+      dead = 0;
+    },
+    R = (x, a, w, h, c) => {
+      g.fillStyle = c;
+      g.fillRect(Math.round(x), Math.round(a), w, h);
+    };
+  const step = () => {
+    v += 0.085;
+    y += v;
+    const s = 0.55 + Math.min(n, 30) * 0.012;
+    for (const p of ps) {
+      p.x -= s;
+      if (!p.d && p.x + 9 < 14) {
+        p.d = 1;
+        n++;
+      }
+    }
+    if (ps[0].x < -12) ps.shift();
+    const e = ps[ps.length - 1];
+    if (e.x < 36) ps.push({ x: 68, t: 14 + Math.random() * 26, d: 0 });
+    if (y > 50 || y < -6 || ps.some((p) => p.x < 22 && p.x + 9 > 14 && (y < p.t - 9 || y + 6 > p.t + 10))) {
+      on = 0;
+      dead = 1;
+      setTimeout(() => {
+        dead = 2;
+      }, 500);
+      over(n);
+    }
+  };
+  const draw = () => {
+    const s = g.createLinearGradient(0, 0, 0, 64);
+    s.addColorStop(0, '#5cd6f0');
+    s.addColorStop(1, '#bef4ec');
+    g.fillStyle = s;
+    g.fillRect(0, 0, 64, 64);
+    for (const p of ps) {
+      R(p.x, 0, 9, p.t - 10, '#ff5c4d');
+      R(p.x + 1, 0, 1, p.t - 10, '#ffaea6');
+      R(p.x, p.t + 11, 9, 64, '#ff5c4d');
+      R(p.x + 1, p.t + 11, 1, 64, '#ffaea6');
+      R(p.x - 1, p.t - 13, 11, 4, '#ff826e');
+      R(p.x - 1, p.t + 11, 11, 4, '#ff826e');
+    }
+    R(0, 56, 64, 8, '#ffc46e');
+    R(0, 56, 64, 1, '#78e6a0');
+    B.forEach((r, j) =>
+      [...r].forEach((c, i) => {
+        if (C[c]) R(13 + i, y + j, 1, 1, C[c]);
+      }),
+    );
+    g.fillStyle = '#3a1c5c';
+    g.font = 'bold 9px ui-monospace,monospace';
+    g.textAlign = 'center';
+    g.fillText(n, 32, 64);
+    if (!on) g.fillText(dead ? 'AGAIN?' : 'TAP!', 34, 14);
+  };
+  const tap = (e) => {
+    e.preventDefault();
+    if (dead === 1) return;
+    if (!on) {
+      reset();
+      on = 1;
+    }
+    v = -1.25;
+  };
+  cv.addEventListener('pointerdown', tap);
+  cv.addEventListener('keydown', (e) => {
+    if (e.key === ' ' || e.key === 'Enter') tap(e);
+  });
+  reset();
+  const loop = (t) => {
+    left += Math.min(60, t - last);
+    last = t;
+    while (left > 16) {
+      left -= 16;
+      if (on) step();
+    }
+    draw();
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}"""
 
 GUEST = """<!DOCTYPE html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Put it on the wall</title><style>""" + STYLE + """</style>
-<main><h1>Hi! Put something on our wall</h1><p>Send a picture, play along, or beat the high score.</p>
-<section class=c id=pg hidden><h2 id=pq></h2><div id=po></div><div id=pd hidden><canvas id=dc width=32 height=32 role=img aria-label="Shared drawing. Drag to draw." style="width:100%;touch-action:none;margin-bottom:12px"></canvas><div class=pal id=pal></div></div><p id=pm role=status style="margin:12px 0 0;font-weight:700"></p></section>
+<main>
+<h1>Hi! Put something on our wall</h1>
+<p>Send a picture, play along, or beat the high score.</p>
+<section class=c id=pg hidden>
+<h2 id=pq></h2>
+<div id=po></div>
+<div id=pd hidden><canvas id=dc width=32 height=32 role=img aria-label="Shared drawing. Drag to draw." style="width:100%;touch-action:none;margin-bottom:12px"></canvas>
+<div class=pal id=pal></div></div>
+<p id=pm role=status style="margin:12px 0 0;font-weight:700"></p>
+</section>
 <label>Your name<input type=text id=who maxlength=10 autocomplete=given-name></label>
-<section><h2>Send a picture</h2><canvas id=pv width=96 height=96 style="width:100%;margin-bottom:12px" hidden></canvas>
-<div class=row><label class=file>Choose picture<input type=file id=pic accept="image/*"></label><button id=sp hidden>Send it</button></div></section>
-<section class=a><h2>Say something</h2><input type=text id=msg maxlength=60 aria-label=Message placeholder="Best house ever!"><button id=sm>Send message</button></section>
-<section id=es><h2>Make it rain</h2><div class=mj id=mj></div></section>
+<section>
+<h2>Send a picture</h2><canvas id=pv width=96 height=96 style="width:100%;margin-bottom:12px" hidden></canvas>
+<div class=row>
+<label class=file>Choose picture<input type=file id=pic accept="image/*"></label><button id=sp hidden>Send it</button></div>
+</section>
+<section class=a>
+<h2>Say something</h2><input type=text id=msg maxlength=60 aria-label=Message placeholder="Best house ever!"><button id=sm>Send message</button>
+</section>
+<section id=es>
+<h2>Make it rain</h2>
+<div class=mj id=mj></div>
+</section>
 <p id=out role=status style="font-weight:700"></p>
-<section class=a><h2>Two truths and a lie</h2><p>Write three things about you. Everyone guesses which one you made up.</p><label>One<input type=text id=t0 maxlength=40></label><label>Two<input type=text id=t1 maxlength=40></label><label>Three<input type=text id=t2 maxlength=40></label><label>Which is the lie?<select id=tl><option value="">Choose</option><option value=0>One</option><option value=1>Two</option><option value=2>Three</option></select></label><button id=ts>Send it</button></section>
-<section class=c><h2>Beat the high score</h2><canvas id=gm width=64 height=64 tabindex=0 role=button aria-label="Flying game. Tap to flap." style="width:100%;touch-action:none"></canvas><p id=top style="margin:12px 0 0"></p></section></main><script>
+<section class=a>
+<h2>Two truths and a lie</h2>
+<p>Write three things about you. Everyone guesses which one you made up.</p>
+<label>One<input type=text id=t0 maxlength=40></label>
+<label>Two<input type=text id=t1 maxlength=40></label>
+<label>Three<input type=text id=t2 maxlength=40></label>
+<label>Which is the lie?<select id=tl><option value="">Choose</option><option value=0>One</option><option value=1>Two</option><option value=2>Three</option></select></label><button id=ts>Send it</button>
+</section>
+<section class=c>
+<h2>Beat the high score</h2><canvas id=gm width=64 height=64 tabindex=0 role=button aria-label="Flying game. Tap to flap." style="width:100%;touch-action:none"></canvas>
+<p id=top style="margin:12px 0 0"></p>
+</section>
+</main><script>
 """ + GAME + """
-const $=i=>document.getElementById(i),say=t=>{$('out').textContent=t;$('out').scrollIntoView({block:'center',behavior:'smooth'})};try{$('who').value=localStorage.who||''}catch{}
-$('who').oninput=()=>{try{localStorage.who=$('who').value}catch{}};
-const post=async(u,o)=>{try{const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('who').value,...o})});return await r.json()}catch{return{say:'That did not send. Are you on the house Wi-Fi?'}}};
-$('pic').onchange=e=>{const f=e.target.files[0];if(!f)return;const m=new Image(),u=URL.createObjectURL(f);m.onload=()=>{const k=Math.min(m.width,m.height),g=$('pv').getContext('2d');g.imageSmoothingQuality='high';g.fillStyle='#fff';g.fillRect(0,0,96,96);g.drawImage(m,(m.width-k)/2,(m.height-k)/2,k,k,0,0,96,96);$('pv').hidden=$('sp').hidden=false;URL.revokeObjectURL(u)};m.onerror=()=>say('That picture could not be opened. Try another one.');m.src=u;e.target.value=''};
-$('sp').onclick=async()=>{const d=$('pv').getContext('2d').getImageData(0,0,96,96).data;let s='';for(let i=0;i<d.length;i+=4)s+=String.fromCharCode(d[i],d[i+1],d[i+2]);$('sp').disabled=true;const r=await post('/guest',{image:btoa(s)});$('sp').disabled=false;if(r.ok)$('pv').hidden=$('sp').hidden=true;say(r.say)};
-$('sm').onclick=async()=>{if(!$('msg').value.trim())return say('Type a message first.');const r=await post('/guest',{text:$('msg').value});if(r.ok)$('msg').value='';say(r.say)};
-const PC=['#1e1034','#fff','#ff5c4d','#ff9632','#ffd640','#6ed264','#26c8c4','#466ef0','#a05ae6','#ff82be','#965f3c','#d6966e'],PN=['Eraser','White','Red','Orange','Yellow','Green','Teal','Blue','Purple','Pink','Brown','Tan'],MJ={heart:'\\u2764\\ufe0f',laugh:'\\ud83d\\ude02',fire:'\\ud83d\\udd25',party:'\\ud83c\\udf89',star:'\\u2b50',pizza:'\\ud83c\\udf55',dog:'\\ud83d\\udc36',wow:'\\ud83d\\ude2e'};
-$('mj').replaceChildren(...Object.entries(MJ).map(([k,e])=>{const b=document.createElement('button');b.className='q';b.textContent=e;b.setAttribute('aria-label',k);b.onclick=async()=>{const r=await post('/play',{do:'emoji',emoji:k});if(!r.ok)say(r.say);else $('out').textContent=r.say};return b}));
-$('ts').onclick=async()=>{const r=await post('/guest',{truths:[0,1,2].map(n=>$('t'+n).value.trim()),lie:$('tl').value===''?null:+$('tl').value});if(r.ok){for(const n of [0,1,2])$('t'+n).value='';$('tl').value=''}say(r.say)};
-let G=null,ink=2,cells=[],last=null,sig='';const dg=$('dc').getContext('2d'),dot=(x,y,c)=>{dg.fillStyle=PC[c];dg.fillRect(x,y,1,1)};
-$('pal').replaceChildren(...PC.map((c,n)=>{const b=document.createElement('button');b.style.background=c;b.setAttribute('aria-label',PN[n]);b.setAttribute('aria-pressed',n===ink);b.onclick=()=>{ink=n;[...$('pal').children].forEach((q,k)=>q.setAttribute('aria-pressed',k===n))};return b}));
-const at=e=>{const r=$('dc').getBoundingClientRect(),f=(v,s)=>Math.max(0,Math.min(31,Math.floor(v/s*32)));return[f(e.clientX-r.left,r.width),f(e.clientY-r.top,r.height)]},draw=e=>{const p=at(e),q=last||p,n=Math.max(1,Math.abs(p[0]-q[0]),Math.abs(p[1]-q[1]));for(let k=0;k<=n;k++){const x=Math.round(q[0]+(p[0]-q[0])*k/n),y=Math.round(q[1]+(p[1]-q[1])*k/n);dot(x,y,ink);cells.push([x,y,ink])}last=p};
-$('dc').onpointerdown=e=>{e.preventDefault();try{$('dc').setPointerCapture(e.pointerId)}catch{}last=null;draw(e)};$('dc').onpointermove=e=>{if(last)draw(e)};$('dc').onpointerup=$('dc').onpointercancel=()=>{last=null};
-setInterval(async()=>{if(!cells.length)return;const c=cells.splice(0,400),r=await post('/play',{do:'paint',cells:c});$('pm').textContent=r.ok?'':r.say},700);
-const party=r=>{G=r.game;$('es').hidden=!!G||!r.on;$('pg').hidden=!G||!r.on;if(!G)return sig='';$('pd').hidden=G.kind!=='draw';$('po').hidden=G.kind==='draw';
-if(G.kind==='draw'){$('pq').textContent='Draw with everyone';if(!last&&!cells.length)[...G.grid].forEach((c,n)=>dot(n%32,n>>5,parseInt(c,16)));return}
-const s=JSON.stringify(G);if(s===sig)return;sig=s;$('pq').textContent=G.kind==='truths'?(G.name||'A guest')+' says... which is the lie?':G.question;
-$('po').replaceChildren(...G.options.map((o,n)=>{const b=document.createElement('button');b.className='o';b.textContent=(G.done&&G.lie===n?'The lie: ':'')+o+(G.counts?' ('+G.counts[n]+')':'');b.disabled=G.done;b.setAttribute('aria-pressed',G.mine===n);b.onclick=async()=>{const r=await post('/play',{do:'vote',id:G.id,pick:n});$('pm').textContent=r.say;look()};return b}));
-$('pm').textContent=G.done?(G.kind==='truths'&&G.mine!=null?(G.mine===G.lie?'You got it!':'Fooled you!'):"That's a wrap!"):G.mine!=null?'Your vote is in. You can still change it.':'Tap to vote.'};
-const look=()=>fetch('/party').then(r=>r.json()).then(party).catch(()=>{});look();let beat=0;setInterval(()=>{if(!document.hidden&&(G||beat++%2===0))look()},2500);
-const top5=l=>$('top').textContent=l.length?'Top scores: '+l.map(s=>s.name+' '+s.score).join(', '):'No scores yet. Be the first!';
-fetch('/scores').then(r=>r.json()).then(top5).catch(()=>{});flap($('gm'),async n=>{if(n>0){const r=await post('/score',{score:n});if(r.scores)top5(r.scores)}});
+const $ = (i) => document.getElementById(i),
+  say = (t) => {
+    $('out').textContent = t;
+    $('out').scrollIntoView({ block: 'center', behavior: 'smooth' });
+  };
+try {
+  $('who').value = localStorage.who || '';
+} catch {}
+$('who').oninput = () => {
+  try {
+    localStorage.who = $('who').value;
+  } catch {}
+};
+const post = async (u, o) => {
+  try {
+    const r = await fetch(u, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: $('who').value, ...o }),
+    });
+    return await r.json();
+  } catch {
+    return { say: 'That did not send. Are you on the house Wi-Fi?' };
+  }
+};
+$('pic').onchange = (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const m = new Image(),
+    u = URL.createObjectURL(f);
+  m.onload = () => {
+    const k = Math.min(m.width, m.height),
+      g = $('pv').getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, 96, 96);
+    g.drawImage(m, (m.width - k) / 2, (m.height - k) / 2, k, k, 0, 0, 96, 96);
+    $('pv').hidden = $('sp').hidden = false;
+    URL.revokeObjectURL(u);
+  };
+  m.onerror = () => say('That picture could not be opened. Try another one.');
+  m.src = u;
+  e.target.value = '';
+};
+$('sp').onclick = async () => {
+  const d = $('pv').getContext('2d').getImageData(0, 0, 96, 96).data;
+  let s = '';
+  for (let i = 0; i < d.length; i += 4) s += String.fromCharCode(d[i], d[i + 1], d[i + 2]);
+  $('sp').disabled = true;
+  const r = await post('/guest', { image: btoa(s) });
+  $('sp').disabled = false;
+  if (r.ok) $('pv').hidden = $('sp').hidden = true;
+  say(r.say);
+};
+$('sm').onclick = async () => {
+  if (!$('msg').value.trim()) return say('Type a message first.');
+  const r = await post('/guest', { text: $('msg').value });
+  if (r.ok) $('msg').value = '';
+  say(r.say);
+};
+const PC = ['#1e1034', '#fff', '#ff5c4d', '#ff9632', '#ffd640', '#6ed264', '#26c8c4', '#466ef0', '#a05ae6', '#ff82be', '#965f3c', '#d6966e'],
+  PN = ['Eraser', 'White', 'Red', 'Orange', 'Yellow', 'Green', 'Teal', 'Blue', 'Purple', 'Pink', 'Brown', 'Tan'],
+  MJ = {
+    heart: '\\u2764\\ufe0f',
+    laugh: '\\ud83d\\ude02',
+    fire: '\\ud83d\\udd25',
+    party: '\\ud83c\\udf89',
+    star: '\\u2b50',
+    pizza: '\\ud83c\\udf55',
+    dog: '\\ud83d\\udc36',
+    wow: '\\ud83d\\ude2e',
+  };
+$('mj').replaceChildren(
+  ...Object.entries(MJ).map(([k, e]) => {
+    const b = document.createElement('button');
+    b.className = 'q';
+    b.textContent = e;
+    b.setAttribute('aria-label', k);
+    b.onclick = async () => {
+      const r = await post('/play', { do: 'emoji', emoji: k });
+      if (!r.ok) say(r.say);
+      else $('out').textContent = r.say;
+    };
+    return b;
+  }),
+);
+$('ts').onclick = async () => {
+  const r = await post('/guest', { truths: [0, 1, 2].map((n) => $('t' + n).value.trim()), lie: $('tl').value === '' ? null : +$('tl').value });
+  if (r.ok) {
+    for (const n of [0, 1, 2]) $('t' + n).value = '';
+    $('tl').value = '';
+  }
+  say(r.say);
+};
+let G = null,
+  ink = 2,
+  cells = [],
+  last = null,
+  sig = '';
+const dg = $('dc').getContext('2d'),
+  dot = (x, y, c) => {
+    dg.fillStyle = PC[c];
+    dg.fillRect(x, y, 1, 1);
+  };
+$('pal').replaceChildren(
+  ...PC.map((c, n) => {
+    const b = document.createElement('button');
+    b.style.background = c;
+    b.setAttribute('aria-label', PN[n]);
+    b.setAttribute('aria-pressed', n === ink);
+    b.onclick = () => {
+      ink = n;
+      [...$('pal').children].forEach((q, k) => q.setAttribute('aria-pressed', k === n));
+    };
+    return b;
+  }),
+);
+const at = (e) => {
+    const r = $('dc').getBoundingClientRect(),
+      f = (v, s) => Math.max(0, Math.min(31, Math.floor((v / s) * 32)));
+    return [f(e.clientX - r.left, r.width), f(e.clientY - r.top, r.height)];
+  },
+  draw = (e) => {
+    const p = at(e),
+      q = last || p,
+      n = Math.max(1, Math.abs(p[0] - q[0]), Math.abs(p[1] - q[1]));
+    for (let k = 0; k <= n; k++) {
+      const x = Math.round(q[0] + ((p[0] - q[0]) * k) / n),
+        y = Math.round(q[1] + ((p[1] - q[1]) * k) / n);
+      dot(x, y, ink);
+      cells.push([x, y, ink]);
+    }
+    last = p;
+  };
+$('dc').onpointerdown = (e) => {
+  e.preventDefault();
+  try {
+    $('dc').setPointerCapture(e.pointerId);
+  } catch {}
+  last = null;
+  draw(e);
+};
+$('dc').onpointermove = (e) => {
+  if (last) draw(e);
+};
+$('dc').onpointerup = $('dc').onpointercancel = () => {
+  last = null;
+};
+setInterval(async () => {
+  if (!cells.length) return;
+  const c = cells.splice(0, 400),
+    r = await post('/play', { do: 'paint', cells: c });
+  $('pm').textContent = r.ok ? '' : r.say;
+}, 700);
+const party = (r) => {
+  G = r.game;
+  $('es').hidden = !!G || !r.on;
+  $('pg').hidden = !G || !r.on;
+  if (!G) return (sig = '');
+  $('pd').hidden = G.kind !== 'draw';
+  $('po').hidden = G.kind === 'draw';
+  if (G.kind === 'draw') {
+    $('pq').textContent = 'Draw with everyone';
+    if (!last && !cells.length) [...G.grid].forEach((c, n) => dot(n % 32, n >> 5, parseInt(c, 16)));
+    return;
+  }
+  const s = JSON.stringify(G);
+  if (s === sig) return;
+  sig = s;
+  $('pq').textContent = G.kind === 'truths' ? (G.name || 'A guest') + ' says... which is the lie?' : G.question;
+  $('po').replaceChildren(
+    ...G.options.map((o, n) => {
+      const b = document.createElement('button');
+      b.className = 'o';
+      b.textContent = (G.done && G.lie === n ? 'The lie: ' : '') + o + (G.counts ? ' (' + G.counts[n] + ')' : '');
+      b.disabled = G.done;
+      b.setAttribute('aria-pressed', G.mine === n);
+      b.onclick = async () => {
+        const r = await post('/play', { do: 'vote', id: G.id, pick: n });
+        $('pm').textContent = r.say;
+        look();
+      };
+      return b;
+    }),
+  );
+  $('pm').textContent = G.done
+    ? G.kind === 'truths' && G.mine != null
+      ? G.mine === G.lie
+        ? 'You got it!'
+        : 'Fooled you!'
+      : "That's a wrap!"
+    : G.mine != null
+      ? 'Your vote is in. You can still change it.'
+      : 'Tap to vote.';
+};
+const look = () =>
+  fetch('/party')
+    .then((r) => r.json())
+    .then(party)
+    .catch(() => {});
+look();
+let beat = 0;
+setInterval(() => {
+  if (!document.hidden && (G || beat++ % 2 === 0)) look();
+}, 2500);
+const top5 = (l) =>
+  ($('top').textContent = l.length ? 'Top scores: ' + l.map((s) => s.name + ' ' + s.score).join(', ') : 'No scores yet. Be the first!');
+fetch('/scores')
+  .then((r) => r.json())
+  .then(top5)
+  .catch(() => {});
+flap($('gm'), async (n) => {
+  if (n > 0) {
+    const r = await post('/score', { score: n });
+    if (r.scores) top5(r.scores);
+  }
+});
 </script>"""
 
 HOST = """<!DOCTYPE html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Party wall</title><style>""" + STYLE + """
@@ -7878,94 +8724,918 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 .sc{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:12px;min-height:60px;border-top:2px solid #3a1c5c1f}.sc b{display:block;line-height:1.2}.sc small{font-size:14px}.sc button{min-height:44px;padding:8px 16px}
 .sw{appearance:none;width:52px;height:32px;border-radius:16px;background:#a79db3;position:relative;margin:0;cursor:pointer}.sw:before{content:"";position:absolute;width:26px;height:26px;border-radius:50%;background:#fff;top:3px;left:3px;transition:left .15s}.sw:checked{background:#0b7f7c}.sw:checked:before{left:23px}
 #tabs{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:center;gap:4px;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:#ffd640;border-top:3px solid #3a1c5c;z-index:5}#tabs button{flex:1;max-width:112px;padding:8px 2px;justify-content:center;background:none;color:#3a1c5c;font-size:15px}#tabs button[aria-pressed=true]{background:#3a1c5c;color:#fff}@media(prefers-reduced-motion:reduce){.sw:before{transition:none}}</style>
-<main><form id=lock hidden><h1>Hello, host</h1><p>Enter the PIN that the Pi shows when it starts. Guests: <a href="/g">go here</a>.</p><input type=password id=pin inputmode=numeric autocomplete=off aria-label=PIN><button>Open</button><p id=bad role=alert></p></form>
-<div id=app hidden><h1>On the wall now</h1><p id=now role=status></p><img id=im alt="Live board view"><div class=row id=top><button id=skip>Next scene</button><button class=q id=pow1>Turn off</button></div>
+<main><form id=lock hidden>
+<h1>Hello, host</h1>
+<p>Enter the PIN that the Pi shows when it starts. Guests: <a href="/g">go here</a>.</p><input type=password id=pin inputmode=numeric autocomplete=off aria-label=PIN><button>Open</button>
+<p id=bad role=alert></p></form>
+<div id=app hidden>
+<h1>On the wall now</h1>
+<p id=now role=status></p><img id=im alt="Live board view">
+<div class=row id=top><button id=skip>Next scene</button><button class=q id=pow1>Turn off</button></div>
 <p id=stay hidden><span id=stayt></span> <button id=back>Back to the mix</button></p>
-<section class=c id=ask hidden><h2>Guests are asking</h2><div id=pend></div></section>
-<div class=pane id=p-scenes><section><h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button><label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label><div id=lp hidden><label class=s><input type=checkbox id=moves>Moving scenes</label><p class=n>Some scenes move, after an hourglass of about 6 seconds. To go easy on the Pixoo, those stay up for 5 minutes and the others for 1 minute. If it restarts, everything stays still for 20 minutes, or for two hours if it happens again.</p><p class=n id=rest hidden></p></div></section>
-<p class=n>Tap <b>Show</b> to keep one scene up. The switch decides if it joins the auto mix.</p><div id=groups></div></div>
-<div class=pane id=p-party hidden><details open><summary>QR codes for guests</summary><p>Tap one to make it bigger or print it.</p><div class=codes><a href="/qr#guest"><img src="/qr/guest.png" alt="Guest page QR code">Guest</a><a href="/qr#host"><img src="/qr/host.png" alt="Host page QR code">Host</a></div><div class=row style="margin-top:14px"><button id=scanb>Show guest code on the wall</button><button id=wfb>Show Wi-Fi code on the wall</button><a class=file id=wfc href="/qr#both">Guest + Wi-Fi card</a></div><p id=wfm role=status style="margin:12px 0 0"></p></details>
-<details><summary>Vote or draw together</summary><p id=gs role=status></p><div class=row id=gb style="margin-bottom:12px"><button id=ge></button><button class=q id=gc>Clear drawing</button><button class=q id=gk>Keep drawing</button></div>
-<div id=gn><label>Ice breaker<select id=gq></select></label><label>Question<input type=text id=gt maxlength=45></label><label>Answers, up to 4, with commas between<input type=text id=ga maxlength=90></label><div class=row><button id=gp>Start the vote</button><button id=gd>Draw together</button></div><p style="margin:12px 0 0">Guests join from the guest page. They can also send two truths and a lie, or throw emojis.</p></div></details>
-<details><summary>Spin the wheel</summary><div class=row id=wb></div><p id=wm role=status style="margin-top:12px"></p><label>Wheels, one per line<textarea id=wheels rows=4 placeholder="Dinner: Tacos, Dosa, Pizza"></textarea></label><button class=q id=sendw>Save wheels</button></details>
-<details><summary>Put up a message</summary><input type=text id=message maxlength=80 aria-label="Your message"><button id=sendm>Show message</button></details>
-<details><summary>Love notes</summary><p>An envelope opens on the wall. Anyone in the room can read it.</p><div id=nl></div><p id=nm role=status></p><label>Your note<input type=text id=nt maxlength=60 placeholder="Dinner is on me tonight"></label><label>From<input type=text id=nf maxlength=10></label><label>Day (leave empty for right now)<input type=date id=nd></label><label>Time<input type=time id=nh></label><button id=na>Send note</button></details>
-<details><summary>What guests can do</summary><label class=s><input type=checkbox id=guests>Guests can send things</label><label class=s><input type=checkbox id=approve>Ask me before showing them</label><p>Guest page: <b id=addr></b></p><p>Guests inside: <b id=inside></b></p><div class=row><button class=q id=bye>Everyone has gone home</button><button class=q id=clear>Clear high scores</button></div></details></div>
-<div class=pane id=p-plans hidden><details id=lvs><summary>Leave on time</summary><div id=lvl></div><p id=lvm role=status></p><label>Where to? Guests can see this.<input type=text id=lvn maxlength=30 placeholder="Work"></label><label>How often<select id=lvr><option value=once>Just once</option><option value=weekdays>Every weekday</option><option value=weekly>Every week</option></select></label><label>Day, or first day<input type=date id=lvd></label><label>Be there at<input type=time id=lvt></label><label>Minutes to get there, door to door<input type=number id=lvg min=0 max=600 inputmode=numeric value=20></label><button id=lva>Add</button></details>
-<details><summary>Focus timer</summary><p id=fcs role=status></p><div id=fcset><label>Working on (optional)<input type=text id=fcn maxlength=30></label><label>Focus for<select id=fcw><option value=15>15 minutes</option><option value=25 selected>25 minutes</option><option value=45>45 minutes</option><option value=50>50 minutes</option><option value=90>90 minutes</option></select></label><label>Break for<select id=fcb><option value=5>5 minutes</option><option value=10>10 minutes</option><option value=15>15 minutes</option></select></label><label>Rounds<select id=fcr><option>1</option><option>2</option><option>3</option><option>4</option></select></label></div><div class=row><button id=fcgo>Start</button><button id=fcp>Pause</button><button class=q id=fcx>Stop</button></div></details>
-<details><summary>Countdowns</summary><p>One per line, month first. Add the year for something that happens once.</p><textarea id=countdowns rows=4 aria-label="Countdowns, one per line" placeholder="Goa trip 3/14/2027"></textarea><button id=sendc>Save countdowns</button><div id=cdl role=status style="margin-top:12px"></div><p style="margin:8px 0 0">Birthdays and your special days join in by themselves 30 days before.</p></details>
-<details><summary>Trash day</summary><p id=tnext role=status></p><div class=row style="margin-bottom:14px"><button id=tout>Bins are out</button><button class=q id=tlate></button></div>
-<label>Collection day<select id=tday><option value="">Not set</option><option value=0>Monday</option><option value=1>Tuesday</option><option value=2>Wednesday</option><option value=3>Thursday</option><option value=4>Friday</option><option value=5>Saturday</option><option value=6>Sunday</option></select></label><div id=tbins></div><button id=sendb>Save trash day</button><p style="margin:12px 0 0">Reminders run from 5 PM the evening before until 10 AM.</p></details>
-<details><summary>Packages</summary><div id=pkl></div><p id=pkm role=status></p><label>What is coming? Guests can see this.<input type=text id=pkn maxlength=30 placeholder="Dog food"></label><label>Arrives<input type=date id=pkd></label><button id=pka>Add package</button></details>
-<details><summary>Caltrain times</summary><p id=trs role=status></p><label>Your station<input type=text id=station maxlength=30></label><label>Which way<select id=trains><option value=both>Both ways</option><option value=north>To San Francisco</option><option value=south>To San Jose</option></select></label><button id=sendtr>Save trains</button><p style="margin:12px 0 0">Shows on weekday mornings from 6 to 10, and when it is nearly time to leave.</p></details>
-<details><summary>Track a flight</summary><input type=text id=flight maxlength=8 aria-label="Flight number"><button id=sendf>Track flight</button></details></div>
-<div class=pane id=p-photos hidden><details open><summary>Your photos</summary><p>Add photos and GIFs. The board mixes them in, and brings back old ones on the day they were taken.</p><label class=file>Add photos or GIFs<input type=file id=up accept="image/*" multiple></label><p id=upm role=status></p><div class=t id=ph></div><button class=q id=phm style="margin-top:12px" hidden>Show all</button></details>
-<details id=findbox open><summary>Today's GIF finds</summary><p id=fm role=status></p><div class=t id=fl></div><div class=row style="margin:12px 0"><button id=look>Find some now</button></div><label>Look for (one per line)<textarea id=topics rows=5></textarea></label><button id=sendq>Save topics</button><p style="margin:12px 0 0">Powered by GIPHY</p></details></div>
-<div class=pane id=p-setup hidden><details><summary>Times and brightness</summary><p>The morning show plays for half an hour after you wake up. At bedtime the board says good night and goes dark, unless music, guests or a match keep it up.</p>
-<label>Wake up, weekdays<input type=time id=wake></label><label>Wake up, weekends<input type=time id=wake_weekend></label><label>Bedtime<input type=time id=sleep></label><label>Brightness<input type=range id=bright min=10 max=100 step=5 style="width:100%;height:44px"></label>
-<label class=s><input type=checkbox id=routine>Follow these times</label><button id=sendr>Save times</button><div class=row style="margin-top:12px"><button class=q id=up1>I'm up</button><button class=q id=bed1>Good night</button></div><p>Good night brings the wall back in the morning. Turn off, at the top, keeps it dark until you turn it on.</p></details>
-<details><summary>People and birthdays</summary><label>Who lives here (up to 4, one per line)<textarea id=family rows=3></textarea></label><label>Birthdays, month first (one per line)<textarea id=birthdays rows=3 placeholder="Ana 3/14"></textarea></label><button id=sendh>Save</button></details>
-<details><summary>Who's home</summary><p>Open this page on your own phone, at home on Wi-Fi, and tap <b>This is my phone</b> next to your name. The living house then shows who is in. Only add your own phone.</p><div id=who></div><p id=whom role=status></p><p class=n>Someone shows as out after about 20 minutes. Nothing is written down, and you can remove your phone here.</p></details>
-<details><summary>Fun facts about you</summary><textarea id=facts rows=5 aria-label="Fun facts, one per line" placeholder="One per line"></textarea><button id=sendx>Save facts</button></details>
-<details><summary>Tennis players you follow</summary><p>Their matches always show. So do the big rounds.</p><textarea id=tennis rows=3 aria-label="Tennis players, one per line" placeholder="One surname per line"></textarea><button id=sendt>Save players</button></details>
-<details><summary>Cricket teams you follow</summary><p>Full names, like India, India Women or Mumbai Indians.</p><textarea id=cricket rows=3 aria-label="Cricket teams, one per line"></textarea><button id=sendk>Save teams</button></details>
-<details><summary>Backup</summary><p id=bks></p><div class=row><button id=bkd>Save a backup</button><label class=file>Bring one back<input type=file id=bku accept=".zip,application/zip"></label></div><p id=bkm role=status style="margin:12px 0 0"></p><p style="margin:12px 0 0">It holds your photos, names, dates and settings, so keep it private. Your PIN, passwords and keys are left out.</p></details>
-<details id=pxd><summary>Pixoo health</summary><p id=px role=status></p><button id=csv>Download the log (CSV)</button></details></div>
-<nav id=tabs><button data-t=scenes>Scenes</button><button data-t=party>Party</button><button data-t=plans>Plans</button><button data-t=photos>Photos</button><button data-t=setup>Setup</button></nav></div></main><script>
-const $=i=>document.getElementById(i),N={auto:'Auto mix',midnight:'Counting down to midnight',newyear:'Happy New Year',dates:'Special days',countdown:'Countdowns',trash:'Trash day',package:'Packages',memory:'On this day',recap:'Year in review',note:'Love notes',cricket:'Cricket',trains:'Caltrain',wifi:'Wi-Fi code',party:'Party game',storm:'Emoji storm',spin:'Spinning wheel',picked:'Spinning wheel',leave:'Time to leave',focus:'Focus timer',focusdone:'Focus timer',art:'Album art',match:'Barca match',f1:'F1 weekend',tennis:'Tennis scores',house:'Living house',sky:'Planes overhead',flight:'My flight',fun:'Random scenes',cities:'Mumbai and London',game:'Mini game',message:'My message',trippy:'Trippy art',facts:'Fun facts',photos:'Camera roll',guests:'Guest wall',clock:'Clock',scan:'Guest QR code',morning:'Morning show',goodnight:'Good night',off:'Asleep',goal:'Goal!',moment:'Match moment'};
-const G=[['Fun and art',['fun','trippy','house','facts','game']],['Music and photos',['art','photos','memory','guests']],['Today at home',['morning','clock','dates','countdown','trash','package','recap']],['Sports',['match','cricket','f1','tennis']],['Out and about',['sky','flight','trains','cities']],['Messages',['message','note','scan']]],
-WHY={art:'Plays when Spotify does',photos:'Add photos first',memory:'No photos from this day',guests:'No guest pictures yet',dates:'Not today',countdown:'Nothing to count down to',trash:'Not tonight',package:'Nothing on the way',recap:"Comes on New Year's Eve",match:'No match today',cricket:'No match today',f1:'No race this weekend',tennis:'No matches today',sky:'No planes nearby',flight:'Not in the air',trains:'Weekday mornings',message:'Write one under Party',note:'No notes today',morning:'After you wake up'};
-const pics={};let gsay='',shad='-';let all=0;let why='',pin='',S,had='',shots='',fhad='-',first=1;try{pin=localStorage.pin||''}catch{}
-const call=async(u,b,raw,more)=>{const r=await fetch(u,{method:b?'POST':'GET',headers:{'X-Pin':pin,...more,...(b&&!raw?{'Content-Type':'application/json'}:{})},body:raw?b:b?JSON.stringify(b):undefined});if(r.status===403){try{why=(await r.json()).say}catch{}throw 'pin'}return r.json()};
-const el=(t,o,...k)=>{const e=Object.assign(document.createElement(t),o);e.append(...k);return e},set=o=>call('/settings',o).then(tick);
-const show=()=>{$('now').textContent=[N[S.view]||'Guest request',S.song&&'Playing '+S.song,...S.errors].filter(Boolean).join('. ');$('im').src='/frame.gif?'+Date.now();
-$('auto').setAttribute('aria-pressed',S.mode==='auto');$('stay').hidden=S.mode==='auto';$('stayt').textContent='Staying on '+N[S.mode];if(![...$('every').options].some(o=>+o.value===S.every))$('every').append(el('option',{value:S.every,textContent:S.every+' seconds'}));if(document.activeElement!==$('every'))$('every').value=S.every;
-for(const d of $('groups').children){let on=0,all=0;for(const w of d.querySelectorAll('.sc')){const k=w.dataset.k,b=w.querySelector('button'),here=S.mode===k;all++;on+=!S.off.includes(k);b.setAttribute('aria-pressed',here);b.textContent=here?'On':'Show';w.querySelector('small').textContent=S.ready.includes(k)||S.off.includes(k)?'':k==='trains'&&!S.can_train?'Needs a free 511 key':WHY[k]||'Nothing to show right now';w.querySelector('input').checked=!S.off.includes(k)}d.querySelector('i').textContent=on+' of '+all+' in the mix'}
-const H=S.health,dur=t=>t<90?'a minute':t<5400?Math.round(t/60)+' minutes':Math.round(t/3600)+' hours';const fam=JSON.stringify([S.family,S.phones]);if($('who').dataset.v!==fam){$('who').dataset.v=fam;$('who').replaceChildren(...S.family.length?S.family.map(n=>{const has=n in S.phones,b=el('button',{textContent:has?'Remove':'This is my phone',ariaLabel:(has?'Remove the phone of ':'This is the phone of ')+n});b.dataset.n=n;b.dataset.on=has?0:1;if(has)b.className='q';return el('div',{className:'sc'},el('div',{},el('b',{textContent:n}),el('small',{textContent:has?S.phones[n]?'Home':'Out':'No phone added'})),b)}):[el('p',{textContent:'First save your names under People and birthdays.'})])}$('rest').hidden=!H.still_until;$('rest').textContent='The Pixoo restarted or lost Wi-Fi, so everything is still for now. Moving scenes come back at '+new Date(H.still_until*1000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})+'.';$('px').textContent=!H.up&&!H.falls?'Not connected yet.':(H.up?'Connected for '+dur(H.up)+'. ':'Not answering right now. ')+(H.falls?'It went away '+H.falls+(H.falls>1?' times':' time')+' in the last day. The last time, at '+new Date(H.last[0]*1000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})+', it '+H.last[1]+'.':'No restarts in the last day.')+(H.care?' The wall is taking it slower and dimmer for a while.':'');$('addr').textContent=S.address;$('inside').textContent=S.inside.join(', ')||'nobody yet';
-const ids=S.pending.map(p=>p.id).join();if(ids!==had){had=ids;$('ask').hidden=!ids;$('pend').replaceChildren(...S.pending.map(p=>{const box=el('div',{style:'margin-bottom:16px'},el('p',{textContent:p.text?p.name+': '+p.text:'From '+p.name}));
-if(p.image){const c=el('canvas',{width:96,height:96,style:'width:192px;margin-bottom:10px'}),g=c.getContext('2d'),d=g.createImageData(96,96),b=atob(p.image);for(let i=0,j=0;i<b.length;i+=3){d.data[j++]=b.charCodeAt(i);d.data[j++]=b.charCodeAt(i+1);d.data[j++]=b.charCodeAt(i+2);d.data[j++]=255}g.putImageData(d,0,0);box.append(c)}
-const ok=v=>()=>call('/review',{id:p.id,ok:v}).then(tick);box.append(el('div',{className:'row'},el('button',{textContent:'Put it up',onclick:ok(true)}),el('button',{textContent:'No thanks',className:'q',onclick:ok(false)})));return box}))}
-$('pow1').textContent=S.dark?'Turn on':'Turn off';const sk=S.photos.join()+JSON.stringify(S.taken)+all;if(sk!==shots){shots=sk;const L=[...S.photos].reverse();$('phm').hidden=all||L.length<=12;$('phm').textContent='Show all '+L.length;$('ph').replaceChildren(...L.slice(0,all?999:12).map(n=>{const im=el('img',{alt:'Saved picture'});pics[n]??=fetch('/media/'+n,{headers:{'X-Pin':pin}}).then(r=>r.blob()).then(b=>URL.createObjectURL(b));pics[n].then(u=>im.src=u);
-return el('div',{},im,el('input',{type:'date',value:S.taken[n]||'',ariaLabel:'Date taken',className:'d',onchange:e=>call('/taken',{name:n,day:e.target.value}).then(tick)}),el('button',{textContent:'Remove',className:'q',onclick:()=>call('/unphoto',{name:n}).then(tick)}))}))}
-for(const k of ['guests','approve','routine','moves'])$(k).checked=S[k];$('lp').hidden=!S.slow;
-$('lvl').replaceChildren(...S.leaving.map(p=>{const on=S.alert&&S.alert.id===p.id,d=new Date(p.day+'T12:00'),when=p.repeat==='weekdays'?'weekdays':p.repeat==='weekly'?'every '+d.toLocaleDateString('en-US',{weekday:'long'}):d.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'}),m=(t=>(t+1440)%1440)(+p.time.slice(0,2)*60+ +p.time.slice(3)-p.travel),clk=t=>(((t/60|0)+11)%12+1)+':'+String(t%60).padStart(2,'0')+(t<720?' AM':' PM');
-return el('div',{style:'margin-bottom:14px'},el('p',{textContent:p.name+', '+when+': leave at '+clk(m)+(on?S.alert.left>0?'. '+S.alert.left+' min to go!':'. Time to go!':''),style:'margin:0 0 6px;font-weight:700'}),el('div',{className:'row'},...(on?[el('button',{textContent:"We're on our way",onclick:()=>lv({id:p.id,gone:true})})]:[]),el('button',{textContent:'Remove',className:'q',onclick:()=>lv({id:p.id})})))}));
-const g=S.party;$('gn').hidden=!!g;$('gb').hidden=!g;$('gc').hidden=$('gk').hidden=!g||g.kind!=='draw';if(g)$('ge').textContent=g.kind==='draw'?'Close the drawing board':g.done?'Next':'Show the answer';if(!gsay)$('gs').textContent=!g?'Pick a question or open the drawing board.':g.kind==='draw'?'The drawing board is open.':(g.kind==='truths'?(g.name||'A guest')+', two truths and a lie: ':g.question+' ')+g.options.map((o,n)=>o+' '+g.counts[n]).join(', ')+(S.waiting?'. '+S.waiting+' more waiting.':'');
-if(S.spins.join()!==shad){shad=S.spins.join();$('wb').replaceChildren(...S.spins.map(n=>el('button',{textContent:'Spin: '+n,onclick:()=>call('/spin',{name:n}).then(async r=>{await tick();$('wm').textContent=r.say||''})})))}if(S.badwheels.length)$('wm').textContent='I could not read "'+S.badwheels[0]+'". Try: Dinner: Tacos, Dosa';
-$('nl').replaceChildren(...S.notes.map(n=>el('div',{style:'margin-bottom:14px'},el('p',{textContent:(n.shown?'On the wall today: ':new Date(n.at*1000).toLocaleString('en-US',{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+': ')+n.text,style:'margin:0 0 6px;font-weight:700'}),el('button',{textContent:'Remove',className:'q',onclick:()=>nt({id:n.id})}))));
-$('wfc').hidden=!S.wifi;$('wfb').hidden=!S.wifi;if(!S.wifi)$('wfm').textContent='To add a Wi-Fi code, run setup on the Pi.';
-$('trs').textContent=!S.can_train?'Add a free 511.org key by running setup on the Pi.':S.coming.length?'Next: '+S.coming.map(t=>new Date(t.at*1000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})+(t.north?' to SF':' to San Jose')+(t.late>2?' ('+t.late+' min late)':'')).join(', '):'No trains to show right now.';
-$('bks').textContent=S.backed_up?'Last saved '+new Date(S.backed_up+'T12:00').toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'})+'.':'Nothing saved yet. The Pi has the only copy of your photos.';
-const F=S.focus;$('fcs').textContent=!F?'A plant grows on the wall while you work. Guests wait for the break.':(F.paused?'Paused. ':F.phase==='focus'?'Focusing. ':'On a break. ')+F.left+' min left, round '+F.round+' of '+F.rounds+'.';$('fcset').hidden=$('fcgo').hidden=!!F;$('fcp').hidden=$('fcx').hidden=!F;$('fcp').textContent=F&&F.paused?'Resume':'Pause';
-const T=S.trash;$('tnext').textContent=T.next?'Next: '+T.next+(T.out?'. Bins are out, nice.':''):T.day===null?'Pick your collection day below.':'No bins picked yet.';$('tout').hidden=$('tlate').hidden=!T.next;$('tout').textContent=T.out?'Bins are not out yet':'Bins are out';$('tlate').textContent=T.later?'Back to the usual day':'Holiday week: a day later';
-$('pkl').replaceChildren(...S.packages.map(p=>el('div',{style:'margin-bottom:14px'},el('p',{textContent:p.name+(p.here?' is at the door':', '+new Date(p.day+'T12:00').toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'})),style:'margin:0 0 6px;font-weight:700'}),el('div',{className:'row'},...(p.here?[]:[el('button',{textContent:"It's here",onclick:()=>pk({id:p.id,here:true})})]),el('button',{textContent:p.here?'Brought it in':'Remove',className:p.here?'':'q',onclick:()=>pk({id:p.id})})))));
-$('cdl').replaceChildren(...S.counting.map(([n,d])=>el('div',{textContent:n+': '+(d>1?d+' days':d?'tomorrow':'today')})),...S.passed.map(n=>el('div',{textContent:n+': already passed'})),...S.unread.map(n=>el('b',{textContent:'I could not read "'+n+'". Try: Goa trip 3/14/2027',style:'display:block'})));
-$('look').disabled=S.finding||!S.can_find;$('fm').textContent=!S.can_find?'Add a GIPHY key by running setup on the Pi.':S.finding?'Looking for new ones. This can take a few minutes.':S.finds.length?'Pick the ones you like. The rest disappear by themselves.':'Nothing waiting. New ones arrive each night.';
-const fk=S.finds.map(f=>f.name).join();if(fk!==fhad){fhad=fk;$('fl').replaceChildren(...S.finds.map(f=>{const im=el('img',{alt:f.about});fetch('/finds/'+f.name,{headers:{'X-Pin':pin}}).then(r=>r.blob()).then(b=>im.src=URL.createObjectURL(b));
-const go=ok=>()=>call('/find',{name:f.name,ok}).then(r=>{tick().then(()=>{if(r.say)$('fm').textContent=r.say})});return el('div',{},im,el('button',{textContent:'Add it',onclick:go(true)}),el('button',{textContent:'No',className:'q',onclick:go(false)}))}))}
-if(first){$('pkd').value=$('lvd').value=S.today;$('tday').value=T.day??'';for(const k in BN)$('b-'+k).value=T.day===null?'weekly':T.bins[k]||'';for(const k of ['station','trains','message','flight','wake','wake_weekend','sleep','bright'])$(k).value=S[k];$('facts').value=S.house_facts.join('\\n');for(const k of ['family','birthdays','countdowns','tennis','cricket','wheels','topics'])$(k).value=S[k].join('\\n');
-const known=G.flatMap(g=>g[1]),rest=S.scenes.filter(k=>!known.includes(k));$('groups').replaceChildren(...G.concat(rest.length?[['More',rest]]:[]).map(([t,ks])=>el('details',{},el('summary',{},t,el('i')),...ks.filter(k=>S.scenes.includes(k)).map(k=>{const w=el('div',{className:'sc'},el('div',{},el('b',{textContent:N[k]}),el('small')),el('button',{onclick:()=>set({mode:S.mode===k?'auto':k}),ariaLabel:'Show '+N[k]}),el('input',{type:'checkbox',className:'sw',id:'x-'+k,ariaLabel:N[k]+' in the auto mix',onchange:e=>{S.off=e.target.checked?S.off.filter(q=>q!==k):[...S.off,k];set({off:S.off})}}));w.dataset.k=k;return w}))));first=0;return show()}};
-const tick=async()=>{try{S=await call('/status');$('lock').hidden=true;$('app').hidden=false;show()}catch(e){if(e==='pin'){$('lock').hidden=false;$('app').hidden=true;return false}$('now').textContent='The Pi is not answering.'}return true};
-$('lock').onsubmit=async e=>{e.preventDefault();pin=$('pin').value;if(await tick()){try{localStorage.pin=pin}catch{}}else $('bad').textContent=why.startsWith('Too')?why:'That PIN is not right.'};
-const lv=o=>call('/leave',o).then(async r=>{await tick();$('lvm').textContent=r.say||'';return r.ok});$('lva').onclick=()=>lv({name:$('lvn').value,day:$('lvd').value,time:$('lvt').value,travel:$('lvg').value===''?null:+$('lvg').value,repeat:$('lvr').value}).then(ok=>{if(ok)$('lvn').value=''});
-const fc=o=>call('/focus',o).then(tick);$('fcgo').onclick=()=>fc({do:'start',name:$('fcn').value,work:+$('fcw').value,rest:+$('fcb').value,rounds:+$('fcr').value});$('fcp').onclick=()=>fc({do:S.focus.paused?'resume':'pause'});$('fcx').onclick=()=>fc({do:'stop'});$('phm').onclick=()=>{all=1;show()};
-const nt=o=>call('/note',o).then(async r=>{await tick();$('nm').textContent=r.say||'';return r.ok});$('na').onclick=()=>nt({text:$('nt').value,name:$('nf').value,day:$('nd').value,time:$('nh').value}).then(ok=>{if(ok)$('nt').value=$('nd').value=$('nh').value=''});
-const IB=[['Biryani or tacos?','Biryani, Tacos'],['Best movie snack?','Popcorn, Nachos, Samosa, Candy'],['Beach or mountains?','Beach, Mountains'],['Best superpower?','Flying, Invisible, Time travel, Mind reading'],['Who is the best dancer here?','You, Me, The dog'],['Morning or night person?','Morning, Night'],['Next song?','Bollywood, Hip hop, Pop, Rock'],['Does pineapple go on pizza?','Yes, Never'],['Chai or coffee?','Chai, Coffee'],['One more drink?','Yes!, Water please']],gm=o=>call('/party',o).then(async r=>{gsay=r.say||'';await tick();if(gsay)$('gs').textContent=gsay;setTimeout(()=>gsay='',5000)});
-$('gq').replaceChildren(...IB.map(([q],n)=>el('option',{value:n,textContent:q})),el('option',{value:'',textContent:'My own question'}));$('gq').onchange=()=>{const q=IB[$('gq').value]||['',''];$('gt').value=q[0];$('ga').value=q[1]};$('gq').onchange();
-$('gp').onclick=()=>gm({do:'poll',question:$('gt').value,options:$('ga').value.split(',')});$('gd').onclick=()=>gm({do:'draw'});$('ge').onclick=()=>gm({do:'end'});$('gc').onclick=()=>gm({do:'clear'});$('gk').onclick=()=>gm({do:'keep'});$('sendw').onclick=()=>{$('wm').textContent='';set({wheels:$('wheels').value.split('\\n')})};$('sendk').onclick=()=>set({cricket:$('cricket').value.split('\\n')});
-$('wfb').onclick=()=>call('/wifi',{show:true}).then(async r=>{await tick();$('wfm').textContent=r.say||''});$('sendtr').onclick=()=>set({station:$('station').value,trains:$('trains').value});
-$('csv').onclick=async()=>{try{const r=await fetch('/log.csv',{headers:{'X-Pin':pin}});if(!r.ok)throw 0;const l=el('a',{href:URL.createObjectURL(await r.blob()),download:'wall-log.csv'});l.click();setTimeout(()=>URL.revokeObjectURL(l.href),60000)}catch{$('px').textContent='The log could not be fetched. Try again.'}};$('bkd').onclick=async()=>{$('bkd').disabled=true;$('bkm').textContent='Packing. This can take a minute.';try{const r=await fetch('/backup',{headers:{'X-Pin':pin}});if(!r.ok)throw 0;const u=URL.createObjectURL(await r.blob());el('a',{href:u,download:'party-wall-'+S.today+'.zip'}).click();setTimeout(()=>URL.revokeObjectURL(u),60000);$('bkm').textContent='Done. Look in your downloads.'}catch{$('bkm').textContent='That did not work. Try again.'}$('bkd').disabled=false;tick()};
-$('bku').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f||!confirm('Replace the settings here with the ones in this backup? Photos here are kept.'))return;$('bkm').textContent='Bringing it back. This can take a few minutes.';try{const r=await call('/restore',f,true);if(r.ok)first=1;await tick();$('bkm').textContent=r.say}catch{$('bkm').textContent='That did not work. Try again.'}};
-const BN={trash:'Trash',recycling:'Recycling',compost:'Compost'};$('tbins').replaceChildren(...Object.entries(BN).map(([k,n])=>el('label',{textContent:n},el('select',{id:'b-'+k},...[['weekly','Every week'],['now','Every 2 weeks, from this one'],['next','Every 2 weeks, from the next'],['','Never']].map(([v,t])=>el('option',{value:v,textContent:t}))))));
-$('sendb').onclick=()=>set({trash_day:$('tday').value===''?null:+$('tday').value,bins:Object.fromEntries(Object.keys(BN).map(k=>[k,$('b-'+k).value]))});$('tout').onclick=()=>set({trash_out:!S.trash.out});$('tlate').onclick=()=>set({trash_later:!S.trash.later});
-const pk=o=>call('/package',o).then(async r=>{await tick();$('pkm').textContent=r.say||'';return r.ok});$('pka').onclick=()=>pk({name:$('pkn').value,day:$('pkd').value}).then(ok=>{if(ok)$('pkn').value=''});
-$('sendc').onclick=()=>set({countdowns:$('countdowns').value.split('\\n')});$('who').onclick=e=>{const b=e.target.closest('button');if(b)call('/mine',{name:b.dataset.n,on:b.dataset.on==='1'}).then(a=>{$('whom').textContent=a.say||'Done!';setTimeout(tick,300)}).catch(()=>$('whom').textContent='That did not work. Try again.')};$('sendh').onclick=()=>set({family:$('family').value.split('\\n'),birthdays:$('birthdays').value.split('\\n')});$('sendr').onclick=()=>set({wake:$('wake').value,wake_weekend:$('wake_weekend').value,sleep:$('sleep').value,bright:+$('bright').value});$('up1').onclick=()=>set({up:true});$('bed1').onclick=()=>set({bed:true});$('pow1').onclick=()=>set({power:!!S.dark});$('look').onclick=()=>call('/find',{look:true}).then(()=>setTimeout(tick,600));$('sendq').onclick=()=>set({topics:$('topics').value.split('\\n')});$('sendt').onclick=()=>set({tennis:$('tennis').value.split('\\n')});$('bye').onclick=()=>set({goodbye:true});$('every').onchange=()=>set({every:+$('every').value});$('auto').onclick=$('back').onclick=()=>set({mode:'auto'});const tab=t=>{for(const p of document.querySelectorAll('.pane'))p.hidden=p.id!=='p-'+t;for(const b of $('tabs').children)b.setAttribute('aria-pressed',b.dataset.t===t);try{localStorage.tab=t}catch{}};for(const b of $('tabs').children)b.onclick=()=>{tab(b.dataset.t);scrollTo(0,b.dataset.t==='scenes'?0:$('top').offsetTop)};let t0;try{t0=localStorage.tab}catch{}tab($('p-'+t0)?t0:'scenes');$('scanb').onclick=()=>set({mode:'scan'});$('skip').onclick=()=>set({skip:true});$('sendm').onclick=()=>set({message:$('message').value});$('sendf').onclick=()=>set({flight:$('flight').value,mode:'flight'});
-$('sendx').onclick=()=>set({house_facts:$('facts').value.split('\\n')});$('clear').onclick=()=>set({reset_scores:true});for(const k of ['guests','approve','routine','moves'])$(k).onchange=e=>set({[k]:e.target.checked});
-const shrink=f=>new Promise((ok,no)=>{const m=new Image(),u=URL.createObjectURL(f);m.onload=()=>{const k=Math.min(m.width,m.height),c=el('canvas',{width:192,height:192}),g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(m,(m.width-k)/2,(m.height-k)/2,k,k,0,0,192,192);URL.revokeObjectURL(u);c.toBlob(ok,'image/jpeg',.92)};m.onerror=no;m.src=u});
+<section class=c id=ask hidden>
+<h2>Guests are asking</h2>
+<div id=pend></div>
+</section>
+<div class=pane id=p-scenes>
+<section>
+<h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button>
+<label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label>
+<div id=lp hidden>
+<label class=s><input type=checkbox id=moves>Moving scenes</label>
+<p class=n>Some scenes move, after an hourglass of about 6 seconds. To go easy on the Pixoo, those stay up for 5 minutes and the others for 1 minute. If it restarts, everything stays still for 20 minutes, or for two hours if it happens again.</p>
+<p class=n id=rest hidden></p></div>
+</section>
+<p class=n>Tap <b>Show</b> to keep one scene up. The switch decides if it joins the auto mix.</p>
+<div id=groups></div></div>
+<div class=pane id=p-party hidden>
+<details open>
+<summary>QR codes for guests</summary>
+<p>Tap one to make it bigger or print it.</p>
+<div class=codes><a href="/qr#guest"><img src="/qr/guest.png" alt="Guest page QR code">Guest</a><a href="/qr#host"><img src="/qr/host.png" alt="Host page QR code">Host</a></div>
+<div class=row style="margin-top:14px"><button id=scanb>Show guest code on the wall</button><button id=wfb>Show Wi-Fi code on the wall</button><a class=file id=wfc href="/qr#both">Guest + Wi-Fi card</a></div>
+<p id=wfm role=status style="margin:12px 0 0"></p></details>
+<details>
+<summary>Vote or draw together</summary>
+<p id=gs role=status></p>
+<div class=row id=gb style="margin-bottom:12px"><button id=ge></button><button class=q id=gc>Clear drawing</button><button class=q id=gk>Keep drawing</button></div>
+<div id=gn>
+<label>Ice breaker<select id=gq></select></label>
+<label>Question<input type=text id=gt maxlength=45></label>
+<label>Answers, up to 4, with commas between<input type=text id=ga maxlength=90></label>
+<div class=row><button id=gp>Start the vote</button><button id=gd>Draw together</button></div>
+<p style="margin:12px 0 0">Guests join from the guest page. They can also send two truths and a lie, or throw emojis.</p></div></details>
+<details>
+<summary>Spin the wheel</summary>
+<div class=row id=wb></div>
+<p id=wm role=status style="margin-top:12px"></p>
+<label>Wheels, one per line<textarea id=wheels rows=4 placeholder="Dinner: Tacos, Dosa, Pizza"></textarea></label><button class=q id=sendw>Save wheels</button></details>
+<details>
+<summary>Put up a message</summary><input type=text id=message maxlength=80 aria-label="Your message"><button id=sendm>Show message</button></details>
+<details>
+<summary>Love notes</summary>
+<p>An envelope opens on the wall. Anyone in the room can read it.</p>
+<div id=nl></div>
+<p id=nm role=status></p>
+<label>Your note<input type=text id=nt maxlength=60 placeholder="Dinner is on me tonight"></label>
+<label>From<input type=text id=nf maxlength=10></label>
+<label>Day (leave empty for right now)<input type=date id=nd></label>
+<label>Time<input type=time id=nh></label><button id=na>Send note</button></details>
+<details>
+<summary>What guests can do</summary>
+<label class=s><input type=checkbox id=guests>Guests can send things</label>
+<label class=s><input type=checkbox id=approve>Ask me before showing them</label>
+<p>Guest page: <b id=addr></b></p>
+<p>Guests inside: <b id=inside></b></p>
+<div class=row><button class=q id=bye>Everyone has gone home</button><button class=q id=clear>Clear high scores</button></div></details></div>
+<div class=pane id=p-plans hidden>
+<details id=lvs>
+<summary>Leave on time</summary>
+<div id=lvl></div>
+<p id=lvm role=status></p>
+<label>Where to? Guests can see this.<input type=text id=lvn maxlength=30 placeholder="Work"></label>
+<label>How often<select id=lvr><option value=once>Just once</option><option value=weekdays>Every weekday</option><option value=weekly>Every week</option></select></label>
+<label>Day, or first day<input type=date id=lvd></label>
+<label>Be there at<input type=time id=lvt></label>
+<label>Minutes to get there, door to door<input type=number id=lvg min=0 max=600 inputmode=numeric value=20></label><button id=lva>Add</button></details>
+<details>
+<summary>Focus timer</summary>
+<p id=fcs role=status></p>
+<div id=fcset>
+<label>Working on (optional)<input type=text id=fcn maxlength=30></label>
+<label>Focus for<select id=fcw><option value=15>15 minutes</option><option value=25 selected>25 minutes</option><option value=45>45 minutes</option><option value=50>50 minutes</option><option value=90>90 minutes</option></select></label>
+<label>Break for<select id=fcb><option value=5>5 minutes</option><option value=10>10 minutes</option><option value=15>15 minutes</option></select></label>
+<label>Rounds<select id=fcr><option>1</option><option>2</option><option>3</option><option>4</option></select></label></div>
+<div class=row><button id=fcgo>Start</button><button id=fcp>Pause</button><button class=q id=fcx>Stop</button></div></details>
+<details>
+<summary>Countdowns</summary>
+<p>One per line, month first. Add the year for something that happens once.</p><textarea id=countdowns rows=4 aria-label="Countdowns, one per line" placeholder="Goa trip 3/14/2027"></textarea><button id=sendc>Save countdowns</button>
+<div id=cdl role=status style="margin-top:12px"></div>
+<p style="margin:8px 0 0">Birthdays and your special days join in by themselves 30 days before.</p></details>
+<details>
+<summary>Trash day</summary>
+<p id=tnext role=status></p>
+<div class=row style="margin-bottom:14px"><button id=tout>Bins are out</button><button class=q id=tlate></button></div>
+<label>Collection day<select id=tday><option value="">Not set</option><option value=0>Monday</option><option value=1>Tuesday</option><option value=2>Wednesday</option><option value=3>Thursday</option><option value=4>Friday</option><option value=5>Saturday</option><option value=6>Sunday</option></select></label>
+<div id=tbins></div><button id=sendb>Save trash day</button>
+<p style="margin:12px 0 0">Reminders run from 5 PM the evening before until 10 AM.</p></details>
+<details>
+<summary>Packages</summary>
+<div id=pkl></div>
+<p id=pkm role=status></p>
+<label>What is coming? Guests can see this.<input type=text id=pkn maxlength=30 placeholder="Dog food"></label>
+<label>Arrives<input type=date id=pkd></label><button id=pka>Add package</button></details>
+<details>
+<summary>Caltrain times</summary>
+<p id=trs role=status></p>
+<label>Your station<input type=text id=station maxlength=30></label>
+<label>Which way<select id=trains><option value=both>Both ways</option><option value=north>To San Francisco</option><option value=south>To San Jose</option></select></label><button id=sendtr>Save trains</button>
+<p style="margin:12px 0 0">Shows on weekday mornings from 6 to 10, and when it is nearly time to leave.</p></details>
+<details>
+<summary>Track a flight</summary><input type=text id=flight maxlength=8 aria-label="Flight number"><button id=sendf>Track flight</button></details></div>
+<div class=pane id=p-photos hidden>
+<details open>
+<summary>Your photos</summary>
+<p>Add photos and GIFs. The board mixes them in, and brings back old ones on the day they were taken.</p>
+<label class=file>Add photos or GIFs<input type=file id=up accept="image/*" multiple></label>
+<p id=upm role=status></p>
+<div class=t id=ph></div><button class=q id=phm style="margin-top:12px" hidden>Show all</button></details>
+<details id=findbox open>
+<summary>Today's GIF finds</summary>
+<p id=fm role=status></p>
+<div class=t id=fl></div>
+<div class=row style="margin:12px 0"><button id=look>Find some now</button></div>
+<label>Look for (one per line)<textarea id=topics rows=5></textarea></label><button id=sendq>Save topics</button>
+<p style="margin:12px 0 0">Powered by GIPHY</p></details></div>
+<div class=pane id=p-setup hidden>
+<details>
+<summary>Times and brightness</summary>
+<p>The morning show plays for half an hour after you wake up. At bedtime the board says good night and goes dark, unless music, guests or a match keep it up.</p>
+<label>Wake up, weekdays<input type=time id=wake></label>
+<label>Wake up, weekends<input type=time id=wake_weekend></label>
+<label>Bedtime<input type=time id=sleep></label>
+<label>Brightness<input type=range id=bright min=10 max=100 step=5 style="width:100%;height:44px"></label>
+<label class=s><input type=checkbox id=routine>Follow these times</label><button id=sendr>Save times</button>
+<div class=row style="margin-top:12px"><button class=q id=up1>I'm up</button><button class=q id=bed1>Good night</button></div>
+<p>Good night brings the wall back in the morning. Turn off, at the top, keeps it dark until you turn it on.</p></details>
+<details>
+<summary>People and birthdays</summary>
+<label>Who lives here (up to 4, one per line)<textarea id=family rows=3></textarea></label>
+<label>Birthdays, month first (one per line)<textarea id=birthdays rows=3 placeholder="Ana 3/14"></textarea></label><button id=sendh>Save</button></details>
+<details>
+<summary>Who's home</summary>
+<p>Open this page on your own phone, at home on Wi-Fi, and tap <b>This is my phone</b> next to your name. The living house then shows who is in. Only add your own phone.</p>
+<div id=who></div>
+<p id=whom role=status></p>
+<p class=n>Someone shows as out after about 20 minutes. Nothing is written down, and you can remove your phone here.</p></details>
+<details>
+<summary>Fun facts about you</summary><textarea id=facts rows=5 aria-label="Fun facts, one per line" placeholder="One per line"></textarea><button id=sendx>Save facts</button></details>
+<details>
+<summary>Tennis players you follow</summary>
+<p>Their matches always show. So do the big rounds.</p><textarea id=tennis rows=3 aria-label="Tennis players, one per line" placeholder="One surname per line"></textarea><button id=sendt>Save players</button></details>
+<details>
+<summary>Cricket teams you follow</summary>
+<p>Full names, like India, India Women or Mumbai Indians.</p><textarea id=cricket rows=3 aria-label="Cricket teams, one per line"></textarea><button id=sendk>Save teams</button></details>
+<details>
+<summary>Backup</summary>
+<p id=bks></p>
+<div class=row><button id=bkd>Save a backup</button>
+<label class=file>Bring one back<input type=file id=bku accept=".zip,application/zip"></label></div>
+<p id=bkm role=status style="margin:12px 0 0"></p>
+<p style="margin:12px 0 0">It holds your photos, names, dates and settings, so keep it private. Your PIN, passwords and keys are left out.</p></details>
+<details id=pxd>
+<summary>Pixoo health</summary>
+<p id=px role=status></p><button id=csv>Download the log (CSV)</button></details></div>
+<nav id=tabs><button data-t=scenes>Scenes</button><button data-t=party>Party</button><button data-t=plans>Plans</button><button data-t=photos>Photos</button><button data-t=setup>Setup</button></nav></div>
+</main><script>
+const $ = (i) => document.getElementById(i),
+  N = {
+    auto: 'Auto mix',
+    midnight: 'Counting down to midnight',
+    newyear: 'Happy New Year',
+    dates: 'Special days',
+    countdown: 'Countdowns',
+    trash: 'Trash day',
+    package: 'Packages',
+    memory: 'On this day',
+    recap: 'Year in review',
+    note: 'Love notes',
+    cricket: 'Cricket',
+    trains: 'Caltrain',
+    wifi: 'Wi-Fi code',
+    party: 'Party game',
+    storm: 'Emoji storm',
+    spin: 'Spinning wheel',
+    picked: 'Spinning wheel',
+    leave: 'Time to leave',
+    focus: 'Focus timer',
+    focusdone: 'Focus timer',
+    art: 'Album art',
+    match: 'Barca match',
+    f1: 'F1 weekend',
+    tennis: 'Tennis scores',
+    house: 'Living house',
+    sky: 'Planes overhead',
+    flight: 'My flight',
+    fun: 'Random scenes',
+    cities: 'Mumbai and London',
+    game: 'Mini game',
+    message: 'My message',
+    trippy: 'Trippy art',
+    facts: 'Fun facts',
+    photos: 'Camera roll',
+    guests: 'Guest wall',
+    clock: 'Clock',
+    scan: 'Guest QR code',
+    morning: 'Morning show',
+    goodnight: 'Good night',
+    off: 'Asleep',
+    goal: 'Goal!',
+    moment: 'Match moment',
+  };
+const G = [
+    ['Fun and art', ['fun', 'trippy', 'house', 'facts', 'game']],
+    ['Music and photos', ['art', 'photos', 'memory', 'guests']],
+    ['Today at home', ['morning', 'clock', 'dates', 'countdown', 'trash', 'package', 'recap']],
+    ['Sports', ['match', 'cricket', 'f1', 'tennis']],
+    ['Out and about', ['sky', 'flight', 'trains', 'cities']],
+    ['Messages', ['message', 'note', 'scan']],
+  ],
+  WHY = {
+    art: 'Plays when Spotify does',
+    photos: 'Add photos first',
+    memory: 'No photos from this day',
+    guests: 'No guest pictures yet',
+    dates: 'Not today',
+    countdown: 'Nothing to count down to',
+    trash: 'Not tonight',
+    package: 'Nothing on the way',
+    recap: "Comes on New Year's Eve",
+    match: 'No match today',
+    cricket: 'No match today',
+    f1: 'No race this weekend',
+    tennis: 'No matches today',
+    sky: 'No planes nearby',
+    flight: 'Not in the air',
+    trains: 'Weekday mornings',
+    message: 'Write one under Party',
+    note: 'No notes today',
+    morning: 'After you wake up',
+  };
+const pics = {};
+let gsay = '',
+  shad = '-';
+let all = 0;
+let why = '',
+  pin = '',
+  S,
+  had = '',
+  shots = '',
+  fhad = '-',
+  first = 1;
+try {
+  pin = localStorage.pin || '';
+} catch {}
+const call = async (u, b, raw, more) => {
+  const r = await fetch(u, {
+    method: b ? 'POST' : 'GET',
+    headers: { 'X-Pin': pin, ...more, ...(b && !raw ? { 'Content-Type': 'application/json' } : {}) },
+    body: raw ? b : b ? JSON.stringify(b) : undefined,
+  });
+  if (r.status === 403) {
+    try {
+      why = (await r.json()).say;
+    } catch {}
+    throw 'pin';
+  }
+  return r.json();
+};
+const el = (t, o, ...k) => {
+    const e = Object.assign(document.createElement(t), o);
+    e.append(...k);
+    return e;
+  },
+  set = (o) => call('/settings', o).then(tick);
+const show = () => {
+  $('now').textContent = [N[S.view] || 'Guest request', S.song && 'Playing ' + S.song, ...S.errors].filter(Boolean).join('. ');
+  $('im').src = '/frame.gif?' + Date.now();
+  $('auto').setAttribute('aria-pressed', S.mode === 'auto');
+  $('stay').hidden = S.mode === 'auto';
+  $('stayt').textContent = 'Staying on ' + N[S.mode];
+  if (![...$('every').options].some((o) => +o.value === S.every))
+    $('every').append(el('option', { value: S.every, textContent: S.every + ' seconds' }));
+  if (document.activeElement !== $('every')) $('every').value = S.every;
+  for (const d of $('groups').children) {
+    let on = 0,
+      all = 0;
+    for (const w of d.querySelectorAll('.sc')) {
+      const k = w.dataset.k,
+        b = w.querySelector('button'),
+        here = S.mode === k;
+      all++;
+      on += !S.off.includes(k);
+      b.setAttribute('aria-pressed', here);
+      b.textContent = here ? 'On' : 'Show';
+      w.querySelector('small').textContent =
+        S.ready.includes(k) || S.off.includes(k)
+          ? ''
+          : k === 'trains' && !S.can_train
+            ? 'Needs a free 511 key'
+            : WHY[k] || 'Nothing to show right now';
+      w.querySelector('input').checked = !S.off.includes(k);
+    }
+    d.querySelector('i').textContent = on + ' of ' + all + ' in the mix';
+  }
+  const H = S.health,
+    dur = (t) => (t < 90 ? 'a minute' : t < 5400 ? Math.round(t / 60) + ' minutes' : Math.round(t / 3600) + ' hours');
+  const fam = JSON.stringify([S.family, S.phones]);
+  if ($('who').dataset.v !== fam) {
+    $('who').dataset.v = fam;
+    $('who').replaceChildren(
+      ...(S.family.length
+        ? S.family.map((n) => {
+            const has = n in S.phones,
+              b = el('button', {
+                textContent: has ? 'Remove' : 'This is my phone',
+                ariaLabel: (has ? 'Remove the phone of ' : 'This is the phone of ') + n,
+              });
+            b.dataset.n = n;
+            b.dataset.on = has ? 0 : 1;
+            if (has) b.className = 'q';
+            return el(
+              'div',
+              { className: 'sc' },
+              el('div', {}, el('b', { textContent: n }), el('small', { textContent: has ? (S.phones[n] ? 'Home' : 'Out') : 'No phone added' })),
+              b,
+            );
+          })
+        : [el('p', { textContent: 'First save your names under People and birthdays.' })]),
+    );
+  }
+  $('rest').hidden = !H.still_until;
+  $('rest').textContent =
+    'The Pixoo restarted or lost Wi-Fi, so everything is still for now. Moving scenes come back at ' +
+    new Date(H.still_until * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) +
+    '.';
+  $('px').textContent =
+    !H.up && !H.falls
+      ? 'Not connected yet.'
+      : (H.up ? 'Connected for ' + dur(H.up) + '. ' : 'Not answering right now. ') +
+        (H.falls
+          ? 'It went away ' +
+            H.falls +
+            (H.falls > 1 ? ' times' : ' time') +
+            ' in the last day. The last time, at ' +
+            new Date(H.last[0] * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) +
+            ', it ' +
+            H.last[1] +
+            '.'
+          : 'No restarts in the last day.') +
+        (H.care ? ' The wall is taking it slower and dimmer for a while.' : '');
+  $('addr').textContent = S.address;
+  $('inside').textContent = S.inside.join(', ') || 'nobody yet';
+  const ids = S.pending.map((p) => p.id).join();
+  if (ids !== had) {
+    had = ids;
+    $('ask').hidden = !ids;
+    $('pend').replaceChildren(
+      ...S.pending.map((p) => {
+        const box = el('div', { style: 'margin-bottom:16px' }, el('p', { textContent: p.text ? p.name + ': ' + p.text : 'From ' + p.name }));
+        if (p.image) {
+          const c = el('canvas', { width: 96, height: 96, style: 'width:192px;margin-bottom:10px' }),
+            g = c.getContext('2d'),
+            d = g.createImageData(96, 96),
+            b = atob(p.image);
+          for (let i = 0, j = 0; i < b.length; i += 3) {
+            d.data[j++] = b.charCodeAt(i);
+            d.data[j++] = b.charCodeAt(i + 1);
+            d.data[j++] = b.charCodeAt(i + 2);
+            d.data[j++] = 255;
+          }
+          g.putImageData(d, 0, 0);
+          box.append(c);
+        }
+        const ok = (v) => () => call('/review', { id: p.id, ok: v }).then(tick);
+        box.append(
+          el(
+            'div',
+            { className: 'row' },
+            el('button', { textContent: 'Put it up', onclick: ok(true) }),
+            el('button', { textContent: 'No thanks', className: 'q', onclick: ok(false) }),
+          ),
+        );
+        return box;
+      }),
+    );
+  }
+  $('pow1').textContent = S.dark ? 'Turn on' : 'Turn off';
+  const sk = S.photos.join() + JSON.stringify(S.taken) + all;
+  if (sk !== shots) {
+    shots = sk;
+    const L = [...S.photos].reverse();
+    $('phm').hidden = all || L.length <= 12;
+    $('phm').textContent = 'Show all ' + L.length;
+    $('ph').replaceChildren(
+      ...L.slice(0, all ? 999 : 12).map((n) => {
+        const im = el('img', { alt: 'Saved picture' });
+        pics[n] ??= fetch('/media/' + n, { headers: { 'X-Pin': pin } })
+          .then((r) => r.blob())
+          .then((b) => URL.createObjectURL(b));
+        pics[n].then((u) => (im.src = u));
+        return el(
+          'div',
+          {},
+          im,
+          el('input', {
+            type: 'date',
+            value: S.taken[n] || '',
+            ariaLabel: 'Date taken',
+            className: 'd',
+            onchange: (e) => call('/taken', { name: n, day: e.target.value }).then(tick),
+          }),
+          el('button', { textContent: 'Remove', className: 'q', onclick: () => call('/unphoto', { name: n }).then(tick) }),
+        );
+      }),
+    );
+  }
+  for (const k of ['guests', 'approve', 'routine', 'moves']) $(k).checked = S[k];
+  $('lp').hidden = !S.slow;
+  $('lvl').replaceChildren(
+    ...S.leaving.map((p) => {
+      const on = S.alert && S.alert.id === p.id,
+        d = new Date(p.day + 'T12:00'),
+        when =
+          p.repeat === 'weekdays'
+            ? 'weekdays'
+            : p.repeat === 'weekly'
+              ? 'every ' + d.toLocaleDateString('en-US', { weekday: 'long' })
+              : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
+        m = ((t) => (t + 1440) % 1440)(+p.time.slice(0, 2) * 60 + +p.time.slice(3) - p.travel),
+        clk = (t) => ((((t / 60) | 0) + 11) % 12) + 1 + ':' + String(t % 60).padStart(2, '0') + (t < 720 ? ' AM' : ' PM');
+      return el(
+        'div',
+        { style: 'margin-bottom:14px' },
+        el('p', {
+          textContent:
+            p.name + ', ' + when + ': leave at ' + clk(m) + (on ? (S.alert.left > 0 ? '. ' + S.alert.left + ' min to go!' : '. Time to go!') : ''),
+          style: 'margin:0 0 6px;font-weight:700',
+        }),
+        el(
+          'div',
+          { className: 'row' },
+          ...(on ? [el('button', { textContent: "We're on our way", onclick: () => lv({ id: p.id, gone: true }) })] : []),
+          el('button', { textContent: 'Remove', className: 'q', onclick: () => lv({ id: p.id }) }),
+        ),
+      );
+    }),
+  );
+  const g = S.party;
+  $('gn').hidden = !!g;
+  $('gb').hidden = !g;
+  $('gc').hidden = $('gk').hidden = !g || g.kind !== 'draw';
+  if (g) $('ge').textContent = g.kind === 'draw' ? 'Close the drawing board' : g.done ? 'Next' : 'Show the answer';
+  if (!gsay)
+    $('gs').textContent = !g
+      ? 'Pick a question or open the drawing board.'
+      : g.kind === 'draw'
+        ? 'The drawing board is open.'
+        : (g.kind === 'truths' ? (g.name || 'A guest') + ', two truths and a lie: ' : g.question + ' ') +
+          g.options.map((o, n) => o + ' ' + g.counts[n]).join(', ') +
+          (S.waiting ? '. ' + S.waiting + ' more waiting.' : '');
+  if (S.spins.join() !== shad) {
+    shad = S.spins.join();
+    $('wb').replaceChildren(
+      ...S.spins.map((n) =>
+        el('button', {
+          textContent: 'Spin: ' + n,
+          onclick: () =>
+            call('/spin', { name: n }).then(async (r) => {
+              await tick();
+              $('wm').textContent = r.say || '';
+            }),
+        }),
+      ),
+    );
+  }
+  if (S.badwheels.length) $('wm').textContent = 'I could not read "' + S.badwheels[0] + '". Try: Dinner: Tacos, Dosa';
+  $('nl').replaceChildren(
+    ...S.notes.map((n) =>
+      el(
+        'div',
+        { style: 'margin-bottom:14px' },
+        el('p', {
+          textContent:
+            (n.shown
+              ? 'On the wall today: '
+              : new Date(n.at * 1000).toLocaleString('en-US', {
+                  weekday: 'short',
+                  month: 'short',
+                  day: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit',
+                }) + ': ') + n.text,
+          style: 'margin:0 0 6px;font-weight:700',
+        }),
+        el('button', { textContent: 'Remove', className: 'q', onclick: () => nt({ id: n.id }) }),
+      ),
+    ),
+  );
+  $('wfc').hidden = !S.wifi;
+  $('wfb').hidden = !S.wifi;
+  if (!S.wifi) $('wfm').textContent = 'To add a Wi-Fi code, run setup on the Pi.';
+  $('trs').textContent = !S.can_train
+    ? 'Add a free 511.org key by running setup on the Pi.'
+    : S.coming.length
+      ? 'Next: ' +
+        S.coming
+          .map(
+            (t) =>
+              new Date(t.at * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) +
+              (t.north ? ' to SF' : ' to San Jose') +
+              (t.late > 2 ? ' (' + t.late + ' min late)' : ''),
+          )
+          .join(', ')
+      : 'No trains to show right now.';
+  $('bks').textContent = S.backed_up
+    ? 'Last saved ' +
+      new Date(S.backed_up + 'T12:00').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) +
+      '.'
+    : 'Nothing saved yet. The Pi has the only copy of your photos.';
+  const F = S.focus;
+  $('fcs').textContent = !F
+    ? 'A plant grows on the wall while you work. Guests wait for the break.'
+    : (F.paused ? 'Paused. ' : F.phase === 'focus' ? 'Focusing. ' : 'On a break. ') +
+      F.left +
+      ' min left, round ' +
+      F.round +
+      ' of ' +
+      F.rounds +
+      '.';
+  $('fcset').hidden = $('fcgo').hidden = !!F;
+  $('fcp').hidden = $('fcx').hidden = !F;
+  $('fcp').textContent = F && F.paused ? 'Resume' : 'Pause';
+  const T = S.trash;
+  $('tnext').textContent = T.next
+    ? 'Next: ' + T.next + (T.out ? '. Bins are out, nice.' : '')
+    : T.day === null
+      ? 'Pick your collection day below.'
+      : 'No bins picked yet.';
+  $('tout').hidden = $('tlate').hidden = !T.next;
+  $('tout').textContent = T.out ? 'Bins are not out yet' : 'Bins are out';
+  $('tlate').textContent = T.later ? 'Back to the usual day' : 'Holiday week: a day later';
+  $('pkl').replaceChildren(
+    ...S.packages.map((p) =>
+      el(
+        'div',
+        { style: 'margin-bottom:14px' },
+        el('p', {
+          textContent:
+            p.name +
+            (p.here
+              ? ' is at the door'
+              : ', ' + new Date(p.day + 'T12:00').toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })),
+          style: 'margin:0 0 6px;font-weight:700',
+        }),
+        el(
+          'div',
+          { className: 'row' },
+          ...(p.here ? [] : [el('button', { textContent: "It's here", onclick: () => pk({ id: p.id, here: true }) })]),
+          el('button', { textContent: p.here ? 'Brought it in' : 'Remove', className: p.here ? '' : 'q', onclick: () => pk({ id: p.id }) }),
+        ),
+      ),
+    ),
+  );
+  $('cdl').replaceChildren(
+    ...S.counting.map(([n, d]) => el('div', { textContent: n + ': ' + (d > 1 ? d + ' days' : d ? 'tomorrow' : 'today') })),
+    ...S.passed.map((n) => el('div', { textContent: n + ': already passed' })),
+    ...S.unread.map((n) => el('b', { textContent: 'I could not read "' + n + '". Try: Goa trip 3/14/2027', style: 'display:block' })),
+  );
+  $('look').disabled = S.finding || !S.can_find;
+  $('fm').textContent = !S.can_find
+    ? 'Add a GIPHY key by running setup on the Pi.'
+    : S.finding
+      ? 'Looking for new ones. This can take a few minutes.'
+      : S.finds.length
+        ? 'Pick the ones you like. The rest disappear by themselves.'
+        : 'Nothing waiting. New ones arrive each night.';
+  const fk = S.finds.map((f) => f.name).join();
+  if (fk !== fhad) {
+    fhad = fk;
+    $('fl').replaceChildren(
+      ...S.finds.map((f) => {
+        const im = el('img', { alt: f.about });
+        fetch('/finds/' + f.name, { headers: { 'X-Pin': pin } })
+          .then((r) => r.blob())
+          .then((b) => (im.src = URL.createObjectURL(b)));
+        const go = (ok) => () =>
+          call('/find', { name: f.name, ok }).then((r) => {
+            tick().then(() => {
+              if (r.say) $('fm').textContent = r.say;
+            });
+          });
+        return el(
+          'div',
+          {},
+          im,
+          el('button', { textContent: 'Add it', onclick: go(true) }),
+          el('button', { textContent: 'No', className: 'q', onclick: go(false) }),
+        );
+      }),
+    );
+  }
+  if (first) {
+    $('pkd').value = $('lvd').value = S.today;
+    $('tday').value = T.day ?? '';
+    for (const k in BN) $('b-' + k).value = T.day === null ? 'weekly' : T.bins[k] || '';
+    for (const k of ['station', 'trains', 'message', 'flight', 'wake', 'wake_weekend', 'sleep', 'bright']) $(k).value = S[k];
+    $('facts').value = S.house_facts.join('\\n');
+    for (const k of ['family', 'birthdays', 'countdowns', 'tennis', 'cricket', 'wheels', 'topics']) $(k).value = S[k].join('\\n');
+    const known = G.flatMap((g) => g[1]),
+      rest = S.scenes.filter((k) => !known.includes(k));
+    $('groups').replaceChildren(
+      ...G.concat(rest.length ? [['More', rest]] : []).map(([t, ks]) =>
+        el(
+          'details',
+          {},
+          el('summary', {}, t, el('i')),
+          ...ks
+            .filter((k) => S.scenes.includes(k))
+            .map((k) => {
+              const w = el(
+                'div',
+                { className: 'sc' },
+                el('div', {}, el('b', { textContent: N[k] }), el('small')),
+                el('button', { onclick: () => set({ mode: S.mode === k ? 'auto' : k }), ariaLabel: 'Show ' + N[k] }),
+                el('input', {
+                  type: 'checkbox',
+                  className: 'sw',
+                  id: 'x-' + k,
+                  ariaLabel: N[k] + ' in the auto mix',
+                  onchange: (e) => {
+                    S.off = e.target.checked ? S.off.filter((q) => q !== k) : [...S.off, k];
+                    set({ off: S.off });
+                  },
+                }),
+              );
+              w.dataset.k = k;
+              return w;
+            }),
+        ),
+      ),
+    );
+    first = 0;
+    return show();
+  }
+};
+const tick = async () => {
+  try {
+    S = await call('/status');
+    $('lock').hidden = true;
+    $('app').hidden = false;
+    show();
+  } catch (e) {
+    if (e === 'pin') {
+      $('lock').hidden = false;
+      $('app').hidden = true;
+      return false;
+    }
+    $('now').textContent = 'The Pi is not answering.';
+  }
+  return true;
+};
+$('lock').onsubmit = async (e) => {
+  e.preventDefault();
+  pin = $('pin').value;
+  if (await tick()) {
+    try {
+      localStorage.pin = pin;
+    } catch {}
+  } else $('bad').textContent = why.startsWith('Too') ? why : 'That PIN is not right.';
+};
+const lv = (o) =>
+  call('/leave', o).then(async (r) => {
+    await tick();
+    $('lvm').textContent = r.say || '';
+    return r.ok;
+  });
+$('lva').onclick = () =>
+  lv({
+    name: $('lvn').value,
+    day: $('lvd').value,
+    time: $('lvt').value,
+    travel: $('lvg').value === '' ? null : +$('lvg').value,
+    repeat: $('lvr').value,
+  }).then((ok) => {
+    if (ok) $('lvn').value = '';
+  });
+const fc = (o) => call('/focus', o).then(tick);
+$('fcgo').onclick = () => fc({ do: 'start', name: $('fcn').value, work: +$('fcw').value, rest: +$('fcb').value, rounds: +$('fcr').value });
+$('fcp').onclick = () => fc({ do: S.focus.paused ? 'resume' : 'pause' });
+$('fcx').onclick = () => fc({ do: 'stop' });
+$('phm').onclick = () => {
+  all = 1;
+  show();
+};
+const nt = (o) =>
+  call('/note', o).then(async (r) => {
+    await tick();
+    $('nm').textContent = r.say || '';
+    return r.ok;
+  });
+$('na').onclick = () =>
+  nt({ text: $('nt').value, name: $('nf').value, day: $('nd').value, time: $('nh').value }).then((ok) => {
+    if (ok) $('nt').value = $('nd').value = $('nh').value = '';
+  });
+const IB = [
+    ['Biryani or tacos?', 'Biryani, Tacos'],
+    ['Best movie snack?', 'Popcorn, Nachos, Samosa, Candy'],
+    ['Beach or mountains?', 'Beach, Mountains'],
+    ['Best superpower?', 'Flying, Invisible, Time travel, Mind reading'],
+    ['Who is the best dancer here?', 'You, Me, The dog'],
+    ['Morning or night person?', 'Morning, Night'],
+    ['Next song?', 'Bollywood, Hip hop, Pop, Rock'],
+    ['Does pineapple go on pizza?', 'Yes, Never'],
+    ['Chai or coffee?', 'Chai, Coffee'],
+    ['One more drink?', 'Yes!, Water please'],
+  ],
+  gm = (o) =>
+    call('/party', o).then(async (r) => {
+      gsay = r.say || '';
+      await tick();
+      if (gsay) $('gs').textContent = gsay;
+      setTimeout(() => (gsay = ''), 5000);
+    });
+$('gq').replaceChildren(
+  ...IB.map(([q], n) => el('option', { value: n, textContent: q })),
+  el('option', { value: '', textContent: 'My own question' }),
+);
+$('gq').onchange = () => {
+  const q = IB[$('gq').value] || ['', ''];
+  $('gt').value = q[0];
+  $('ga').value = q[1];
+};
+$('gq').onchange();
+$('gp').onclick = () => gm({ do: 'poll', question: $('gt').value, options: $('ga').value.split(',') });
+$('gd').onclick = () => gm({ do: 'draw' });
+$('ge').onclick = () => gm({ do: 'end' });
+$('gc').onclick = () => gm({ do: 'clear' });
+$('gk').onclick = () => gm({ do: 'keep' });
+$('sendw').onclick = () => {
+  $('wm').textContent = '';
+  set({ wheels: $('wheels').value.split('\\n') });
+};
+$('sendk').onclick = () => set({ cricket: $('cricket').value.split('\\n') });
+$('wfb').onclick = () =>
+  call('/wifi', { show: true }).then(async (r) => {
+    await tick();
+    $('wfm').textContent = r.say || '';
+  });
+$('sendtr').onclick = () => set({ station: $('station').value, trains: $('trains').value });
+$('csv').onclick = async () => {
+  try {
+    const r = await fetch('/log.csv', { headers: { 'X-Pin': pin } });
+    if (!r.ok) throw 0;
+    const l = el('a', { href: URL.createObjectURL(await r.blob()), download: 'wall-log.csv' });
+    l.click();
+    setTimeout(() => URL.revokeObjectURL(l.href), 60000);
+  } catch {
+    $('px').textContent = 'The log could not be fetched. Try again.';
+  }
+};
+$('bkd').onclick = async () => {
+  $('bkd').disabled = true;
+  $('bkm').textContent = 'Packing. This can take a minute.';
+  try {
+    const r = await fetch('/backup', { headers: { 'X-Pin': pin } });
+    if (!r.ok) throw 0;
+    const u = URL.createObjectURL(await r.blob());
+    el('a', { href: u, download: 'party-wall-' + S.today + '.zip' }).click();
+    setTimeout(() => URL.revokeObjectURL(u), 60000);
+    $('bkm').textContent = 'Done. Look in your downloads.';
+  } catch {
+    $('bkm').textContent = 'That did not work. Try again.';
+  }
+  $('bkd').disabled = false;
+  tick();
+};
+$('bku').onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f || !confirm('Replace the settings here with the ones in this backup? Photos here are kept.')) return;
+  $('bkm').textContent = 'Bringing it back. This can take a few minutes.';
+  try {
+    const r = await call('/restore', f, true);
+    if (r.ok) first = 1;
+    await tick();
+    $('bkm').textContent = r.say;
+  } catch {
+    $('bkm').textContent = 'That did not work. Try again.';
+  }
+};
+const BN = { trash: 'Trash', recycling: 'Recycling', compost: 'Compost' };
+$('tbins').replaceChildren(
+  ...Object.entries(BN).map(([k, n]) =>
+    el(
+      'label',
+      { textContent: n },
+      el(
+        'select',
+        { id: 'b-' + k },
+        ...[
+          ['weekly', 'Every week'],
+          ['now', 'Every 2 weeks, from this one'],
+          ['next', 'Every 2 weeks, from the next'],
+          ['', 'Never'],
+        ].map(([v, t]) => el('option', { value: v, textContent: t })),
+      ),
+    ),
+  ),
+);
+$('sendb').onclick = () =>
+  set({ trash_day: $('tday').value === '' ? null : +$('tday').value, bins: Object.fromEntries(Object.keys(BN).map((k) => [k, $('b-' + k).value])) });
+$('tout').onclick = () => set({ trash_out: !S.trash.out });
+$('tlate').onclick = () => set({ trash_later: !S.trash.later });
+const pk = (o) =>
+  call('/package', o).then(async (r) => {
+    await tick();
+    $('pkm').textContent = r.say || '';
+    return r.ok;
+  });
+$('pka').onclick = () =>
+  pk({ name: $('pkn').value, day: $('pkd').value }).then((ok) => {
+    if (ok) $('pkn').value = '';
+  });
+$('sendc').onclick = () => set({ countdowns: $('countdowns').value.split('\\n') });
+$('who').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (b)
+    call('/mine', { name: b.dataset.n, on: b.dataset.on === '1' })
+      .then((a) => {
+        $('whom').textContent = a.say || 'Done!';
+        setTimeout(tick, 300);
+      })
+      .catch(() => ($('whom').textContent = 'That did not work. Try again.'));
+};
+$('sendh').onclick = () => set({ family: $('family').value.split('\\n'), birthdays: $('birthdays').value.split('\\n') });
+$('sendr').onclick = () => set({ wake: $('wake').value, wake_weekend: $('wake_weekend').value, sleep: $('sleep').value, bright: +$('bright').value });
+$('up1').onclick = () => set({ up: true });
+$('bed1').onclick = () => set({ bed: true });
+$('pow1').onclick = () => set({ power: !!S.dark });
+$('look').onclick = () => call('/find', { look: true }).then(() => setTimeout(tick, 600));
+$('sendq').onclick = () => set({ topics: $('topics').value.split('\\n') });
+$('sendt').onclick = () => set({ tennis: $('tennis').value.split('\\n') });
+$('bye').onclick = () => set({ goodbye: true });
+$('every').onchange = () => set({ every: +$('every').value });
+$('auto').onclick = $('back').onclick = () => set({ mode: 'auto' });
+const tab = (t) => {
+  for (const p of document.querySelectorAll('.pane')) p.hidden = p.id !== 'p-' + t;
+  for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.t === t);
+  try {
+    localStorage.tab = t;
+  } catch {}
+};
+for (const b of $('tabs').children)
+  b.onclick = () => {
+    tab(b.dataset.t);
+    scrollTo(0, b.dataset.t === 'scenes' ? 0 : $('top').offsetTop);
+  };
+let t0;
+try {
+  t0 = localStorage.tab;
+} catch {}
+tab($('p-' + t0) ? t0 : 'scenes');
+$('scanb').onclick = () => set({ mode: 'scan' });
+$('skip').onclick = () => set({ skip: true });
+$('sendm').onclick = () => set({ message: $('message').value });
+$('sendf').onclick = () => set({ flight: $('flight').value, mode: 'flight' });
+$('sendx').onclick = () => set({ house_facts: $('facts').value.split('\\n') });
+$('clear').onclick = () => set({ reset_scores: true });
+for (const k of ['guests', 'approve', 'routine', 'moves']) $(k).onchange = (e) => set({ [k]: e.target.checked });
+const shrink = (f) =>
+  new Promise((ok, no) => {
+    const m = new Image(),
+      u = URL.createObjectURL(f);
+    m.onload = () => {
+      const k = Math.min(m.width, m.height),
+        c = el('canvas', { width: 192, height: 192 }),
+        g = c.getContext('2d');
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(m, (m.width - k) / 2, (m.height - k) / 2, k, k, 0, 0, 192, 192);
+      URL.revokeObjectURL(u);
+      c.toBlob(ok, 'image/jpeg', 0.92);
+    };
+    m.onerror = no;
+    m.src = u;
+  });
 // The date is written inside the photo, as 2024:08:16 10:30:00.
-const takenOn=async f=>{const s=new TextDecoder('latin1').decode(await f.arrayBuffer()),d=[...s.matchAll(/((?:19|20)\\d\\d):([01]\\d):([0-3]\\d) [0-2]\\d:[0-5]\\d:/g)].map(m=>m[1]+'-'+m[2]+'-'+m[3]).sort();return d[0]||''};
-$('up').onchange=async e=>{const fs=[...e.target.files];let n=0,bad='';for(const f of fs){$('upm').textContent=`Adding ${n+1} of ${fs.length}`;try{const r=await call('/photo',f.type==='image/gif'?f:await shrink(f),true,{'X-Taken':await takenOn(f).catch(()=>'')});if(r.ok)n++;else bad=r.say}catch{bad='Some files could not be opened.'}}$('upm').textContent=`Added ${n}. ${bad}`;e.target.value='';tick()};
-tick().then(ok=>setInterval(()=>{if(!$('app').hidden&&!document.hidden)tick()},4000));
+const takenOn = async (f) => {
+  const s = new TextDecoder('latin1').decode(await f.arrayBuffer()),
+    d = [...s.matchAll(/((?:19|20)\\d\\d):([01]\\d):([0-3]\\d) [0-2]\\d:[0-5]\\d:/g)].map((m) => m[1] + '-' + m[2] + '-' + m[3]).sort();
+  return d[0] || '';
+};
+$('up').onchange = async (e) => {
+  const fs = [...e.target.files];
+  let n = 0,
+    bad = '';
+  for (const f of fs) {
+    $('upm').textContent = `Adding ${n + 1} of ${fs.length}`;
+    try {
+      const r = await call('/photo', f.type === 'image/gif' ? f : await shrink(f), true, { 'X-Taken': await takenOn(f).catch(() => '') });
+      if (r.ok) n++;
+      else bad = r.say;
+    } catch {
+      bad = 'Some files could not be opened.';
+    }
+  }
+  $('upm').textContent = `Added ${n}. ${bad}`;
+  e.target.value = '';
+  tick();
+};
+tick().then((ok) =>
+  setInterval(() => {
+    if (!$('app').hidden && !document.hidden) tick();
+  }, 4000),
+);
 </script>"""
 
 
@@ -7973,13 +9643,56 @@ tick().then(ok=>setInterval(()=>{if(!$('app').hidden&&!document.hidden)tick()},4
 CARD = """<!DOCTYPE html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Scan me</title><style>""" + STYLE + """
 #card{text-align:center;padding:28px 20px}#card img{width:100%;max-width:340px;margin:18px auto;background:#fff}#card p{margin:0}.two{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px;font-weight:700}#card .two img{margin:8px auto}
 @media print{body{background:#fff}nav{display:none!important}main{padding:0;max-width:none}#card{width:100mm;margin:0 auto;border:1.2mm solid #3a1c5c;break-inside:avoid;background:#fff}#card img{width:70mm}#card .two img{width:100%}}</style>
-<main><nav class=row><button id=guest>Guest</button><button id=host>Host</button><button id=both hidden>Guest + Wi-Fi</button></nav>
-<section id=card><h1 id=t></h1><p id=s></p><img id=q alt=""><div id=two class=two hidden><div>1. Join the Wi-Fi<img id=q1 alt="Wi-Fi QR code"></div><div>2. Open the wall<img src="/qr/guest.png" alt="Guest page QR code"></div></div><p id=w></p></section>
-<nav class=row><button id=pr>Print this card</button><a class=file href="/">Back to controls</a></nav></main><script>
-const $=i=>document.getElementById(i),T={guest:['Put it on our wall!','Scan to send a picture, say hi or play the game.','Join our Wi-Fi first.'],host:['Host controls','Scan to run the wall.','You need the host PIN the first time. Works on the house Wi-Fi.'],both:['Put it on our wall!','Send a picture, say hi or play along.','Point your camera at each code, in order.']};
-const show=()=>{const h=location.hash.slice(1),k=T[h]&&(h!=='both'||!$('both').hidden)?h:'guest';$('two').hidden=k!=='both';$('q').hidden=k==='both';[$('t').textContent,$('s').textContent,$('w').textContent]=T[k];if(k!=='both')$('q').src='/qr/'+k+'.png';$('q').alt='QR code for the '+k+' page';for(const b of ['guest','host','both'])$(b).setAttribute('aria-pressed',b===k)};
-for(const b of ['guest','host','both'])$(b).onclick=()=>{location.replace('#'+b)};onhashchange=show;show();$('pr').onclick=()=>print();
-let pin='';try{pin=localStorage.pin||''}catch{}if(pin)fetch('/qr/wifi.png',{headers:{'X-Pin':pin}}).then(r=>r.ok?r.blob():null).then(b=>{if(b){$('q1').src=URL.createObjectURL(b);$('both').hidden=false;show()}}).catch(()=>{});
+<main>
+<nav class=row><button id=guest>Guest</button><button id=host>Host</button><button id=both hidden>Guest + Wi-Fi</button></nav>
+<section id=card>
+<h1 id=t></h1>
+<p id=s></p><img id=q alt="">
+<div id=two class=two hidden>
+<div>1. Join the Wi-Fi<img id=q1 alt="Wi-Fi QR code"></div>
+<div>2. Open the wall<img src="/qr/guest.png" alt="Guest page QR code"></div></div>
+<p id=w></p>
+</section>
+<nav class=row><button id=pr>Print this card</button><a class=file href="/">Back to controls</a></nav>
+</main><script>
+const $ = (i) => document.getElementById(i),
+  T = {
+    guest: ['Put it on our wall!', 'Scan to send a picture, say hi or play the game.', 'Join our Wi-Fi first.'],
+    host: ['Host controls', 'Scan to run the wall.', 'You need the host PIN the first time. Works on the house Wi-Fi.'],
+    both: ['Put it on our wall!', 'Send a picture, say hi or play along.', 'Point your camera at each code, in order.'],
+  };
+const show = () => {
+  const h = location.hash.slice(1),
+    k = T[h] && (h !== 'both' || !$('both').hidden) ? h : 'guest';
+  $('two').hidden = k !== 'both';
+  $('q').hidden = k === 'both';
+  [$('t').textContent, $('s').textContent, $('w').textContent] = T[k];
+  if (k !== 'both') $('q').src = '/qr/' + k + '.png';
+  $('q').alt = 'QR code for the ' + k + ' page';
+  for (const b of ['guest', 'host', 'both']) $(b).setAttribute('aria-pressed', b === k);
+};
+for (const b of ['guest', 'host', 'both'])
+  $(b).onclick = () => {
+    location.replace('#' + b);
+  };
+onhashchange = show;
+show();
+$('pr').onclick = () => print();
+let pin = '';
+try {
+  pin = localStorage.pin || '';
+} catch {}
+if (pin)
+  fetch('/qr/wifi.png', { headers: { 'X-Pin': pin } })
+    .then((r) => (r.ok ? r.blob() : null))
+    .then((b) => {
+      if (b) {
+        $('q1').src = URL.createObjectURL(b);
+        $('both').hidden = false;
+        show();
+      }
+    })
+    .catch(() => {});
 </script>"""
 
 
@@ -8021,6 +9734,7 @@ class Server(ThreadingHTTPServer):
             super().handle_error(request, client_address)  # a phone that left halfway is not worth a word
 
     def process_request(self, request, client_address):
+        """Let a visitor in if there is room."""
         if not self.room.acquire(blocking=False):
             return self.shutdown_request(request)
         try:
@@ -8030,6 +9744,7 @@ class Server(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request, client_address):
+        """Serve a visitor, and make room again."""
         try:
             super().process_request_thread(request, client_address)
         finally:
@@ -8043,6 +9758,7 @@ def our_name(host):
 
 
 def handler(board):
+    """The web server's rules for one board."""
     door, moving, made = Door(), threading.Lock(), {"of": None, "gif": b""}
 
     class H(BaseHTTPRequestHandler):
@@ -8247,6 +9963,7 @@ def handler(board):
 
 # ---------- commands ----------
 def connect_spotify(cfg):
+    """Sign in to Spotify, once."""
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     state = secrets.token_urlsafe(16)
@@ -8268,6 +9985,7 @@ def connect_spotify(cfg):
 
 
 def setup():
+    """Ask for everything the wall needs. Enter keeps what is there."""
     cfg = load()
     if input("Look for your Pixoo? This asks Divoom's website, so set it up in their app first (y/n): ").strip().lower().startswith("y"):
         try:
@@ -8334,6 +10052,7 @@ def setup():
 
 
 def service():
+    """Print what the Pi needs to start the wall by itself."""
     print(f"""[Unit]
 Description=Matrix board
 Wants=network-online.target
@@ -8360,6 +10079,7 @@ def own_ip():
 
 
 def run():
+    """Start the wall: the web server and one thread for each service."""
     cfg = load()
     if liven(cfg):
         save(cfg)
