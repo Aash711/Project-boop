@@ -747,6 +747,25 @@ class T(unittest.TestCase):
         """Words are cut out once, and look the same as when they were written dot by dot."""
         im,d=B.blank(); B.write(d,"Ab1",2,3,(9,8,7),2); at=lambda x,y:im.getpixel((x,y)); s.assertEqual(at(2,3)==(9,8,7),B.GLYPHS["A"][0] in "4567"); dots=sum(bin(int(c)).count("1") for ch in "AB1" for c in B.GLYPHS[ch])
         s.assertEqual(sum(p==(9,8,7) for p in im.getdata()),dots*4); s.assertIs(B.stencil("AB1",2),B.stencil("AB1",2)); B.write(d,"",0,0,(1,1,1)); B.write(d,7,0,0,(1,1,1))
+    def test_in_words(s):
+        """The host page never shows technical words, and no answer is tried again soon, but not for ever at that pace."""
+        slow=urllib.error.URLError("_ssl.c:1012: The handshake operation timed out")
+        for name in B.WHO:
+            for e in (slow,TimeoutError("timed out"),B.http.client.RemoteDisconnected("x"),KeyError("current"),ValueError("Expecting value: line 1"),TypeError("NoneType")):
+                said=B.in_words(name,e); s.assertNotRegex(said,"[<>_]|Error|None|line|timed|current"); s.assertTrue(said.startswith(B.WHO[name]))
+        s.assertEqual(B.in_words("weather",RuntimeError("Weather answered 429")),"Weather answered 429")
+        class Done(BaseException): pass
+        def go(results,retry=300):
+            naps,left,log=[],list(results),[]
+            def look():
+                if not left: raise Done
+                x=left.pop(0)
+                if isinstance(x,Exception): raise x
+                s.b.weather.error=""; return x
+            with mock.patch.object(B.time,"sleep",naps.append),mock.patch.object(B.LOG,"say",lambda *a,**k:log.append(a)),s.assertRaises(Done): s.b.keep_asking("weather",s.b.weather,look,retry)
+            return naps,log
+        naps,log=go([slow]*6+[900,slow]); s.assertEqual(naps,[30,60,120,240,300,300,900,30]); s.assertIn("handshake",log[0][1]); s.assertIn("did not answer",s.b.weather.error)
+        s.assertEqual(go([RuntimeError("Weather answered 429"),KeyError("x"),900])[0],[300,300,900]); s.assertEqual(s.b.weather.error,"")
     def test_cricket_names(s):
         """Women's teams end in -W in the feed, which does not fit twice."""
         c=lambda i,n,a:{"id":i,"displayName":n,"abbreviation":a,"color":"050ceb"}; e={"id":"1","status":"pre","date":"2026-12-30T16:00Z","eventType":"T20","summary":"x","competitors":[c(1,"South Africa Women","SA-W"),c(2,"India Women","IND-W")]}

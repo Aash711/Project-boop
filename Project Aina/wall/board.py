@@ -150,6 +150,18 @@ def fetch(url, data=None, headers=None, limit=5_000_000):
         return e.code, e.read(10_000), e.headers
 
 
+NO_ANSWER = OSError, http.client.HTTPException  # no connection, too slow, or cut off halfway
+WHO = {"music": "Spotify", "flights": "The plane tracker", "weather": "The weather service", "football": "The football scores", "tennis": "The tennis scores",
+       "f1": "The Formula 1 scores", "cricket": "The cricket scores", "trains": "The train times"}
+
+
+def in_words(name, e):
+    """Trouble with a service, the way the host page says it. The log keeps the technical words."""
+    if isinstance(e, RuntimeError):  # one of our own, so it is clear already
+        return str(e)
+    return f"{WHO[name]} did not answer, trying again soon" if isinstance(e, NO_ANSWER) else f"{WHO[name]} sent something the wall cannot read"
+
+
 def post_whole(url, body):
     """POST in one piece. Python normally sends the headers and the body apart, and the newer Pixoo now and then
     reads a request before its second half is there, and refuses it."""
@@ -7993,14 +8005,18 @@ class Board:
 
     def keep_asking(self, name, service, look, retry, say=str, again=None):
         """Ask one service for news, for ever. `look` returns the seconds until the next time, and after trouble it is `retry`.
-        `say` puts trouble into words for the host page. With `again`, it may ask sooner, when the host changes something."""
+        No answer is often over in a moment, so then it asks again after 30 seconds, 60, and so on up to `retry`.
+        `say` puts trouble into words for the log. With `again`, it may ask sooner, when the host changes something."""
+        soon = 30
         while True:
-            wait, fine = retry, True
+            fine = True
             try:
-                wait = look()
+                wait, soon = look(), 30
             except Exception as e:
-                service.error, fine = say(e), False
-                LOG.say(name, service.error)
+                service.error, fine, wait = in_words(name, e), False, retry
+                LOG.say(name, say(e))
+                if isinstance(e, NO_ANSWER):
+                    wait, soon = min(soon, retry), soon * 2
             if not (again and fine):
                 time.sleep(wait)
                 continue
@@ -8016,7 +8032,7 @@ class Board:
             try:
                 wait = self.spotify.poll()
             except Exception as e:
-                self.spotify.error, wait = str(e), min(max(wait, 5) * 2, 120)
+                self.spotify.error, wait = in_words("music", e), min(max(wait, 5) * 2, 120)
                 LOG.say("spotify", e)
             time.sleep(wait)
 
@@ -8172,7 +8188,7 @@ class Board:
                     self.flights.poll_near()
                 wait = 20
             except Exception as e:
-                self.flights.error, wait = str(e), min(wait * 2, 300)
+                self.flights.error, wait = in_words("flights", e), min(wait * 2, 300)
                 LOG.say("flights", e)
             self.wake.clear()
             time.sleep(2)
