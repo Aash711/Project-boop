@@ -515,7 +515,7 @@ class T(unittest.TestCase):
     def test_one_scene(s):
         """A scene picked by hand stays, and is not sent over and over."""
         b=s.b; now=[time.time()]; p=b.pixoo; p.slow=True; n=[]
-        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(p,"command",lambda **k:n.append(k["Command"])):
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(p,"command",lambda **k:n.append(k["Command"])),mock.patch.object(p,"breathe"):
             b.change({"mode":"match"})
             for _ in range(600): b.direct(); p.show(b.frames(),b.scene()); now[0]+=1
         s.assertEqual(b.view(),"match"); s.assertLessEqual(n.count("Draw/SendHttpGif"),600//20+2)
@@ -731,8 +731,22 @@ class T(unittest.TestCase):
         def f(c): return [B.Image.new("RGB",(64,64),(c,i*8,(i*50)%255)) for i in range(30)]
         with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"sleep",lambda _:None),mock.patch.object(B,"liveliest",lambda a,n:(a[:n],.3)):
             def go(c,t): now[0]+=t; up.clear(); x.show(f(c),("fun",c)); return up[:]
-            s.assertEqual(go(1,0),[4]*4); s.assertTrue(x.loop_up(("fun",1))); s.assertEqual(go(2,11),[1]); s.assertFalse(x.loop_up(("fun",2))); s.assertEqual(go(2,20),[]); s.assertEqual(go(2,40),[4]*4); s.assertEqual(go(2,200),[])
+            s.assertEqual(go(1,0),[4]*4); s.assertTrue(x.loop_up(("fun",1))); s.assertEqual(go(2,11),[1]); s.assertFalse(x.loop_up(("fun",2))); s.assertEqual(go(2,20),[]); s.assertEqual(go(2,55),[4]*4); s.assertEqual(go(2,200),[])
             x.brief=True; s.assertEqual(go(3,100),[1]); s.assertEqual(x.due(),10); now[0]+=99; s.assertEqual(x.due(),0)
+    def test_pace(s):
+        """However often somebody taps Next, there is a most for any ten minutes, and new pictures still come."""
+        for care,most in ((0,24),(3,19)):
+            x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow=True; up=[]; x.falls=[(1e9,"x")]*care; before=[]
+            def ask(**k): before.append(k["Command"]); k["Command"].endswith("HttpGif") and up.append(now[0])
+            x.ask=ask; pics=[B.Image.new("RGB",(64,64),(n%256,n//256,0)) for n in range(2000)]
+            with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"sleep",lambda t:now.__setitem__(0,now[0]+t)),mock.patch.object(B,"liveliest",lambda a,n:(a[:n],.3)):
+                for n in range(1900): x.show(pics[n:n+30],("fun",n//5)); now[0]+=1
+            s.assertLessEqual(max(sum(t<=u<t+600 for u in up) for t in up),most); s.assertLess(max(b-a for a,b in zip(up,up[1:])),70); s.assertGreater(len(up),20)
+        s.assertEqual(B.Pixoo({}).due(),0); x=B.Pixoo({"moves":True}); x.slow=True; x.credit=0; s.assertAlmostEqual(x.due(),40,0); x.credit=9; x.fell(OSError()); s.assertEqual(x.credit,2)
+    def test_stencil(s):
+        """Words are cut out once, and look the same as when they were written dot by dot."""
+        im,d=B.blank(); B.write(d,"Ab1",2,3,(9,8,7),2); at=lambda x,y:im.getpixel((x,y)); s.assertEqual(at(2,3)==(9,8,7),B.GLYPHS["A"][0] in "4567"); dots=sum(bin(int(c)).count("1") for ch in "AB1" for c in B.GLYPHS[ch])
+        s.assertEqual(sum(p==(9,8,7) for p in im.getdata()),dots*4); s.assertIs(B.stencil("AB1",2),B.stencil("AB1",2)); B.write(d,"",0,0,(1,1,1)); B.write(d,7,0,0,(1,1,1))
     def test_cricket_names(s):
         """Women's teams end in -W in the feed, which does not fit twice."""
         c=lambda i,n,a:{"id":i,"displayName":n,"abbreviation":a,"color":"050ceb"}; e={"id":"1","status":"pre","date":"2026-12-30T16:00Z","eventType":"T20","summary":"x","competitors":[c(1,"South Africa Women","SA-W"),c(2,"India Women","IND-W")]}

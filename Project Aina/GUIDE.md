@@ -135,7 +135,7 @@ Weather, planes and scores need no key.
 - **At 60%:** it can't join your Wi-Fi. It needs 2.4 GHz, and a name and password with only letters and numbers. If you give 2.4 GHz its own name, teach the Pi the new network *before* you change the router.
 - **At 80%:** it's on your Wi-Fi but can't reach Divoom. Restart it, and check that your router hasn't blocked it. Leave the firewall on.
 
-**The newer model is slower.** It takes about 1.5 seconds to receive each picture, shows an hourglass until a loop is complete, and can restart itself when it is rushed. So the wall sends it single still pictures, with a rest after each. Long loops made it restart. **Moving scenes** on the host page tries loops of four pictures, and is off to begin with. While it is on, those scenes stay for five minutes and the others for one, so the Pixoo gets far fewer pictures. The wall also says hello every five seconds, so a quick restart between two pictures is noticed too.
+**The newer model is slower.** It takes about 1.5 seconds to receive each picture, shows an hourglass until a loop is complete, and can restart itself when it is rushed. So the wall sends it single still pictures, with a rest after each. Long loops made it restart. **Moving scenes** on the host page tries loops of four pictures, and is off to begin with. While it is on, those scenes stay for five minutes and the others for one, so the Pixoo gets far fewer pictures. In any ten minutes the Pixoo never gets more than about two dozen pictures, whatever songs, goals and guests ask for, because it restarted sooner the faster they came. The wall also says hello every five seconds, so a quick restart between two pictures is noticed too.
 
 ## 7. Bring in your guests
 

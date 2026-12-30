@@ -2315,9 +2315,14 @@ def fun_lava_lamp(w):
         field = [(32 + 5 * math.sin(n * 2.3 + turn), 27 + 17 * math.sin(turn * (1 if n % 2 else -1) + n * 1.5), 3.2 + n % 3 * 1.3) for n in range(6)]
         for y in range(6, 49):
             half = 6 + (y - 6) * .17
+            # What is the same for the whole row is worked out once.
+            row = [(a, r * r, (y - b) ** 2 + .5) for a, b, r in field]
+            ends, wax = 3 / (49.5 - y) + 3 / (y - 4), mix((110, 40, 150), (220, 60, 140), y / 50)
             for x in range(round(32 - half), round(32 + half) + 1):
-                v = sum(r * r / ((x - a) ** 2 + (y - b) ** 2 + .5) for a, b, r in field) + (3 / (49.5 - y) + 3 / (y - 4))
-                d.point((x, y), fill=(255, 236, 120) if v > 2.6 else (255, 150, 70) if v > 1.35 else mix((110, 40, 150), (220, 60, 140), y / 50))
+                v = ends
+                for a, rr, up in row:
+                    v += rr / ((x - a) ** 2 + up)
+                d.point((x, y), fill=(255, 236, 120) if v > 2.6 else (255, 150, 70) if v > 1.35 else wax)
         d.polygon([(27, 1), (37, 1), (39, 6), (25, 6)], fill=(210, 214, 230))
         d.polygon([(18, 49), (46, 49), (40, 55), (24, 55)], fill=(210, 214, 230))
         d.polygon([(25, 55), (39, 55), (46, 62), (18, 62)], fill=(160, 166, 196))
@@ -6328,6 +6333,10 @@ class Pixoo:
     HOLD, PAUSE, SETTLE, QUIET = 300, 60, 10, .035
     MOVING = ("house", "trippy", "fun", "dates", "photos", "art", "sky", "flight", "game", "newyear")
     BREATH = 2  # seconds between two commands in a row
+    # The faster pictures came, the sooner it restarted: after 4 minutes at 57 in ten minutes, after 17 minutes at 27.
+    # So pictures are paid for from a purse. It fills up by PACE in ten minutes and holds no more than PURSE, so there are
+    # never more than PACE + PURSE pictures in any ten minutes. A loop has to leave SPARE behind, for goals and guests.
+    PACE, PURSE, SPARE = (15, 12, 10, 10), 9, 2
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
     def __init__(self, cfg):
@@ -6338,6 +6347,7 @@ class Pixoo:
         self.busy = threading.Lock()  # held while a picture is on its way
         self.brief = False  # a guest or a goal is up for a moment: a still is there at once
         self.looped, self.loop_at = None, 0
+        self.credit, self.counted_at = self.PURSE, time.time()  # what is in the purse, and when that was
         self.quiet = None  # a scene that hardly moves goes up as a still
         self.heard_at, self.channel, self.put_back = 0, None, 0
 
@@ -6353,6 +6363,7 @@ class Pixoo:
         up = f"{(now - self.since) / 60:.0f} min" if self.since else "no time"
         LOG.say("pixoo", f"{why} after {up} and {self.sent_count} pictures, {now - self.sent_at:.0f}s after {self.was or 'nothing'}. Careful level {self.care}", **self.facts())
         self.since, self.sent_count = None, 0
+        self.credit = min(self.purse(), self.SPARE)  # it just woke up: no rush of pictures
 
     def facts(self):
         """The columns of the log that are about the Pixoo."""
@@ -6391,10 +6402,20 @@ class Pixoo:
         """Is this scene up as a loop, and staying for now?"""
         return self.slow and self.looped == scene == self.scene and 0 <= time.time() - self.sent_at < self.HOLD
 
+    def purse(self):
+        """How many pictures it can take now."""
+        now = time.time()
+        self.credit = min(self.PURSE, self.credit + max(0, now - self.counted_at) * self.PACE[self.care] / 600)
+        self.counted_at = now
+        return self.credit
+
     def due(self):
         """Seconds until it can take the next picture."""
-        rest = max(self.REST[self.care], self.SETTLE if self.calm() else 0) if self.slow else 0
-        return min(rest, max(0, rest - (time.time() - self.sent_at)))
+        if not self.slow:
+            return 0
+        rest = max(self.REST[self.care], self.SETTLE if self.calm() else 0)
+        short = max(0, 1 - self.purse()) * 600 / self.PACE[self.care]
+        return max(short, min(rest, rest - (time.time() - self.sent_at)), 0)
 
     def stay(self, kind):
         """The least time a scene needs on the newer model, in seconds."""
@@ -6480,10 +6501,12 @@ class Pixoo:
         # Without a reset, the Pixoo stops responding after about 300 images.
         with self.busy:
             self.command(Command="Draw/ResetHttpGifId")
+            self.breathe()
             for n, im in enumerate(frames):  # never stop halfway: that leaves the Pixoo loading for ever
                 self.command(Command="Draw/SendHttpGif", PicNum=len(frames), PicWidth=64, PicOffset=n, PicID=1,
                              PicSpeed=ms, PicData=base64.b64encode(im.tobytes()).decode())
                 self.sent_count += 1
+                self.credit -= 1
 
     def show_gently(self, frames, scene):
         """For the newer model: a loop now and then, or one still after another. True if something was sent."""
@@ -6494,7 +6517,7 @@ class Pixoo:
         moves = self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"] and scene != self.quiet
         if moves and not fresh and self.looped == scene and age < self.HOLD:
             return False  # the loop is up
-        if moves and now - self.loop_at >= self.APART:
+        if moves and now - self.loop_at >= self.APART and self.purse() >= self.LOOP + self.SPARE:
             return self.send_loop(frames, scene, fresh, age)
         return self.send_still(frames, scene, fresh, age)
 
@@ -6765,6 +6788,7 @@ class Board:
     """What is on the wall, and why. One lock guards everything, because the web server and all services come in at once."""
     def __init__(self, cfg):
         self.cfg, self.lock, self.wake = cfg, threading.RLock(), threading.Event()
+        self.misses = 0  # how many times in a row the Pixoo did not answer
         self.spotify, self.flights, self.pixoo = Spotify(cfg, self.lock), Flights(cfg), Pixoo(cfg)
         self.weather, self.lately, self.fun = Weather(cfg), [], None
         self.football, self.racing = Football(), Racing()
@@ -8888,6 +8912,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <p id=px role=status></p><button id=csv>Download the log (CSV)</button></details></div>
 <nav id=tabs><button data-t=scenes>Scenes</button><button data-t=party>Party</button><button data-t=plans>Plans</button><button data-t=photos>Photos</button><button data-t=setup>Setup</button></nav></div>
 </main><script>
+// short names, and what each scene is called
 const $ = (i) => document.getElementById(i),
   N = {
     auto: 'Auto mix',
@@ -8933,6 +8958,7 @@ const $ = (i) => document.getElementById(i),
     goal: 'Goal!',
     moment: 'Match moment',
   };
+// the buttons on the Scenes tab, in groups
 const G = [
     ['Fun and art', ['fun', 'trippy', 'house', 'facts', 'game']],
     ['Music and photos', ['art', 'photos', 'memory', 'guests']],
@@ -8976,6 +9002,7 @@ let why = '',
 try {
   pin = localStorage.pin || '';
 } catch {}
+// every request to the Pi goes through here, with the PIN
 const call = async (u, b, raw, more) => {
   const r = await fetch(u, {
     method: b ? 'POST' : 'GET',
@@ -8990,12 +9017,14 @@ const call = async (u, b, raw, more) => {
   }
   return r.json();
 };
+// make an element: el('button', { textContent: 'Hi' }, ...children)
 const el = (t, o, ...k) => {
     const e = Object.assign(document.createElement(t), o);
     e.append(...k);
     return e;
   },
   set = (o) => call('/settings', o).then(tick);
+// put the state S of the wall on the page
 const show = () => {
   $('now').textContent = [N[S.view] || 'Guest request', S.song && 'Playing ' + S.song, ...S.errors].filter(Boolean).join('. ');
   $('im').src = '/frame.gif?' + Date.now();
@@ -9367,6 +9396,7 @@ const show = () => {
     return show();
   }
 };
+// ask the wall how it is, and show it
 const tick = async () => {
   try {
     S = await call('/status');
@@ -9392,6 +9422,7 @@ $('lock').onsubmit = async (e) => {
     } catch {}
   } else $('bad').textContent = why.startsWith('Too') ? why : 'That PIN is not right.';
 };
+// leaving on time
 const lv = (o) =>
   call('/leave', o).then(async (r) => {
     await tick();
@@ -9408,6 +9439,7 @@ $('lva').onclick = () =>
   }).then((ok) => {
     if (ok) $('lvn').value = '';
   });
+// the focus timer
 const fc = (o) => call('/focus', o).then(tick);
 $('fcgo').onclick = () => fc({ do: 'start', name: $('fcn').value, work: +$('fcw').value, rest: +$('fcb').value, rounds: +$('fcr').value });
 $('fcp').onclick = () => fc({ do: S.focus.paused ? 'resume' : 'pause' });
@@ -9416,6 +9448,7 @@ $('phm').onclick = () => {
   all = 1;
   show();
 };
+// love notes
 const nt = (o) =>
   call('/note', o).then(async (r) => {
     await tick();
@@ -9426,6 +9459,7 @@ $('na').onclick = () =>
   nt({ text: $('nt').value, name: $('nf').value, day: $('nd').value, time: $('nh').value }).then((ok) => {
     if (ok) $('nt').value = $('nd').value = $('nh').value = '';
   });
+// ideas for party questions
 const IB = [
     ['Biryani or tacos?', 'Biryani, Tacos'],
     ['Best movie snack?', 'Popcorn, Nachos, Samosa, Candy'],
@@ -9460,6 +9494,7 @@ $('gd').onclick = () => gm({ do: 'draw' });
 $('ge').onclick = () => gm({ do: 'end' });
 $('gc').onclick = () => gm({ do: 'clear' });
 $('gk').onclick = () => gm({ do: 'keep' });
+// what the host types and saves
 $('sendw').onclick = () => {
   $('wm').textContent = '';
   set({ wheels: $('wheels').value.split('\\n') });
@@ -9471,6 +9506,7 @@ $('wfb').onclick = () =>
     $('wfm').textContent = r.say || '';
   });
 $('sendtr').onclick = () => set({ station: $('station').value, trains: $('trains').value });
+// downloads: the log and the backup
 $('csv').onclick = async () => {
   try {
     const r = await fetch('/log.csv', { headers: { 'X-Pin': pin } });
@@ -9512,6 +9548,7 @@ $('bku').onchange = async (e) => {
     $('bkm').textContent = 'That did not work. Try again.';
   }
 };
+// bins and packages
 const BN = { trash: 'Trash', recycling: 'Recycling', compost: 'Compost' };
 $('tbins').replaceChildren(
   ...Object.entries(BN).map(([k, n]) =>
@@ -9558,6 +9595,7 @@ $('who').onclick = (e) => {
 };
 $('sendh').onclick = () => set({ family: $('family').value.split('\\n'), birthdays: $('birthdays').value.split('\\n') });
 $('sendr').onclick = () => set({ wake: $('wake').value, wake_weekend: $('wake_weekend').value, sleep: $('sleep').value, bright: +$('bright').value });
+// good morning, good night, on and off
 $('up1').onclick = () => set({ up: true });
 $('bed1').onclick = () => set({ bed: true });
 $('pow1').onclick = () => set({ power: !!S.dark });
@@ -9567,6 +9605,7 @@ $('sendt').onclick = () => set({ tennis: $('tennis').value.split('\\n') });
 $('bye').onclick = () => set({ goodbye: true });
 $('every').onchange = () => set({ every: +$('every').value });
 $('auto').onclick = $('back').onclick = () => set({ mode: 'auto' });
+// the tabs at the top
 const tab = (t) => {
   for (const p of document.querySelectorAll('.pane')) p.hidden = p.id !== 'p-' + t;
   for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.t === t);
@@ -9591,6 +9630,7 @@ $('sendf').onclick = () => set({ flight: $('flight').value, mode: 'flight' });
 $('sendx').onclick = () => set({ house_facts: $('facts').value.split('\\n') });
 $('clear').onclick = () => set({ reset_scores: true });
 for (const k of ['guests', 'approve', 'routine', 'moves']) $(k).onchange = (e) => set({ [k]: e.target.checked });
+// photos: made small on the phone, then sent
 const shrink = (f) =>
   new Promise((ok, no) => {
     const m = new Image(),
