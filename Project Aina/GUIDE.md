@@ -189,7 +189,7 @@ echo "AddressFamily inet" | sudo tee /etc/ssh/sshd_config.d/10-home-only.conf &&
 | `scp` says "No such file" | Go to the folder with the files first. Downloads can also get renamed, like `board (1).py`. |
 | The page won't load | `sudo systemctl status matrix-board`, then `journalctl -u matrix-board -n 20 --no-pager` |
 | "Too many wrong PINs" | Wait the time it says. Running setup on the Pi shows your PIN again. |
-| The Pixoo stays dark | Check it's on the same Wi-Fi, then run setup again. Its address may have changed. |
+| The Pixoo stays dark | Check that it is on the same Wi-Fi and has 2.4 GHz. The wall looks for its new address by itself after a few tries. If that fails, run setup again. |
 | Google Home says offline | Wait two minutes after a restart, then check `journalctl -u party-wall-home -n 20 --no-pager` |
 | Special days don't show | Check `personal.json` is next to `board.py`, and look for "could not be read" in the wall's messages |
 
@@ -216,7 +216,7 @@ This was built in conversation with Claude Code: ideas and choices from us, code
 
 ## 13. What isn't tested yet
 
-- **The real Pixoo.** Its part follows Divoom's published instructions but hasn't run on a real one. Brightness and colors may need tuning.
+- **The real Pixoo.** We are connecting it now. Brightness and colors may need tuning.
 - **Real Caltrain times.** They need a 511 key.
 - **A room full of guests.** Tested with pretend phones only.
 

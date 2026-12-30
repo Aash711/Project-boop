@@ -405,7 +405,7 @@ class T(unittest.TestCase):
             s.assertEqual((b.cfg["notes"],b.ready().count("note")),([],0)); b.kind="note"; b.draw()
             b.cfg.update(routine=True); b.woke=0; b.up_until=0
             with mock.patch.object(b,"night",lambda:True): b.note({"text":"Morning!","name":"K"}); s.assertFalse(b.cfg["notes"][0]["shown"]); s.assertRaises(ValueError,b.play,{"do":"emoji","emoji":"heart"},"1")
-            b.direct(); s.assertTrue(b.cfg["notes"][0]["shown"])
+            with mock.patch.object(b,"night",lambda:False): b.direct(); s.assertTrue(b.cfg["notes"][0]["shown"])
     def test_recap(s):
         b=s.b; on=lambda y,m,d:mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((y,m,d,12,0,0,0,1,0)))
         with on(2026,12,31):
@@ -464,6 +464,27 @@ class T(unittest.TestCase):
         o=B.read_personal(os.path.join(os.path.dirname(os.path.abspath(B.__file__)),"personal.example.json")); s.assertEqual(set(o["days"]),set(B.OUR_SCENES))
         s.assertEqual([y[2] for y in B.YEARLY],["New Year","The day we met","Court wedding day","Wedding day","Proposal day","Marisa's birthday"])
         with mock.patch.dict(B.OURS,{"days":{},"names":["Bartholomew","Maximiliana"]}): [s.assertEqual(len(f()),30) for f,_ in B.OUR_SCENES.values()]
+    def test_pixoo_moved(s):
+        p=B.Pixoo({"pixoo":"10.0.0.9"}); s.assertTrue(p.moved()); s.assertEqual(p.cfg["pixoo"],"10.0.0.25"); s.assertFalse(p.moved()); p.looked_at=0; s.assertFalse(p.moved())
+        for found in ([],[("a","8.8.8.8")],[("a","10.0.0.1"),("b","10.0.0.2")]):
+            with mock.patch.object(B.Pixoo,"find",return_value=found): p.looked_at=0; s.assertFalse(p.moved()); s.assertEqual(p.cfg["pixoo"],"10.0.0.25")
+        b=s.b; b.cfg["pixoo"]="10.0.0.9"; n=[0]
+        def nap(t):
+            n[0]+=1
+            if n[0]>5: raise SystemExit
+        def cmd(self,**k):
+            if self.cfg["pixoo"]!="10.0.0.25": raise OSError("No route")
+        with mock.patch.object(B.time,"sleep",nap),mock.patch.object(B.Pixoo,"command",cmd),mock.patch("builtins.print"):
+            with s.assertRaises(SystemExit): b.pixoo_loop()
+        s.assertEqual((b.cfg["pixoo"],b.pixoo.error,json.load(open(B.CONFIG))["pixoo"]),("10.0.0.25","","10.0.0.25"))
+    def test_many_phones(s):
+        v=B.Server(("127.0.0.1",0),B.handler(s.b)); threading.Thread(target=v.serve_forever,daemon=True).start(); s.addCleanup(v.server_close); s.addCleanup(v.shutdown); s.b.start("trippy"); bad=[]
+        def look():
+            for _ in range(6):
+                try: Image.open(io.BytesIO(urllib.request.urlopen(f"http://127.0.0.1:{v.server_port}/frame.gif").read())).verify()
+                except Exception as e: bad.append(repr(e))
+                s.b.cache=None
+        t=[threading.Thread(target=look) for _ in range(8)]; [x.start() for x in t]; [x.join() for x in t]; s.assertEqual(bad,[])
     def test_wifi(s):
         b=s.b
         with s.assertRaises(ValueError): b.show_wifi()

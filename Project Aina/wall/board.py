@@ -5549,7 +5549,7 @@ class Pixoo:
 
     def __init__(self, cfg):
         self.cfg, self.sent, self.sent_at, self.scene, self.error = cfg, None, 0, None, ""
-        self.lit, self.level = None, None
+        self.lit, self.level, self.looked_at = None, None, 0
 
     def command(self, **body):
         code, raw, _ = fetch(f"http://{self.cfg['pixoo']}/post", json.dumps(body).encode(),
@@ -5591,6 +5591,17 @@ class Pixoo:
         code, raw, _ = fetch(cls.FIND, b"{}", {"Content-Type": "application/json"})
         found = json.loads(raw).get("DeviceList") or [] if code == 200 else []
         return [(d.get("DeviceName", "Pixoo"), d["DevicePrivateIP"]) for d in found if d.get("DevicePrivateIP")]
+
+    def moved(self):
+        """The router may have given the Pixoo a new address. True if there is a new one to try; asks at most every ten minutes."""
+        if time.time() - self.looked_at < 600:
+            return False
+        self.looked_at = time.time()
+        found = {ip for ip in (home_ip(ip) for _, ip in self.find()) if ip}
+        if len(found) != 1 or found == {self.cfg["pixoo"]}:
+            return False
+        self.cfg["pixoo"], self.lit, self.level, self.scene = found.pop(), None, None, None
+        return True
 
 
 def home_ip(s):
@@ -6684,7 +6695,7 @@ class Board:
             time.sleep(1)
 
     def pixoo_loop(self):
-        wait = 1
+        wait, misses = 1, 0
         while True:
             try:
                 with self.lock:
@@ -6692,6 +6703,7 @@ class Board:
                     # A new song opens with its cover filling the screen, then the record starts.
                     cover = self.spotify.cover if scene[0] == "art" and self.spotify.playing() else None
                 self.pixoo.light(scene[0] != "off", self.brightness())
+                misses = 0
                 if scene[0] == "off":
                     self.pixoo.error, wait = "", 2
                     time.sleep(wait)
@@ -6700,7 +6712,16 @@ class Board:
                 wait = 1
             except Exception as e:
                 self.pixoo.error, wait = f"Can't reach the Pixoo: {e}", min(wait * 2 + 3, 60)
-                print("pixoo:", e, flush=True)
+                print(f"pixoo at {self.cfg['pixoo']}:", e, flush=True)
+                misses += 1
+                try:
+                    if misses >= 3 and self.pixoo.moved():
+                        print("pixoo: found it at", self.cfg["pixoo"], flush=True)
+                        with self.lock:
+                            save(self.cfg)
+                        wait = 1
+                except Exception as e:
+                    print("pixoo search:", e, flush=True)
             time.sleep(wait)
 
     def football_loop(self):
@@ -7037,7 +7058,7 @@ def our_name(host):
 
 
 def handler(board):
-    door = Door()
+    door, moving, made = Door(), threading.Lock(), {"of": None, "gif": b""}
 
     class H(BaseHTTPRequestHandler):
         timeout = 20
@@ -7102,12 +7123,18 @@ def handler(board):
             elif path == "/frame.rgb":
                 self.reply("application/octet-stream", board.frame().tobytes())
             elif path in ("/frame.png", "/frame.gif"):
-                out, frames = io.BytesIO(), board.frames()
                 if path == "/frame.png":
-                    board.frame().save(out, "PNG")
-                else:
-                    frames[0].save(out, "GIF", save_all=True, append_images=frames[1:], duration=getattr(frames, "ms", STEP_MS), loop=0)
-                self.reply("image/" + path[-3:], out.getvalue())
+                    out = io.BytesIO()
+                    board.frame().copy().save(out, "PNG")
+                    return self.reply("image/png", out.getvalue())
+                frames = board.frames()
+                with moving:  # Pillow leaves notes on the pictures while saving, so never two phones at once; and one GIF serves them all
+                    if made["of"] is not frames:
+                        out, first = io.BytesIO(), frames[0].copy()
+                        first.save(out, "GIF", save_all=True, append_images=[f.copy() for f in frames[1:]], duration=getattr(frames, "ms", STEP_MS), loop=0)
+                        made.update(of=frames, gif=out.getvalue())
+                    gif = made["gif"]
+                self.reply("image/gif", gif)
             elif path == "/scores":
                 self.json(board.cfg["scores"])
             elif path == "/party":
