@@ -58,7 +58,8 @@ With the [Google Home add-on](google-home/README.md):
 
 - "Hey Google, turn on **Party wall**"
 - "Hey Google, set **Party wall** to 50%"
-- "Hey Google, turn on **Wall bedtime**"
+- "Hey Google, turn on **Wall sports**"
+- "Hey Google, turn on **Mia and Leo**", or whatever you named a photo
 
 [All the things you can say →](google-home/README.md#what-you-can-say)
 

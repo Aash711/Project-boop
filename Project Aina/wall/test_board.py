@@ -116,7 +116,7 @@ class T(unittest.TestCase):
             s.b.spotify.poll(); s.b.flights.poll_one(); s.ac=[{"flight":"DAL1","lat":40.9,"lon":-74.0,"alt_baro":9000}]; seen=[]
             for n in range(1300):
                 now[0]+=1; s.b.spotify.track["seen"]=s.b.flights.near_at=s.b.flights.seen=now[0]; s.b.flights.near=s.b.flights.near or [dict(d=20,x=1,y=20,name="DAL1")]; s.b.direct()
-                if not seen or seen[-1]!=s.b.seed: seen.append(s.b.seed); kinds=[*locals().get("kinds",[]),s.b.kind]; s.assertEqual(len(s.b.frames()),30)
+                if not seen or seen[-1]!=s.b.seed: seen.append(s.b.seed); kinds=[*locals().get("kinds",[]),s.b.kind]; s.assertIn(len(s.b.frames()),(30,4))
             s.assertEqual(kinds[0],"art"); s.assertTrue({"art","house","sky","flight","fun","cities","game","message","trippy","facts","clock","scan"}<=set(kinds),kinds)
             s.assertTrue(all(a!=b for a,b in zip(kinds,kinds[1:])),kinds); s.b.change({"off":["fun","trippy"]})
             s.b.flights.near=[dict(d=3,x=1,y=2,name="LOW")]; s.b.start("clock"); s.b.direct(); s.assertEqual(s.b.view(),"sky")
@@ -310,7 +310,7 @@ class T(unittest.TestCase):
         with on(6,11): s.assertEqual(b.trash.status()["bins"],{"trash":"weekly","recycling":"next","compost":"now"})
         with on(5,18):
             s.assertIn("trash",b.ready()); b.kind=b.before="clock"; kinds=[]
-            for _ in range(8): b.until=0; b.direct(); kinds.append(b.kind); s.assertEqual(len(b.frames()),30)
+            for _ in range(8): b.until=0; b.direct(); kinds.append(b.kind); s.assertIn(len(b.frames()),(30,4))
             s.assertEqual(kinds.count("trash"),4); b.kind,b.step="morning",2; b.draw(); b.change({"trash_out":True}); s.assertIsNone(b.trash.due()); s.assertTrue(b.trash.status()["out"]); s.assertNotIn("trash",b.ready())
             b.change({"trash_out":False}); s.assertIsNotNone(b.trash.due()); b.change({"trash_later":True}); s.assertIsNone(b.trash.due()); s.assertIn("Thursday, January 7",b.trash.status()["next"])
         with on(6,20): s.assertEqual(b.trash.due()[0],"tonight")
@@ -475,6 +475,49 @@ class T(unittest.TestCase):
         b.change({"bed":True}); b.change({"power":True}); s.assertFalse(b.power()["bed"]); s.assertTrue(b.power()["on"])
         with mock.patch.object(b,"night",return_value=True): b.until=0; b.kind="off"; s.assertFalse(b.power()["on"])
         s.assertNotIn("dark",json.loads(__import__("zipfile").ZipFile(B.make_backup(b.cfg)).read("board.json"))["settings"])
+    def shot(s,colour=(9,90,200)):
+        f=io.BytesIO(); B.Image.new("RGB",(200,200),colour).save(f,"PNG"); return B.add_photo(f.getvalue())
+    def switch(s,name): return {i:on for i,_,on in s.b.switches()}[name]
+    def test_named_photo(s):
+        b=s.b; one,two=s.shot(),s.shot((200,9,9)); b.name_photo(one," Mia  and Leo "); b.name_photo(two,"The beach"); mia,sea=B.voice_id("mia and leo"),B.voice_id("The beach")
+        s.assertEqual([x[1] for x in b.switches()][-2:],["The beach","Mia and Leo"][::-1])
+        for bad in ("mia AND leo","Wall fun","party wall","x"*33,"é"*17):
+            with s.assertRaises(ValueError): b.name_photo(two,bad)
+        b.name_photo("../c.json","Oops"); s.assertEqual(len(b.cfg["called"]),2)
+        b.change({"power":False}); b.change({"switch":{"id":mia,"on":True}}); s.assertEqual((b.view(),b.framed,s.switch(mia)),("picture",one,True)); a=b.frames()
+        b.change({"switch":{"id":sea,"on":True}}); s.assertEqual((b.framed,s.switch(mia),s.switch(sea)),(two,False,True)); s.assertNotEqual(B.fingerprint(a),B.fingerprint(b.frames()))
+        b.change({"switch":{"id":mia,"on":False}}); s.assertEqual(b.framed,two)
+        b.queue.append(("best",20,("MIA",5))); b.direct(); s.assertEqual(b.view(),"best"); b.until=0; b.direct(); s.assertEqual(b.view(),"picture")
+        b.framed_until=time.time()-1; b.direct(); s.assertNotEqual(b.view(),"picture"); s.assertFalse(s.switch(sea))
+        for other in ({"skip":True},{"mode":"house"},{"message":"hi"},{"power":False},{"bed":True},{"up":True},{"picture":""}):
+            b.change({"picture":two}); s.assertEqual(b.view(),"picture",other); b.change(other); s.assertNotEqual(b.view(),"picture",other)
+        b.change({"picture":"../c.json"}); s.assertIsNone(b.framed)
+        b.change({"picture":two}); os.remove(os.path.join(B.MEDIA,two)); b.direct(); s.assertNotEqual(b.view(),"picture"); s.assertEqual(len([x for x in b.switches() if x[0]==sea]),0)
+        b.name_photo(one,""); s.assertEqual(b.cfg["called"],{})
+    def test_photo_at_night(s):
+        b=s.b; one=s.shot(); b.change({"bed":True}); b.change({"picture":one}); s.assertEqual(b.view(),"picture"); b.up_until=b.framed_until=b.until=0; b.direct(); s.assertEqual(b.view(),"goodnight")
+    def test_categories(s):
+        b=s.b; s.assertEqual([x[1] for x in b.switches()],["Wall bedtime","Wall fun","Wall sports","Wall travel","Wall guests"])
+        b.change({"switch":{"id":"mix-fun","on":True}}); seen=[]
+        for _ in range(12): seen.append(b.view()); b.until=0; b.direct()
+        s.assertLessEqual(set(seen),set(B.MIXES["mix-fun"])); s.assertGreaterEqual(len(set(seen)),4); s.assertTrue(all(x!=y for x,y in zip(seen,seen[1:])))
+        s.assertTrue(s.switch("mix-fun")); b.change({"switch":{"id":"mix-sports","on":False}}); s.assertEqual(b.cfg["mode"],"mix-fun")
+        b.change({"power":False}); s.assertFalse(s.switch("mix-fun")); b.change({"switch":{"id":"mix-fun","on":False}}); s.assertEqual((b.view(),b.cfg["mode"]),("off","auto"))
+        b.change({"switch":{"id":"mix-sports","on":True}}); s.assertEqual(b.view(),"empty"); b.frames(); b.until=0; b.direct(); s.assertEqual(b.cfg["mode"],"auto"); s.assertNotEqual(b.view(),"empty")
+        b.cfg["off"]=["cities","fun"]; b.change({"mode":"mix-travel"}); s.assertEqual(b.view(),"cities"); s.assertTrue(b.wanted("sky")); s.assertGreater(b.until-time.time(),200); b.frames()
+        b.address="http://10.0.0.50:8080/g"; b.change({"mode":"mix-guests"}); s.assertEqual(b.view(),"scan"); b.cfg.update(wifi_name="Home",wifi_password="x"*8); b.until=0; b.direct(); s.assertEqual(b.view(),"wifi"); b.frames()
+        for junk in ({"id":"zzz","on":True},{"id":["a"]},{},{"id":"next","on":False}): b.change({"switch":junk}); s.assertEqual(b.cfg["mode"],"mix-guests")
+        b.change({"voice":["host","nope","bed"]}); s.assertEqual(b.cfg["voice"],["bed","host"]); b.change({"switch":{"id":"host","on":True}}); s.assertTrue(s.switch("host")); b.change({"switch":{"id":"bed","on":True}}); s.assertTrue(s.switch("bed"))
+    def test_worst_case(s):
+        for art,pages in B.WORST.items():
+            s.assertEqual(len(pages),4)
+            for x in pages: s.assertLessEqual(len(B.wrap(x,15,99)),3,x); s.assertTrue(all(len(w)<=15 for w in B.plain(x).split())); s.assertEqual(B.plain(x),x.upper())
+            f=B.scene_worst(art); s.assertEqual((len(f),len({i.tobytes() for i in f})),(4,4),art)
+            for moves in (False,True):
+                s.b.cfg["moves"]=moves; some,ms=s.b.pixoo.choose(f,"facts"); s.assertEqual((some,ms),(list(f),B.PAGE_MS))
+        s.b.kind="facts"
+        for many in (3,7,14,42,49,77):
+            with mock.patch.object(s.b,"dice_offset",return_value=0): s.assertEqual({s.b.pick(range(many)) for s.b.seed in range(many)},set(range(many)))
     def test_host_code(s):
         b=s.b; b.address="http://10.0.0.50:8080/g"; b.change({"mode":"house"}); b.change({"power":False}); b.change({"host":True})
         s.assertEqual((b.view(),b.power()["host"],b.power()["on"]),("hostcode",True,True)); b.frames()
@@ -523,6 +566,20 @@ class T(unittest.TestCase):
                     except Exception as e: wait=b.lost_pixoo(e,1)
                     now[0]+=wait
             s.assertEqual(px.falls,0,moves); s.assertGreater(len(px.sizes),25); s.assertGreaterEqual(min(px.sizes),3)
+    def test_new_scenes_are_gentle(s):
+        """The same promise for the comics, the named photos and the categories, while somebody keeps switching between them."""
+        one=s.shot()
+        for moves in (True,False):
+            b=B.Board({**B.SETTINGS,"pixoo":"h","moves":moves,"every":15,"routine":False}); px=Fragile(); now=[time.time()]; b.misses=0; px.loop=True; b.name_photo(one,"Us"); asks=["mix-fun",B.voice_id("Us"),"mix-sports","next","mix-travel","mix-guests"]; seen=set()
+            with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"sleep",lambda t:now.__setitem__(0,now[0]+t)),mock.patch.object(B,"post_whole",px.post),mock.patch.object(B.Pixoo,"DOORS",("/x","/divoom_api")),mock.patch.object(B.LOG,"say"),mock.patch.object(B,"QUESTIONS",()),mock.patch.object(B,"FACTS",("Hi",)):
+                b.pixoo.door,b.pixoo.slow="/divoom_api",True
+                for n in range(2500):
+                    if n%120==0: b.change({"switch":{"id":asks[n//120%len(asks)],"on":True}})
+                    b.direct(); seen.add(b.view())
+                    try: wait=b.send(b.scene(),b.frames())
+                    except Exception as e: wait=b.lost_pixoo(e,1)
+                    now[0]+=wait
+            s.assertEqual(px.falls,0,moves); s.assertGreaterEqual(min(px.sizes),3); s.assertLessEqual(max(px.sizes),4); s.assertLessEqual({"picture","facts","empty","cities"},seen)
     def test_pixoo_moved(s):
         p=B.Pixoo({"pixoo":"10.0.0.9"}); s.assertTrue(p.moved()); s.assertEqual(p.cfg["pixoo"],"10.0.0.25"); s.assertFalse(p.moved()); p.looked_at=0; s.assertFalse(p.moved())
         for found in ([],[("a","8.8.8.8")],[("a","10.0.0.1"),("b","10.0.0.2")]):

@@ -4,16 +4,15 @@ This makes the wall show up in the Google Home app. It uses Matter, the shared s
 
 | ![Good night](../docs/images/goodnight.gif) | ![The living house](../docs/images/house-party.gif) |
 |:---:|:---:|
-| "Turn on Wall bedtime" | "Turn on Wall living house" |
+| "Turn on Wall bedtime" | "Turn on Wall fun" |
 
 | In Google Home | What it does |
 |---|---|
 | **Party wall** | On, off and brightness, like a light |
 | **Wall bedtime** | Dark until the next morning |
-| **Wall living house** | Shows the pixel house: who's home, your guests, and the real weather |
-| **Wall guest code** | The guest page's QR code, until you turn it off |
-| **Wall host code** | The host page's QR code, for a minute. The page still asks for the PIN. |
-| **Wall Wi-Fi code** | A code to join your Wi-Fi, for a minute |
+| **Wall fun**, **Wall sports**, **Wall travel** | Scenes of one kind, taking turns |
+| **Wall guests** | The QR codes for your guests |
+| **Your named photos** | That photo, for half an hour |
 
 ## What you can say
 
@@ -26,11 +25,19 @@ Start with "Hey Google":
 | "set **Party wall** to 50%" | Changes the brightness |
 | "turn on **Wall bedtime**" | Good night. Dark until the next morning. |
 | "turn off **Wall bedtime**" | Wakes it up again |
-| "turn on **Wall living house**" | Keeps the pixel house up. It shows who's home, your guests and the real weather, and dances when music plays. |
-| "turn off **Wall living house**" | Back to the usual mix |
-| "turn on **Wall guest code**" | The guest page's QR code, until you turn it off |
-| "turn on **Wall host code**" | The host page's QR code, for a minute |
-| "turn on **Wall Wi-Fi code**" | A code to join your Wi-Fi, for a minute. Save the Wi-Fi in setup first. |
+| "turn on **Wall fun**" | Random scenes, the living house, trippy art, fun facts and the mini game |
+| "turn on **Wall sports**" | Football, cricket, Formula 1 and tennis. If nothing is on, it says so and goes back to the usual mix. |
+| "turn on **Wall travel**" | Planes overhead, trains, your flight and the two cities |
+| "turn on **Wall guests**" | The guest page's QR code. It takes turns with the Wi-Fi code if you saved your Wi-Fi in setup. |
+| "turn on **Mia and Leo**" | A photo you named, for half an hour |
+
+Turn a category or a photo off, and the wall goes back to its usual mix.
+
+**Name a photo:** on the host page, open **Photos** and type a name under the picture. It becomes a switch in Google Home. Up to ten photos can have one.
+
+**Choose your switches:** on the host page, open **Setup**, then **Google Home**. You can also tick photos, the living house, next scene, and each QR code on its own. Untick what you don't use, and it goes away.
+
+**Want to say "show" instead of "turn on"?** In the Google Home app, make an automation that starts when you say "show Mia and Leo" and turns on that switch.
 
 If you rename something in the Google Home app, say your own name for it.
 
@@ -59,7 +66,7 @@ You need a Google speaker or display that works as a [Matter hub](https://suppor
 
 ## How it works
 
-`wall.js` checks the wall every 5 seconds and tells Google what changed. When you press something in Google Home, it tells the wall right away. It reads the PIN from the wall's own settings on the same Pi, so you never type it in.
+`wall.js` asks the wall which switches there should be and makes one for each. It checks every 5 seconds and tells Google what changed. When you press something in Google Home, it tells the wall right away. It reads the PIN from the wall's own settings on the same Pi, so you never type it in.
 
 - **Why it's packed into one file:** a Pi Zero is slow at installing lots of small pieces.
 - **Why it downloads its own Node.js:** the usual one no longer supports the first Pi Zero, but [volunteers build one that does](https://github.com/nodejs/unofficial-builds). The installer checks the download before using it.

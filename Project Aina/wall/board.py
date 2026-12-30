@@ -71,13 +71,21 @@ REDIRECT = "http://127.0.0.1:8080/callback"
 SETTINGS = {"mode": "auto", "flight": "", "lat": None, "lon": None,
             "client_id": "", "refresh_token": "", "pixoo": "", "animate": True, "moves": False, "clock24": False, "celsius": False,
             "message": "", "off": [], "house_facts": [], "family": [], "phones": {}, "birthdays": [], "countdowns": [], "tennis": [],
-            "trash_day": None, "bins": {}, "trash_done": "", "trash_late": "", "packages": [], "leaving": [], "taken": {}, "cricket": ["India", "India Women"], "notes": [], "years": {},
+            "trash_day": None, "bins": {}, "trash_done": "", "trash_late": "", "packages": [], "leaving": [], "taken": {}, "called": {}, "voice": ["bed", "mix-fun", "mix-sports", "mix-travel", "mix-guests"], "cricket": ["India", "India Women"], "notes": [], "years": {},
             "wheels": ["Dinner: Biryani, Tacos, Pizza, Sushi, Pasta, Dosa", f"Dishes: {', '.join(OURS['names'])}", f"Movie pick: {', '.join(OURS['names'])}"],
             "wake": "07:00", "wake_weekend": "08:30", "sleep": "23:30", "routine": True, "bright": 80, "giphy_key": "",
             "topics": ["funny animals", "cute dog", "pixel art", "cozy", "football goal", "formula 1"], "every": 15, "guests": True, "approve": True,
             "scores": [], "pin": "",
             "wifi_name": "", "wifi_password": "", "transit_key": "", "station": OURS["station"], "trains": "both", "backed_up": "", "dark": False, "lively": False}
 CODES = {"host": "hostcode", "wifi": "wifi"}  # codes that show for a minute. The host one still asks for the PIN.
+# A few scenes that take turns under one name, so that one switch is enough for all of them.
+MIXES = {"mix-fun": ("fun", "house", "trippy", "facts", "game"), "mix-sports": ("match", "cricket", "f1", "tennis"),
+         "mix-travel": ("sky", "trains", "flight", "cities"), "mix-photos": ("photos", "memory", "guests"), "mix-guests": ("scan", "wifi")}
+EMPTY = {"mix-sports": "No sports right now", "mix-photos": "No photos yet"}  # what to say when there is nothing to show
+# The switches that Google Home can have, next to Party wall itself and the named photos. The host ticks the ones to keep.
+VOICE = {"bed": "Wall bedtime", "mix-fun": "Wall fun", "mix-sports": "Wall sports", "mix-travel": "Wall travel", "mix-guests": "Wall guests",
+         "mix-photos": "Wall photos", "house": "Wall living house", "next": "Wall next scene", "scan": "Wall guest code", "wifi": "Wall Wi-Fi code", "host": "Wall host code"}
+NAMED, FRAMED = 10, 1800  # how many photos can have a name to ask for them by, and how many seconds such a photo stays up
 # Never part of a backup: a lost file should not open any doors.
 PRIVATE = ("phones", "client_id", "refresh_token", "giphy_key", "transit_key", "wifi_name", "wifi_password", "pin", "pixoo", "backed_up", "dark")
 # Aircraft broadcast three-letter airline codes; tickets use two.
@@ -905,6 +913,373 @@ def scene_fact(text, asking, house, seed):
         for n, line in enumerate(lines):
             pop_centre(d, line, top + n * 7, WHITE, 1, dark)
     return animate(blank(colour)[0], paint)
+
+
+# ---------- worst case scenarios ----------
+# Survival tips with a bit of drama. Each is a little comic of four pages: the disaster, and three things to do.
+# `p` is the page, from 0 to 3. A page has 36 rows for the drawing, and the words go underneath.
+FACE, JEANS, FUR = (255, 206, 160), (50, 60, 130), (120, 74, 44)
+
+
+def someone(d, x, y, coat=CORAL, arms="down", legs=True):
+    """A person, eleven pixels high. (x, y) is the top left of the head."""
+    d.rectangle((x, y, x + 3, y + 3), fill=FACE)
+    d.line((x, y, x + 3, y), fill=(70, 40, 40))
+    d.point([(x, y + 2), (x + 3, y + 2)], fill=PLUM)
+    d.rectangle((x, y + 4, x + 3, y + 7), fill=coat)
+    dx, dy = {"down": (0, 3), "up": (1, -3), "out": (3, 0)}[arms]
+    d.line((x - 1, y + 4, x - 1 - dx, y + 4 + dy), fill=FACE)
+    d.line((x + 4, y + 4, x + 4 + dx, y + 4 + dy), fill=FACE)
+    if legs:
+        for leg in (x, x + 3):
+            d.line((leg, y + 8, leg, y + 10), fill=JEANS)
+
+
+def lying(d, x, y, coat=CORAL):
+    """The same person flat on their back, head on the left."""
+    d.rectangle((x, y, x + 3, y + 3), fill=FACE)
+    d.line((x, y, x, y + 3), fill=(70, 40, 40))
+    d.rectangle((x + 4, y, x + 8, y + 3), fill=coat)
+    d.rectangle((x + 9, y + 1, x + 13, y + 2), fill=JEANS)
+
+
+def ground(d, sky, land, at=25):
+    """Two colours: up here and down there."""
+    d.rectangle((0, 0, 63, at), fill=sky)
+    d.rectangle((0, at, 63, 35), fill=land)
+
+
+def pine(d, x, y):
+    """A small tree, with its foot at (x, y)."""
+    d.rectangle((x - 1, y - 3, x, y), fill=FUR)
+    d.polygon([(x - 6, y - 4), (x, y - 17), (x + 5, y - 4)], fill=(36, 120, 84))
+
+
+def beast(d, x, y, colour, ears=True):
+    """Something big on four legs that looks to the left. (x, y) is the top left of its head."""
+    d.rounded_rectangle((x + 5, y + 2, x + 23, y + 12), 3, fill=colour)
+    d.rounded_rectangle((x, y, x + 9, y + 8), 2, fill=colour)
+    for leg in (x + 6, x + 10, x + 17, x + 21):
+        d.rectangle((leg, y + 12, leg + 1, y + 16), fill=mix(colour, PLUM, .3))
+    if ears:
+        d.rectangle((x + 2, y - 2, x + 3, y), fill=colour)
+        d.rectangle((x + 7, y - 2, x + 8, y), fill=colour)
+    d.point([(x + 2, y + 3), (x + 6, y + 3)], fill=WHITE)
+    d.rectangle((x, y + 5, x + 2, y + 6), fill=PLUM)
+
+
+def worst_quicksand(d, p):
+    ground(d, (255, 190, 110), (214, 160, 84), 18)
+    d.ellipse((8, 20, 56, 34), fill=(176, 122, 60))
+    d.line((3, 19, 3, 8), fill=(40, 140, 90))
+    d.line((3, 11, 6, 11), fill=(40, 140, 90))
+    if p < 2:
+        someone(d, 30, 16, arms="up", legs=False)
+        d.rectangle((22, 24, 44, 28), fill=(176, 122, 60))
+        if p:  # the bag flies off
+            d.rounded_rectangle((44, 8, 51, 15), 2, fill=AQUA)
+    elif p == 2:
+        lying(d, 24, 24)
+    else:
+        lying(d, 42, 18)
+        d.line((30, 26, 40, 22), fill=(120, 80, 40))
+
+
+def worst_goose(d, p):
+    ground(d, (140, 214, 246), (104, 196, 110))
+    x = (30, 34, 40, 46)[p]
+    d.ellipse((x + 2, 17, x + 15, 26), fill=WHITE)
+    d.polygon([(x + 13, 19), (x + 17, 15), (x + 15, 23)], fill=WHITE)
+    d.rectangle((x, 8, x + 2, 20), fill=WHITE)
+    d.rectangle((x - 1, 6, x + 3, 9), fill=WHITE)
+    d.rectangle((x - 4, 8, x - 2, 8 + (p == 0)), fill=ORANGE)
+    d.point((x, 7), fill=PLUM)
+    for leg in (x + 6, x + 10):
+        d.line((leg, 27, leg, 29), fill=ORANGE)
+    if p == 0:
+        write(d, "HONK!", 4, 5, CORAL)
+    someone(d, (16, 16, 11, 5)[p], 18, AQUA, "up" if p == 0 else "out" if p == 3 else "down")
+
+
+def worst_shark(d, p):
+    ground(d, (150, 220, 250), (24, 120, 180), 14)
+    d.rectangle((0, 28, 63, 35), fill=(16, 90, 150))
+    x = (30, 34, 42, 24)[p]
+    d.polygon([(x, 16), (x + 8, 6), (x + 10, 16)], fill=(110, 124, 144))
+    d.ellipse((x - 8, 15, x + 18, 25), fill=(110, 124, 144))
+    d.polygon([(x + 16, 20), (x + 24, 14), (x + 22, 26)], fill=(110, 124, 144))
+    d.point((x - 3, 18), fill=WHITE)
+    for n in range(3):
+        d.point((x - 6 + n * 2, 22), fill=WHITE)
+    if p == 2:
+        d.polygon([(0, 13), (14, 13), (4, 35), (0, 35)], fill=(250, 220, 150))
+    someone(d, 8 if p != 3 else 9, 11, SUN, "up" if p == 0 else "out", legs=False)
+
+
+def worst_bear(d, p):
+    ground(d, (170, 222, 236), (92, 170, 96))
+    pine(d, 57, 24)
+    pine(d, 7, 24)
+    beast(d, (24, 28, 32, 38)[p], 13, FUR)
+    if p == 0:
+        write(d, "GRR", 24, 4, CORAL)
+    if p == 2:
+        write(d, "HI BEAR", 2, 3, PLUM)
+    someone(d, (13, 13, 14, 5)[p], 19, CORAL, ("up", "down", "out", "down")[p])
+
+
+def worst_lion(d, p):
+    ground(d, (255, 176, 120), (190, 130, 70))
+    d.polygon([(34, 25), (48, 8), (63, 4), (63, 25)], fill=(150, 90, 70))
+    x = (34, 34, 38, 44)[p]
+    beast(d, x, 14, (226, 176, 104))
+    d.line((x + 24, 17, x + 27, 10), fill=(226, 176, 104))
+    someone(d, 12, 19, AQUA, ("up", "down", "up", "out")[p])
+    if p == 2:
+        d.polygon([(8, 27), (6, 17), (10, 21), (17, 21), (21, 17), (19, 27)], outline=SUN)  # an open jacket makes anybody big
+        write(d, "HEY!", 21, 4, WHITE)
+    if p == 3:
+        d.rectangle((26, 17, 29, 19), fill=(120, 120, 130))  # a stone, on its way
+
+
+def worst_current(d, p):
+    d.rectangle((0, 0, 63, 35), fill=(30, 150, 200))
+    d.rectangle((0, 29, 63, 35), fill=(250, 220, 150))
+    for x in (4, 12, 48, 56):
+        d.line((x, 24, x + 5, 24), fill=WHITE)
+        d.line((x + 2, 15, x + 6, 15), fill=(130, 214, 240))
+    d.rectangle((24, 0, 40, 28), fill=(70, 190, 224))
+    for y in (20, 11):
+        d.line((28, y + 3, 32, y - 1), fill=WHITE)
+        d.line((32, y - 1, 36, y + 3), fill=WHITE)
+    if p < 2:
+        someone(d, 30, (9, 5)[p], arms="up" if p == 0 else "out", legs=False)
+    elif p == 2:
+        lying(d, 44, 7)
+        d.line((36, 9, 42, 9), fill=SUN)
+        d.line((40, 7, 42, 9, 40, 11), fill=SUN)
+    else:
+        someone(d, 50, 8, arms="up", legs=False)
+        someone(d, 8, 24, SUN, "up", legs=False)
+
+
+def worst_lift(d, p):
+    d.rectangle((0, 0, 63, 35), fill=(96, 104, 130))
+    d.rectangle((10, 3, 53, 33), fill=(190, 198, 214))
+    d.line((31, 3, 31, 33), fill=(96, 104, 130))
+    d.rectangle((56, 14, 60, 24), fill=PLUM)
+    d.rectangle((57, 16, 59, 18), fill=SUN if p == 1 else (120, 60, 60))
+    write(d, "4", 34, 5, CORAL)
+    write(d, "3", 26, 5, CORAL)
+    if p == 1:
+        write(d, "RING", 14, 13, PLUM)
+    if p == 2:
+        d.line((24, 14, 39, 29), fill=CORAL, width=2)
+        d.line((39, 14, 24, 29), fill=CORAL, width=2)
+    if p == 3:
+        write(d, "HA HA", 22, 13, (180, 40, 60))
+    someone(d, 16, 22, AQUA, "up" if p == 0 else "down")
+    someone(d, 44, 22, BUBBLE, "out" if p == 1 else "up" if p in (0, 3) else "down")
+
+
+def worst_lightning(d, p):
+    ground(d, (44, 40, 84), (50, 92, 80), 26)
+    d.rounded_rectangle((8, 0, 52, 7), 3, fill=(110, 110, 150))
+    if p != 3:
+        d.line((44, 8, 39, 14, 44, 15, 40, 23), fill=SUN, width=2)
+    if p == 1:
+        d.rounded_rectangle((8, 20, 32, 28), 2, fill=CORAL)
+        d.rectangle((13, 14, 27, 20), fill=CORAL)
+        d.rectangle((15, 16, 25, 20), fill=(170, 224, 246))
+        d.rectangle((18, 17, 21, 20), fill=FACE)
+        for x in (11, 25):
+            d.ellipse((x, 26, x + 5, 31), fill=PLUM)
+    elif p == 2:
+        pine(d, 44, 28)
+        d.line((36, 12, 52, 28), fill=CORAL, width=2)
+        d.line((52, 12, 36, 28), fill=CORAL, width=2)
+        someone(d, 14, 18, AQUA, "out")
+    else:
+        someone(d, 16, 18, AQUA, "up" if p == 0 else "down")
+        if p == 0:  # hair that stands on end
+            for x in range(15, 22, 2):
+                d.line((x, 14, x, 17), fill=(120, 80, 60))
+        else:
+            d.ellipse((34, 10, 50, 26), fill=WHITE, outline=PLUM)
+            d.line((42, 18, 42, 12), fill=PLUM)
+            d.line((42, 18, 42, 24), fill=CORAL)
+
+
+def worst_quake(d, p):
+    tilt = 2 if p == 0 else 0
+    d.rectangle((0, 0, 63, 35), fill=(250, 214, 170))
+    d.rectangle((0, 30, 63, 35), fill=(150, 96, 70))
+    d.rectangle((6, 5 + tilt, 17, 13 + tilt), fill=AQUA, outline=PLUM)
+    d.line((52, 0, 52 - tilt * 2, 6), fill=PLUM)
+    d.polygon([(47 - tilt * 2, 11), (57 - tilt * 2, 11), (52 - tilt * 2, 5)], fill=CORAL)
+    if p == 0:
+        d.line((40, 35, 44, 30, 41, 26, 46, 21), fill=PLUM)
+    d.rectangle((20, 16, 46, 18), fill=(120, 70, 50))
+    for x in (21, 44):
+        d.rectangle((x, 18, x + 1, 30), fill=(120, 70, 50))
+    if p == 0:
+        someone(d, 8, 19, CORAL, "up")
+    elif p == 1:
+        lying(d, 3, 27)
+    else:
+        d.rounded_rectangle((28, 22, 37, 30), 3, fill=CORAL)
+        d.rectangle((26, 22, 30, 26), fill=FACE)
+        d.point((27, 24), fill=PLUM)
+        if p == 3:
+            d.line((30, 28, 23, 25), fill=FACE, width=2)
+
+
+def worst_bees(d, p):
+    ground(d, (160, 224, 246), (120, 200, 104))
+    if p == 2:
+        d.rectangle((3, 9, 25, 30), fill=(255, 236, 210))
+        d.polygon([(0, 10), (14, 1), (28, 10)], fill=CORAL)
+        d.rectangle((9, 17, 18, 30), fill=(90, 60, 120))
+        d.rectangle((12, 19, 15, 22), fill=FACE)
+    elif p == 3:
+        d.ellipse((2, 22, 32, 34), fill=(50, 140, 210))
+        d.line((8, 20, 26, 34), fill=CORAL, width=2)
+        d.line((26, 20, 8, 34), fill=CORAL, width=2)
+    else:
+        someone(d, (24, 12)[p], 19, AQUA, "up")
+    for n in range(14):
+        x, y = 34 + (n * 11 + p * 5) % 27, 4 + (n * 7 + p * 3) % 20
+        d.line((x, y, x + 2, y), fill=SUN)
+        d.point((x + 1, y), fill=PLUM)
+        d.point((x + 1, y - 1), fill=WHITE)
+
+
+def worst_skunk(d, p):
+    ground(d, (70, 60, 130), (60, 110, 90))
+    d.ellipse((50, 3, 57, 10), fill=(255, 244, 200))
+    if p == 3:  # a bucket full of foam
+        d.rectangle((24, 18, 40, 31), fill=AQUA)
+        for x in range(23, 40, 5):
+            d.ellipse((x, 13, x + 6, 19), fill=WHITE)
+        someone(d, 10, 19, CORAL, "out")
+        return
+    x = (32, 32, 36)[p]
+    d.ellipse((x, 20, x + 14, 28), fill=(30, 26, 40))
+    d.line((x + 2, 21, x + 12, 21), fill=WHITE)
+    d.rectangle((x - 4, 21, x + 1, 26), fill=(30, 26, 40))
+    d.point((x - 3, 23), fill=WHITE)
+    d.rounded_rectangle((x + 12, 9 if p == 0 else 13, x + 17, 24), 2, fill=(30, 26, 40))
+    d.line((x + 14, 10 if p == 0 else 14, x + 14, 22), fill=WHITE)
+    if p == 2:
+        for n in range(4):
+            d.ellipse((4 + n * 7, 12 + n % 2 * 5, 9 + n * 7, 17 + n % 2 * 5), fill=(170, 210, 90))
+    someone(d, (18, 10, 8)[p], 19, CORAL, ("up", "down", "up")[p])
+
+
+def worst_pan(d, p):
+    d.rectangle((0, 0, 63, 35), fill=(255, 224, 170))
+    d.rectangle((14, 26, 63, 35), fill=(210, 214, 226))
+    d.ellipse((24, 29, 28, 33), fill=(90, 96, 120) if p else CORAL)
+    d.rectangle((26, 22, 46, 25), fill=(60, 60, 76))
+    d.line((46, 23, 55, 21), fill=(60, 60, 76), width=2)
+    if p in (0, 1, 3):
+        high = (16, 9, 0, 21)[p]
+        for n, x in enumerate((26, 31, 36, 41)):
+            d.polygon([(x - 1, 21), (x + 2, 21 - high + n % 2 * 4), (x + 5, 21)], fill=(255, 120, 50))
+            d.polygon([(x + 1, 21), (x + 2, 21 - high // 2), (x + 4, 21)], fill=SUN)
+    else:
+        d.rectangle((25, 19, 47, 21), fill=(150, 156, 176))
+        d.rectangle((35, 16, 37, 18), fill=(150, 156, 176))
+    someone(d, 5, 20, AQUA, "up" if p in (0, 3) else "out")
+
+
+def worst_aliens(d, p):
+    ground(d, (24, 20, 70), (50, 110, 90))
+    for n in range(12):
+        d.point((n * 23 % 64, n * 13 % 22), fill=(200, 200, 255))
+    d.polygon([(38, 10), (50, 10), (60, 28), (30, 28)], fill=(80, 140, 130))
+    d.ellipse((38, 2, 50, 10), fill=(160, 240, 250))
+    d.ellipse((30, 6, 58, 13), fill=(180, 184, 210))
+    for n in range(4):
+        d.rectangle((34 + n * 6, 9, 35 + n * 6, 10), fill=(SUN, CORAL)[(n + p) % 2])
+    d.rectangle((42, 17, 47, 21), fill=(120, 230, 110))
+    d.rectangle((43, 22, 46, 28), fill=(120, 230, 110))
+    d.point([(43, 19), (46, 19)], fill=PLUM)
+    someone(d, 14, 18, CORAL, ("up", "up", "out", "down")[p])
+    if p == 1:
+        write(d, "HI!", 5, 8, WHITE)
+    if p == 2:  # pizza
+        d.polygon([(23, 18), (32, 18), (27, 27)], fill=SUN)
+        d.point([(26, 20), (29, 20), (27, 23)], fill=CORAL)
+    if p == 3:
+        d.line((25, 19, 25, 28), fill=(90, 90, 110))
+        d.ellipse((23, 15, 27, 19), fill=(200, 200, 214))
+        write(d, "LA LA", 5, 8, BUBBLE)
+
+
+def worst_zombies(d, p):
+    ground(d, (60, 40, 90), (60, 90, 70))
+    d.ellipse((46, 2, 56, 12), fill=(250, 240, 190))
+    if p == 2:
+        d.rectangle((4, 6, 30, 28), fill=(150, 96, 70))
+        for y in (12, 18, 24):
+            d.line((4, y, 30, y), fill=(110, 66, 50))
+        someone(d, 15, 0, AQUA, "up", legs=False)
+    else:
+        someone(d, (10, 8, 0, 14)[p], 18, AQUA, ("up", "out", "", "out")[p])
+        if p == 1:
+            d.rectangle((16, 20, 20, 25), fill=(90, 190, 230))  # water
+            d.rectangle((17, 18, 19, 19), fill=WHITE)
+        if p == 3:
+            someone(d, 26, 18, BUBBLE, "out")
+    for n, x in enumerate((40, 48, 56)):
+        y = 18 + n % 2
+        d.rectangle((x, y, x + 3, y + 3), fill=(130, 190, 120))
+        d.point([(x, y + 2), (x + 3, y + 2)], fill=CORAL)
+        d.rectangle((x, y + 4, x + 3, y + 7), fill=(100, 90, 110))
+        d.line((x - 4, y + 5, x - 1, y + 5), fill=(130, 190, 120))
+        for leg in (x, x + 3):
+            d.line((leg, y + 8, leg, y + 10), fill=(60, 60, 90))
+
+
+# What happens, and three things to do. The words fit in three lines of fifteen letters. The last two are only for fun.
+WORST = {
+    worst_quicksand: ("Quicksand! You are sinking!", "Drop the heavy bag. Bye bag!", "Lean back and float", "Wiggle your legs out slowly"),
+    worst_goose: ("A goose picks a fight!", "Look it in the eye. Stay cool", "Back away slowly. No running", "Arms wide. You are the goose now"),
+    worst_shark: ("A shark swims over!", "Keep your eyes on it", "Back to shore, nice and smooth", "It bites? Hit its eyes and gills"),
+    worst_bear: ("A bear on the trail!", "Never run. It is faster", "Talk to it in a calm voice", "Step back and give it room"),
+    worst_lion: ("Mountain lion wants a snack!", "Do not run or crouch", "Open your jacket. Be big, be loud", "It attacks? Fight back!"),
+    worst_current: ("The sea pulls you out!", "Do not fight it. Float", "Swim along the beach, then in", "Tired? Wave and shout for help"),
+    worst_lift: ("The elevator is stuck!", "Press the call button and wait", "Never pry the doors open", "Now tell your best joke"),
+    worst_lightning: ("Your hair is standing up!", "Lightning! Get in a car or house", "Stay away from trees", "Wait 30 min after thunder"),
+    worst_quake: ("The floor is dancing!", "Drop to your hands and knees", "Get under a strong table", "Hold on until it stops"),
+    worst_bees: ("The bees are very angry!", "Run! Cover your face", "Get inside and shut the door", "Do not jump in a pond"),
+    worst_skunk: ("A skunk lifts its tail!", "Freeze. Then back off quietly", "Too late? Skip the tomato juice", "Wash with soap, not with tears"),
+    worst_pan: ("The frying pan is on fire!", "Turn off the heat. No water!", "Slide a lid on and leave it", "Too big? Get out and call 911"),
+    worst_aliens: ("Aliens land in the garden!", "Smile and wave", "Offer them a slice of pizza", "Hide the karaoke machine"),
+    worst_zombies: ("Zombies! Here they come!", "Pack water, snacks, socks", "Go upstairs. They hate stairs", "Be faster than one friend"),
+}
+PAGE_MS = 3200  # long enough to read a page
+
+
+def scene_worst(art):
+    """A worst case scenario: four pages, and round again."""
+    out = Loop([], PAGE_MS)
+    out.pages = True  # every page counts, so the wall must not leave any out
+    for p, words in enumerate(WORST[art]):
+        im, d = blank(PLUM)
+        art(d, p)
+        d.rectangle((0, 36, 63, 63), fill=PLUM if p else (170, 30, 50))
+        for x in range(-4, 64, 8):  # warning tape
+            d.polygon([(x, 38), (x + 2, 36), (x + 6, 36), (x + 4, 38)], fill=SUN)
+        lines = wrap(words, 15, 3)
+        for n, line in enumerate(lines):
+            pop_centre(d, line, 42 + (3 - len(lines)) * 7 // 2 + n * 7, WHITE if p else SUN, 1, (24, 10, 40))
+        if p:
+            d.rounded_rectangle((55, 0, 63, 8), 2, fill=SUN)
+            write(d, str(p), 58, 2, PLUM)
+        out.append(im)
+    return out
 
 
 def scene_picture(frames, who=""):
@@ -6640,6 +7015,16 @@ def photos(folder=None):
         return []
 
 
+def chosen(cfg):
+    """The kinds of scenes that the host picked by hand: one, a few that take turns, or none in the usual mix."""
+    return MIXES.get(cfg["mode"], (cfg["mode"],))
+
+
+def voice_id(label):
+    """The part of a photo's name in Google Home that never shows. A photo with a new name is a new switch there."""
+    return "photo-" + hashlib.sha256(label.lower().encode()).hexdigest()[:10]
+
+
 def load_photo(name):
     """A stored picture or GIF as a loop."""
     with Image.open(os.path.join(MEDIA, name)) as im:
@@ -6730,7 +7115,7 @@ class Pixoo:
     HOLD, PAUSE = 300, 60
     HOURGLASS = 8  # seconds that a scene takes to arrive
     LIGHT = 0.45  # the brightest it was tested with
-    MOVING = ("house", "trippy", "fun", "dates", "countdown", "photos", "art", "sky", "flight", "game", "newyear")
+    MOVING = ("house", "trippy", "fun", "dates", "countdown", "photos", "picture", "art", "sky", "flight", "game", "newyear")
     BREATH, LISTEN = 2, 10  # seconds between two commands in a row, and between two hellos
     # Two signs of a restart that nothing else shows. A command gets through, but only after much longer than the usual second
     # or two. Or the number in its answers, which goes up by one or two each time, suddenly jumps.
@@ -6930,6 +7315,8 @@ class Pixoo:
 
     def choose(self, frames, kind):
         """The few pictures that stand for the whole loop, and how many milliseconds each is up."""
+        if getattr(frames, "pages", False):
+            return list(frames), frames.ms
         if self.moving(kind) and len(frames) >= self.LOOP:
             if kind == "art":
                 return [frames[n * len(frames) // self.RECORD] for n in range(self.RECORD)], self.TURN
@@ -7188,6 +7575,7 @@ class Board:
         self.fresh, self.shown, self.shown_at = 0, 0, 0  # a busy game reaches the wall every few seconds, not on every tap
         self.recap, self.dirty, self.saved_at = -1, False, time.time()
         self.before, self.turn = "", 0  # the last scene that was not album art
+        self.framed, self.framed_until = None, 0  # the photo somebody asked for by name, and until when
         self.inside, self.caper = [], "roof"  # guests in the house, newest last
         self.cache, self.cached_at, self.cache_key = None, 0, None
         self.kind, self.seed, self.until, self.extra = "clock", 0, 0, None
@@ -7208,7 +7596,8 @@ class Board:
                 "morning": self.cfg["mode"] == "morning",
                 "scan": bool(self.address) and self.cfg["guests"], "dates": bool(dates_today()), "countdown": bool(self.counting()),
                 "trash": bool(self.trash.due()), "package": bool(self.parcels()), "memory": bool(self.memories()), "cricket": bool(self.cricket.phase()), "note": bool(self.lately_noted()), "recap": recap_day(), "trains": self.train_time() and bool(self.trains.next())}
-        return [k for k in SCENES if k not in self.cfg["off"] and have.get(k, True)]
+        asked = chosen(self.cfg)  # by hand: also when it is not in the usual mix
+        return [k for k in SCENES if (k not in self.cfg["off"] or k in asked) and have.get(k, True)]
 
     def fill_bag(self):
         """One of everything, with a little more of what suits the moment."""
@@ -7319,7 +7708,7 @@ class Board:
             self.mind_the_clock()
             now, alert = time.time(), self.alert()
             timer = self.focus_now(now)
-            if self.asleep(now, alert) or self.leaving_soon(now, alert) or self.working(now, timer) or self.with_guests(now) or self.as_chosen() or self.big_moment(now):
+            if self.asleep(now, alert) or self.leaving_soon(now, alert) or self.working(now, timer) or self.with_guests(now) or self.asked_for(now) or self.as_chosen() or self.big_moment(now):
                 return
             if not self.just_happened(now):
                 self.next_in_mix(now, alert)
@@ -7405,13 +7794,44 @@ class Board:
             return True
         return self.having_a_moment(now)
 
+    def asked_for(self, now):
+        """A photo that somebody asked for by name. Goals and guests may come in between, and then it is back."""
+        if self.framed and now < self.framed_until and os.path.exists(os.path.join(MEDIA, self.framed)):
+            self.up("picture", self.framed_until - now)
+            return True
+        self.framed = None
+        if self.kind == "picture":
+            self.until = 0
+        return False
+
     def as_chosen(self):
         """The host picked one kind of scene."""
         mode = self.cfg["mode"]
         if mode == "auto":
             return False
+        if mode in MIXES:
+            return self.take_turns(mode)
         if self.up(mode, None if mode in VARIED else 300):
             self.step += 1
+        return True
+
+    def take_turns(self, mix):
+        """The scenes of one category, one after the other. If none has anything to show, say so and go back to the usual mix."""
+        ready = self.ready()
+        kinds = [k for k in MIXES[mix] if (wifi_text(self.cfg) if k == "wifi" else k in ready)]
+        if time.time() <= self.until and self.kind in (*MIXES[mix], "empty"):
+            return True
+        if kinds:
+            self.step += 1
+            others = [k for k in kinds if k != self.kind] or kinds
+            # A code needs time to be scanned. A scene that is alone and always the same has no reason to start again.
+            self.start(others[self.step % len(others)], 60 if mix == "mix-guests" else 300 if len(kinds) == 1 and kinds[0] not in VARIED else None)
+        elif self.kind != "empty":
+            self.start("empty", 15)
+        else:
+            self.cfg["mode"], self.until = "auto", 0
+            save(self.cfg)
+            return False
         return True
 
     def big_moment(self, now):
@@ -7501,6 +7921,7 @@ class Board:
         "package": lambda b: (str(b.parcels()),),
         "cities": lambda b: tuple((c["time24"], c["temp"], c["sky"]) for c in b.weather.cities()),
         "message": lambda b: (b.cfg["message"],),
+        "picture": lambda b: (b.framed,),
         "house": lambda b: (b.spotify.cover_url, b.spotify.playing(), len(b.home()), str(b.phones.out()), b.birthday()),
         "match": lambda b: b.score_line(),
         "f1": lambda b: (b.racing.show and b.racing.show["state"],),
@@ -7520,7 +7941,8 @@ class Board:
 
     def pick(self, items):
         """One of many. It goes through them in big steps, and starts somewhere else after every forty scenes."""
-        return items[(self.seed * 7 + self.dice_offset(self.kind)) % len(items)]
+        stride = next(n for n in (7, 11, 13, 17) if len(items) % n)  # with steps of 7 through 14 things, only two would ever be up
+        return items[(self.seed * stride + self.dice_offset(self.kind)) % len(items)]
 
     def in_turn(self, items):
         """One of many, the next each time."""
@@ -7650,9 +8072,10 @@ class Board:
         return scene_sky(self.flights, self.weather.now(), int((time.time() - self.started_at) // (self.pixoo.stay() or 15)))
 
     def draw_facts(self):
-        """Facts, questions, and the family's own facts twice as often."""
-        return scene_fact(*self.pick([(f, False, False) for f in FACTS] + [(q, True, False) for q in QUESTIONS]
-                                     + [(f, False, True) for f in self.cfg["house_facts"]] * 2), self.seed)
+        """Facts, questions, worst case scenarios, and the family's own facts twice as often."""
+        one = self.pick([(art,) for art in WORST] + [(f, False, False) for f in FACTS] + [(q, True, False) for q in QUESTIONS]
+                                     + [(f, False, True) for f in self.cfg["house_facts"]] * 2)
+        return scene_worst(*one) if len(one) == 1 else scene_fact(*one, self.seed)
 
     def draw_photos(self):
         """A picture from the camera roll."""
@@ -7693,6 +8116,8 @@ class Board:
         "memory": draw_memory, "trash": draw_trash, "package": draw_package, "morning": draw_morning, "match": draw_match,
         "tennis": draw_tennis, "house": draw_house, "sky": draw_sky, "facts": draw_facts, "photos": draw_photos,
         "guest": draw_guest, "guests": draw_guest,
+        "empty": lambda b: scene_message(EMPTY.get(b.cfg["mode"], "Nothing to show")),
+        "picture": lambda b: b.framed and scene_picture(load_photo(b.framed)),
     }
 
     def score_line(self):
@@ -7891,7 +8316,7 @@ class Board:
     def train_time(self):
         """Trains matter on weekday mornings, when it is nearly time to leave, or when the host asks."""
         t = time.localtime()
-        return bool(self.cfg["transit_key"]) and (self.cfg["mode"] == "trains" or t.tm_wday < 5 and 6 <= t.tm_hour < 10 or bool(self.alert()))
+        return bool(self.cfg["transit_key"]) and ("trains" in chosen(self.cfg) or t.tm_wday < 5 and 6 <= t.tm_hour < 10 or bool(self.alert()))
 
     def show_wifi(self):
         """Show the code for the guest Wi-Fi."""
@@ -7908,7 +8333,7 @@ class Board:
             before = copy.deepcopy(self.cfg)
             try:
                 self.cfg.update(settings)
-                if self.cfg["mode"] not in ("auto", *SCENES):
+                if self.cfg["mode"] not in ("auto", *SCENES, *MIXES):
                     self.cfg["mode"] = "auto"
                 self.bag, self.game = [], None
                 self.status(), self.ready(), self.recap_scene(), self.night(), self.birthday()
@@ -8093,6 +8518,27 @@ class Board:
                     self.cfg["taken"][name] = taken.isoformat()
                 save(self.cfg)
 
+    def name_photo(self, name, label):
+        """Give a picture a name to ask for it by. An empty name takes it away."""
+        label = " ".join("".join(c for c in str(label or "") if c.isprintable()).split())
+        with self.lock:
+            here = set(photos())
+            if name not in here:
+                return
+            called = {n: t for n, t in self.cfg["called"].items() if n in here and n != name}
+            if label:
+                if len(label.encode()) > 32:  # Google Home takes no more
+                    raise ValueError("That name is too long. Use 32 letters at most.")
+                if label.lower() == "party wall" or label.lower().startswith("wall "):
+                    raise ValueError("The wall's own switches start like that. Pick another name.")
+                if label.lower() in (t.lower() for t in called.values()):
+                    raise ValueError("Another photo has that name already.")
+                if len(called) >= NAMED:
+                    raise ValueError(f"{NAMED} photos can have a name. Clear one first.")
+                called[name] = label
+            self.cfg["called"] = called
+            save(self.cfg)
+
     def memories(self):
         """Photos taken on this day in other years, or failing that within three days of it: (name, date, exact)."""
         now, near = today(), []
@@ -8186,6 +8632,31 @@ class Board:
             return {"on": self.kind != "off", "bright": self.cfg["bright"], "mode": self.cfg["mode"], "bed": self.slept > self.woke and self.night(),
                     **{k: self.kind == code and time.time() < self.until or any(q[0] == code for q in self.queue) for k, code in CODES.items()}}
 
+    def switches(self):
+        """Every switch for Google Home next to Party wall itself: its id, its name, and whether it is on.
+        The add-on makes one for each, so a new one here needs no change there."""
+        with self.lock:
+            here, now = set(photos()), self.power()
+            on = {"next": False, **{k: now[k] for k in ("bed", *CODES)}}  # next is more like a button: it never stays on
+            lit = lambda mode: now["on"] and not self.framed and now["mode"] == mode
+            return [*([k, VOICE[k], on[k] if k in on else lit(k)] for k in self.cfg["voice"] if k in VOICE),
+                    *([voice_id(t), t, now["on"] and self.framed == n] for n, t in self.cfg["called"].items() if n in here)]
+
+    def flick(self, switch):
+        """What flicking one of those switches asks of the wall, in the words that change() knows."""
+        name, on = str(switch.get("id")), switch.get("on") is True
+        if name == "next":
+            return {"skip": True} if on else {}
+        if name == "bed" or name in CODES:
+            return {name: on}
+        if name in VOICE:
+            # Switching off a scene that is not up must not disturb the one that is, nor light up a dark wall.
+            return {"mode": name} if on else {"mode": "auto", "quiet": True} if self.cfg["mode"] == name else {}
+        for n, t in self.cfg["called"].items():
+            if voice_id(t) == name:
+                return {"picture": n} if on else {"picture": ""} if self.framed == n else {}
+        return {}
+
     # ----- the host page
     # Lists the host can edit: how many entries at most, and how long each may be.
     LISTS = {"house_facts": (40, 90), "wheels": (12, 200), "birthdays": (60, 40), "countdowns": (30, 50), "topics": (15, 40), "tennis": (12, 30), "cricket": (12, 40)}
@@ -8193,11 +8664,14 @@ class Board:
     def change(self, new):
         """Whatever the host page or a light switch sends. Only what is in `new`, and makes sense, is changed."""
         with self.lock:
+            if isinstance(new.get("switch"), dict):
+                new = self.flick(new["switch"])
             self.change_power(new)
             self.change_lists(new)
             self.change_settings(new)
             self.change_day(new)
             self.show_codes(new)
+            self.change_photo(new)
             save(self.cfg)
             if "message" in new and self.cfg["message"]:
                 self.start("message")
@@ -8207,7 +8681,7 @@ class Board:
         """On and off. Asking for a scene also switches the wall on, unless it is done quietly."""
         if new.get("power") is False:
             self.cfg["dark"] = True
-        elif new.get("power") is True or not new.get("quiet") and any(new.get(k) for k in ("mode", "skip", "message", "up", *CODES)):
+        elif new.get("power") is True or not new.get("quiet") and any(new.get(k) for k in ("mode", "skip", "message", "up", "picture", *CODES)):
             self.cfg["dark"] = False
 
     def change_lists(self, new):
@@ -8221,6 +8695,8 @@ class Board:
             self.cricket.match, self.cricket.looked_at = None, 0
         if isinstance(new.get("off"), list):
             c["off"] = [k for k in SCENES if k in new["off"]]
+        if isinstance(new.get("voice"), list):
+            c["voice"] = [k for k in VOICE if k in new["voice"]]
         if isinstance(new.get("off"), list) or isinstance(new.get("countdowns"), list):
             self.bag = []  # shuffle again
         if isinstance(new.get("family"), list):
@@ -8231,7 +8707,7 @@ class Board:
         """Everything with one value."""
         # Each value is only taken if it makes sense, and the rest stays as it is.
         c = self.cfg
-        if new.get("mode") in ("auto", *SCENES):
+        if new.get("mode") in ("auto", *SCENES, *MIXES):
             c["mode"], self.until = new["mode"], 0
         if "flight" in new:
             c["flight"] = clean_flight(new["flight"])
@@ -8292,6 +8768,19 @@ class Board:
                 self.up_until = max(self.up_until, time.time() + 600)
             elif self.kind == code:
                 self.until, self.extra = 0, None
+
+    def change_photo(self, new):
+        """Put one photo up for a while. Asking for anything else takes it down."""
+        now = time.time()
+        if new.get("picture") in photos():
+            self.framed, self.framed_until = new["picture"], now + FRAMED
+            self.up_until = max(self.up_until, self.framed_until)
+        elif "picture" in new or new.get("power") is False or any(new.get(k) for k in ("mode", "skip", "message", "up", "bed")):
+            self.framed = None
+        else:
+            return
+        if self.kind == "picture":
+            self.until = 0
 
     # Guests
     def ask(self, new, who):
@@ -8377,7 +8866,7 @@ class Board:
 
     # Settings that the host page shows just as they are
     PLAINLY = ("every", "moves", "dark", "mode", "flight", "message", "off", "house_facts", "family", "birthdays", "countdowns", "tennis", "cricket", "wheels", "station",
-               "trains", "packages", "leaving", "taken", "backed_up", "wake", "wake_weekend", "sleep", "routine", "bright", "topics", "guests", "approve", "scores")
+               "trains", "packages", "leaving", "taken", "called", "voice", "backed_up", "wake", "wake_weekend", "sleep", "routine", "bright", "topics", "guests", "approve", "scores")
 
     def status(self):
         """Everything the host page needs to know, asked every few seconds while it is open."""
@@ -8402,7 +8891,7 @@ class Board:
                 "party": self.playing(), "waiting": len(self.line), "wifi": c["wifi_name"],
                 "spins": [w[0] for w in map(read_wheel, c["wheels"]) if w], "badwheels": [w for w in c["wheels"] if not read_wheel(w)],
                 # pictures
-                "photos": photos(), "finds": [{"name": n, "about": self.finds.book["titles"].get(n, "")} for n in photos(FINDS)],
+                "photos": photos(), "picture": self.framed or "", "voices": VOICE, "finds": [{"name": n, "about": self.finds.book["titles"].get(n, "")} for n in photos(FINDS)],
                 "finding": self.finds.busy.locked(), "can_find": bool(c["giphy_key"]),
             }
 
@@ -8410,7 +8899,7 @@ class Board:
 
     def wanted(self, kind):
         """Is it any use to ask for news about this?"""
-        return self.allowed(kind) or self.cfg["mode"] == kind
+        return self.allowed(kind) or kind in chosen(self.cfg)
 
     def keep_asking(self, name, service, look, retry, say=str, again=None):
         """Ask one service for news, for ever. `look` returns the seconds until the next time, and after trouble it is `retry`.
@@ -9288,6 +9777,8 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <p>Add photos and GIFs. The board mixes them in, and brings back old ones on the day they were taken.</p>
 <label class=file>Add photos or GIFs<input type=file id=up accept="image/*" multiple></label>
 <p id=upm role=status></p>
+<p class=n>Give a photo a name, like "Mia and Leo", and it becomes a switch in Google Home. Say "Hey Google, turn on Mia and Leo".</p>
+<p id=phn role=status></p>
 <div class=t id=ph></div><button class=q id=phm style="margin-top:12px" hidden>Show all</button></details>
 <details id=findbox open>
 <summary>Today's GIF finds</summary>
@@ -9317,6 +9808,10 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <div id=who></div>
 <p id=whom role=status></p>
 <p class=n>Someone shows as out after about 20 minutes. Nothing is written down, and you can remove your phone here.</p></details>
+<details>
+<summary>Google Home</summary>
+<p>Tick the switches you want there. The first few are categories: each takes turns with its own scenes. Photos you name are added by themselves.</p>
+<div id=voices></div></details>
 <details>
 <summary>Fun facts about you</summary><textarea id=facts rows=5 aria-label="Fun facts, one per line" placeholder="One per line"></textarea><button id=sendx>Save facts</button></details>
 <details>
@@ -9374,9 +9869,11 @@ const $ = (i) => document.getElementById(i),
     trippy: 'Trippy art',
     facts: 'Fun facts',
     photos: 'Camera roll',
+    picture: 'Your photo',
     guests: 'Guest wall',
     clock: 'Clock',
     scan: 'Guest QR code',
+    empty: 'Nothing to show',
     morning: 'Morning show',
     goodnight: 'Good night',
     off: 'Asleep',
@@ -9454,8 +9951,8 @@ const show = () => {
   $('now').textContent = [N[S.view] || 'Guest request', S.motion, S.song && 'Playing ' + S.song, ...S.errors].filter(Boolean).join('. ');
   $('im').src = '/frame.gif?' + Date.now();
   $('auto').setAttribute('aria-pressed', S.mode === 'auto');
-  $('stay').hidden = S.mode === 'auto';
-  $('stayt').textContent = 'Staying on ' + N[S.mode];
+  $('stay').hidden = S.mode === 'auto' && !S.picture;
+  $('stayt').textContent = 'Staying on ' + (S.picture ? S.called[S.picture] || 'your photo' : N[S.mode] || S.voices[S.mode]);
   if (![...$('every').options].some((o) => +o.value === S.every))
     $('every').append(el('option', { value: S.every, textContent: S.every + ' seconds' }));
   if (document.activeElement !== $('every')) $('every').value = S.every;
@@ -9558,7 +10055,7 @@ const show = () => {
     );
   }
   $('pow1').textContent = S.dark ? 'Turn on' : 'Turn off';
-  const sk = S.photos.join() + JSON.stringify(S.taken) + all;
+  const sk = S.photos.join() + JSON.stringify([S.taken, S.called, S.picture]) + all;
   if (sk !== shots) {
     shots = sk;
     const L = [...S.photos].reverse();
@@ -9582,11 +10079,26 @@ const show = () => {
             className: 'd',
             onchange: (e) => call('/taken', { name: n, day: e.target.value }).then(tick),
           }),
+          el('input', {
+            type: 'text',
+            value: S.called[n] || '',
+            placeholder: 'Name for Google',
+            ariaLabel: 'Name to ask Google for',
+            maxLength: 32,
+            className: 'd',
+            onchange: async (e) => {
+              const r = await call('/called', { name: n, label: e.target.value });
+              $('phn').textContent = r.ok ? (e.target.value.trim() ? 'Saved. It takes a minute to reach Google Home.' : 'Name removed.') : r.say;
+              tick();
+            },
+          }),
+          el('button', { textContent: S.picture === n ? 'On now' : 'Show', onclick: () => set({ picture: S.picture === n ? '' : n }) }),
           el('button', { textContent: 'Remove', className: 'q', onclick: () => call('/unphoto', { name: n }).then(tick) }),
         );
       }),
     );
   }
+  voices();
   for (const k of ['guests', 'approve', 'routine', 'moves']) $(k).checked = S[k];
   $('lp').hidden = !S.slow;
   $('lvl').replaceChildren(
@@ -10049,6 +10561,16 @@ $('sendm').onclick = () => set({ message: $('message').value });
 $('sendf').onclick = () => set({ flight: $('flight').value, mode: 'flight' });
 $('sendx').onclick = () => set({ house_facts: $('facts').value.split('\\n') });
 $('clear').onclick = () => set({ reset_scores: true });
+// the switches to have in Google Home
+const voices = () => {
+  $('voices').children.length ||
+    $('voices').replaceChildren(
+      ...Object.entries(S.voices).map(([k, name]) =>
+        el('label', { className: 's' }, el('input', { type: 'checkbox', value: k, onchange: () => set({ voice: [...$('voices').querySelectorAll(':checked')].map((x) => x.value) }) }), name),
+      ),
+    );
+  for (const x of $('voices').querySelectorAll('input')) x.checked = S.voice.includes(x.value);
+};
 for (const k of ['guests', 'approve', 'routine', 'moves']) $(k).onchange = (e) => set({ [k]: e.target.checked });
 // photos: made small on the phone, then sent
 const shrink = (f) =>
@@ -10317,7 +10839,7 @@ def handler(board):
                     self.json(board.status())
             elif path == "/power":
                 if self.host():
-                    self.json(board.power())
+                    self.json({**board.power(), "switches": board.switches()})
             elif path[:7] in ("/media/", "/finds/") and path[7:] in photos(MEDIA if path[1] == "m" else FINDS):
                 if self.host():
                     with open(os.path.join(MEDIA if path[1] == "m" else FINDS, path[7:]), "rb") as f:
@@ -10328,7 +10850,7 @@ def handler(board):
         def do_POST(self):
             # JSON or the PIN header is always required, which other websites cannot send here.
             limit = {"/settings": 8000, "/review": 500, "/unphoto": 500, "/photo": 12_000_000, "/find": 500,
-                     "/guest": 40_000, "/score": 500, "/package": 500, "/leave": 500, "/focus": 500, "/taken": 500, "/party": 1000, "/play": 12_000, "/spin": 500, "/note": 1000, "/mine": 500, "/wifi": 500, "/restore": 600_000_000}.get(self.path)
+                     "/guest": 40_000, "/score": 500, "/package": 500, "/leave": 500, "/focus": 500, "/taken": 500, "/called": 500, "/party": 1000, "/play": 12_000, "/spin": 500, "/note": 1000, "/mine": 500, "/wifi": 500, "/restore": 600_000_000}.get(self.path)
             try:
                 size = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -10389,11 +10911,14 @@ def handler(board):
                     board.timer(new)
                 elif self.path == "/taken":
                     board.date_photo(new.get("name"), new.get("day"))
+                elif self.path == "/called":
+                    board.name_photo(new.get("name"), new.get("label"))
                 elif self.path == "/package":
                     board.package(new)
                 elif self.path == "/unphoto":
                     if new.get("name") in photos():
                         board.date_photo(new["name"], "")
+                        board.name_photo(new["name"], "")
                         os.remove(os.path.join(MEDIA, new["name"]))
                 elif self.path == "/score":
                     best = board.score(new)
@@ -10559,7 +11084,7 @@ def run():
     if not cfg["pin"]:
         cfg["pin"] = f"{secrets.randbelow(10 ** 6):06d}"
         save(cfg)
-    if cfg["mode"] not in ("auto", *SCENES):  # chosen before an update moved it
+    if cfg["mode"] not in ("auto", *SCENES, *MIXES):  # chosen before an update moved it
         cfg["mode"] = "auto"
     LOG.path, LOG.cfg = os.path.join(HERE, "wall-log.csv"), cfg
     LOG.say("wall", "started")

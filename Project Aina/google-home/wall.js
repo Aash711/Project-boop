@@ -13,6 +13,7 @@ import path from "node:path";
 
 const HOME = process.env.WALL_HOME || os.homedir();
 const DATA = path.join(HOME, "google-home", "data");
+const LIST = path.join(HOME, "google-home", "switches.json");
 const CODE = path.join(HOME, "google-home", "code.txt");
 const PORT = Number(process.env.WALL_PORT || 8080);
 const EVERY = 5000;
@@ -63,17 +64,11 @@ const add = async (type, id, name, more) => {
     return e;
 };
 const light = await add(DimmableLightDevice, "wall", "Party wall", { levelControl: { currentLevel: 200 } });
-const switches = {
-    bed: await add(OnOffPlugInUnitDevice, "bed", "Wall bedtime"),
-    house: await add(OnOffPlugInUnitDevice, "house", "Wall living house"),
-    scan: await add(OnOffPlugInUnitDevice, "scan", "Wall guest code"),
-    host: await add(OnOffPlugInUnitDevice, "host", "Wall host code"),
-    wifi: await add(OnOffPlugInUnitDevice, "wifi", "Wall Wi-Fi code"),
-};
-const all = [light, ...Object.values(switches)];
+const switches = new Map();  // all others: categories, codes and named photos. id -> { e, name, known }
+const everything = () => [light, ...[...switches.values()].map(x => x.e)];
 
 // Google -> wall. `known` is what the wall last said, so its own news is never sent back to it.
-const known = { power: undefined, level: undefined, bed: undefined, house: undefined, scan: undefined, host: undefined, wifi: undefined };
+const known = { power: undefined, level: undefined };
 let busy = 0, touched = 0, reachable = true, misses = 0, line = Promise.resolve();
 const send = body => {
     busy++;
@@ -92,27 +87,35 @@ light.events.levelControl.currentLevel$Changed.on(level => {
     clearTimeout(settle);
     settle = setTimeout(() => { settle = undefined; busy--; send({ bright: toBright(known.level) }); }, 400);
 });
-for (const [key, e] of Object.entries(switches)) {
-    e.events.onOff.onOff$Changed.on(on => {
-        if (on === known[key]) return;
-        known[key] = on;
-        if (key === "bed" || key === "host" || key === "wifi") send({ [key]: on });
-        else if (on) send({ mode: key });
-        // Turning a scene off must not light up a wall that was just switched off.
-        else send({ mode: "auto", quiet: true });
+// The switches. The wall says which there are and knows what they mean, so here they are all the same.
+const addSwitch = async ([id, name]) => {
+    const x = { name, known: undefined, e: await add(OnOffPlugInUnitDevice, id, name) };
+    switches.set(id, x);
+    x.e.events.onOff.onOff$Changed.on(on => {
+        if (on === x.known) return;
+        x.known = on;
+        send({ switch: { id, on } });
     });
-}
+};
+const sameSwitches = async list => {
+    const names = new Map(list.map(([id, name]) => [id, name]));
+    let changed = false;
+    for (const [id, x] of switches) if (names.get(id) !== x.name) { switches.delete(id); await x.e.delete(); say("took away a switch"); changed = true; }
+    for (const one of list) if (!switches.has(one[0])) { await addSwitch(one); say("added a switch"); changed = true; }
+    if (changed) fs.writeFileSync(LIST, JSON.stringify(list.map(([id, name]) => [id, name])), { mode: 0o600 });
+};
+// Have all switches ready before Google looks. If the wall is still waking up, use those of last time, or Google would think that they are gone.
+let first = [["bed", "Wall bedtime"]];
+try { first = JSON.parse(fs.readFileSync(LIST, "utf8")); } catch {}
+try { first = (await wall("/power")).switches || first; } catch {}
+await sameSwitches(first);
 
 // Wall -> Google
-const show = async (key, e, on) => {
-    known[key] = on;
-    if (e.state.onOff.onOff !== on) await e.set({ onOff: { onOff: on } });
-};
 const reach = async ok => {
     if (ok === reachable) return;
     reachable = ok;
     say(ok ? "the wall is back" : "the wall is not answering");
-    for (const e of all) await e.set({ bridgedDeviceBasicInformation: { reachable: ok } });
+    for (const e of everything()) await e.set({ bridgedDeviceBasicInformation: { reachable: ok } });
 };
 let timer;
 const soon = ms => { clearTimeout(timer); timer = setTimeout(look, ms); };
@@ -123,16 +126,20 @@ async function look() {
         misses = 0;
         await reach(true);
         if (!busy && touched < asked) {  // otherwise this is old news
-            await show("power", light, w.on);
+            known.power = w.on;
+            if (light.state.onOff.onOff !== w.on) await light.set({ onOff: { onOff: w.on } });
             if (toBright(light.state.levelControl.currentLevel ?? 1) !== w.bright) {
                 known.level = toLevel(w.bright);
                 await light.set({ levelControl: { currentLevel: known.level } });
             }
-            await show("bed", switches.bed, w.bed);
-            await show("host", switches.host, w.host === true);
-            await show("wifi", switches.wifi, w.wifi === true);
-            await show("house", switches.house, w.on && w.mode === "house");
-            await show("scan", switches.scan, w.on && w.mode === "scan");
+            if (w.switches) {  // an older board.py has none
+                await sameSwitches(w.switches);
+                for (const [id, , on] of w.switches) {
+                    const x = switches.get(id);
+                    x.known = on;
+                    if (x.e.state.onOff.onOff !== on) await x.e.set({ onOff: { onOff: on } });
+                }
+            }
         }
     } catch (e) {
         if (++misses === 3) await reach(false).catch(() => {});

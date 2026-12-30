@@ -54,6 +54,9 @@ What is happening around the house, and far away. The two cities are out of the 
 </tr>
 <tr>
 <td align="center" valign="top" width="25%"><img src="images/fact.gif" width="192" alt="Facts and questions"><br><b>Facts and questions</b><br>Any time. You can add your own.</td>
+<td align="center" valign="top" width="25%"><img src="images/worst-goose.gif" width="192" alt="Worst case: a goose"><br><b>Worst case: a goose</b><br>What to do, in four pages. Part of the fun facts.</td>
+<td align="center" valign="top" width="25%"><img src="images/worst-pan.gif" width="192" alt="Worst case: a pan on fire"><br><b>Worst case: a pan on fire</b><br>Twelve of these are real advice</td>
+<td align="center" valign="top" width="25%"><img src="images/worst-aliens.gif" width="192" alt="Worst case: aliens"><br><b>Worst case: aliens</b><br>Two are just silly</td>
 </tr>
 </table>
 

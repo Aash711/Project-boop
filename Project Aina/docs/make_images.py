@@ -117,6 +117,7 @@ def scenes():
         "cities": lambda: B.scene_cities(CITIES, False),
         "memory": lambda: B.scene_memory(holiday(), datetime.date(2023, 7, 14)),
         "fact": lambda: B.scene_fact(next(f for f in B.FACTS if "OCTOPUS" in f.upper()), False, False, 1),
+        "worst-goose": lambda: B.scene_worst(B.worst_goose), "worst-pan": lambda: B.scene_worst(B.worst_pan), "worst-aliens": lambda: B.scene_worst(B.worst_aliens),
         "match": lambda: B.scene_match(MATCH, "live"),
         "goal": lambda: B.scene_goal(MATCH),
         "race": lambda: B.scene_f1_live(RACE),
