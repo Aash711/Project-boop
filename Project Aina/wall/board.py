@@ -109,17 +109,38 @@ def post_whole(url, body):
 
 # ---------- settings ----------
 def load():
-    try:
-        with open(CONFIG) as f:
-            return {**copy.deepcopy(SETTINGS), **json.load(f)}
-    except FileNotFoundError:
-        return copy.deepcopy(SETTINGS)
+    """The settings; or the copy from the save before, if a power cut spoiled the newest file."""
+    spoiled = None
+    for path in (CONFIG, CONFIG + ".bak"):
+        try:
+            with open(path) as f:
+                cfg = {**copy.deepcopy(SETTINGS), **json.load(f)}
+            if spoiled:
+                print("The newest settings were damaged, so the wall is using the ones from the save before.", flush=True)
+                save(cfg)
+            return cfg
+        except FileNotFoundError:
+            pass
+        except (ValueError, TypeError) as e:
+            spoiled = e
+    if spoiled:
+        raise spoiled
+    return copy.deepcopy(SETTINGS)
 
 
 def save(cfg):
     tmp = CONFIG + ".tmp"
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(cfg, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())  # really on the card before it takes the old one's place
+    try:
+        with open(CONFIG) as f:
+            if not isinstance(json.load(f), dict):  # only a good file may become the spare
+                raise ValueError
+        os.replace(CONFIG, CONFIG + ".bak")
+    except (OSError, ValueError):
+        pass
     os.replace(tmp, CONFIG)
 
 

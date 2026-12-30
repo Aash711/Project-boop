@@ -2,6 +2,7 @@
 personal.json
 config.json
 config.json.tmp
+config.json.bak
 photos/
 finds/
 *backup*.zip

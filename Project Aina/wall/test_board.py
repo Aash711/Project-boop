@@ -496,6 +496,17 @@ class T(unittest.TestCase):
             b.change({"mode":"match"})
             for _ in range(600): b.direct(); p.show(b.frames(),b.scene()); now[0]+=1
         s.assertEqual(b.view(),"match"); s.assertLessEqual(n.count("Draw/SendHttpGif"),600//20+2)
+    def test_power_cut(s):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d,mock.patch.object(B,"CONFIG",d+"/config.json"),mock.patch("builtins.print"):
+            s.assertEqual(B.load(),B.SETTINGS); one={**B.SETTINGS,"message":"one"}; B.save(one); B.save({**one,"message":"two"}); s.assertEqual(B.load()["message"],"two")
+            for f in ("config.json","config.json.bak"): s.assertEqual(stat.S_IMODE(os.stat(d+"/"+f).st_mode),0o600)
+            for junk in ("",'{"message": "tw',"\0"*50,"[1]"):
+                open(d+"/config.json","w").write(junk); s.assertEqual(B.load()["message"],"one")
+            B.save({**one,"message":"three"}); s.assertEqual(B.load()["message"],"three")
+            open(d+"/config.json","w").write(""); s.assertEqual(B.load()["message"],"one"); os.remove(d+"/config.json"); s.assertEqual(B.load()["message"],"one")
+            open(d+"/config.json.bak","w").write("")
+            with s.assertRaises(ValueError): B.load()
     def test_careful(s):
         x=B.Pixoo({"animate":True,"loops":True,"pixoo":"h"}); x.slow,x.level=True,80; now=[1e9]; sent=[]; x.command=lambda **k:sent.append(k)
         import base64
