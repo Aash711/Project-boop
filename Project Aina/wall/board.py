@@ -50,8 +50,8 @@ PICTURES = threading.Lock()  # one at a time, to spare the Pi's memory
 PORT = 8080
 REDIRECT = "http://127.0.0.1:8080/callback"
 SETTINGS = {"mode": "auto", "flight": "", "lat": None, "lon": None,
-            "client_id": "", "refresh_token": "", "pixoo": "", "animate": True, "loops": False, "clock24": False, "celsius": False,
-            "message": "", "off": [], "house_facts": [], "family": [], "birthdays": [], "countdowns": [], "tennis": [],
+            "client_id": "", "refresh_token": "", "pixoo": "", "animate": True, "clock24": False, "celsius": False,
+            "message": "", "off": [], "house_facts": [], "family": [], "phones": {}, "birthdays": [], "countdowns": [], "tennis": [],
             "trash_day": None, "bins": {}, "trash_done": "", "trash_late": "", "packages": [], "leaving": [], "taken": {}, "cricket": ["India", "India Women"], "notes": [], "years": {},
             "wheels": ["Dinner: Biryani, Tacos, Pizza, Sushi, Pasta, Dosa", f"Dishes: {', '.join(OURS['names'])}", f"Movie pick: {', '.join(OURS['names'])}"],
             "wake": "07:00", "wake_weekend": "08:30", "sleep": "23:30", "routine": True, "bright": 80, "giphy_key": "",
@@ -60,7 +60,7 @@ SETTINGS = {"mode": "auto", "flight": "", "lat": None, "lon": None,
             "wifi_name": "", "wifi_password": "", "transit_key": "", "station": OURS["station"], "trains": "both", "backed_up": "", "dark": False, "lively": False}
 CODES = {"host": "hostcode", "wifi": "wifi"}  # codes that show for a minute. The host one still asks for the PIN.
 # Never part of a backup: a lost file should not open any doors.
-PRIVATE = ("client_id", "refresh_token", "giphy_key", "transit_key", "wifi_name", "wifi_password", "pin", "pixoo", "backed_up", "dark")
+PRIVATE = ("phones", "client_id", "refresh_token", "giphy_key", "transit_key", "wifi_name", "wifi_password", "pin", "pixoo", "backed_up", "dark")
 # Aircraft broadcast three-letter airline codes; tickets use two.
 AIRLINES = {"AA": "AAL", "AC": "ACA", "AF": "AFR", "AI": "AIC", "AS": "ASA", "B6": "JBU",
             "BA": "BAW", "DL": "DAL", "EK": "UAE", "EY": "ETD", "F9": "FFT", "HA": "HAL",
@@ -3180,7 +3180,7 @@ def scene_house(w, family, guests=(), accent=None, song="", arrival=None, birthd
     _, dark = sky_at(hour, 64)
     grey = w["sky"] in ("rain", "storm", "snow", "fog", "cloud")
     back = gradient(*weather_sky({**w, "night": dark})) if grey else sky_at(hour, 58)[0]
-    family = list(family)[:4] or ["host one", "host two"]
+    family = ["host one", "host two"] if family is None else [n for n in list(family)[:4] if n != arrival]
     party = bool(accent)
     asleep = (hour < 6 or hour >= 23.5) and not party and not guests and not arrival
     morning, dinner = 6 <= hour < 10, 17.5 <= hour < 20.5
@@ -5622,11 +5622,10 @@ class Pixoo:
     # The first Pixoo 64 and the newer one (Pixoo 64 II) take the same commands at different addresses.
     DOORS = ("/post", ":9000/divoom_api")
     # The newer one needs about 1.5 seconds for each picture, shows an hourglass until a loop is complete, and
-    # restarts itself when it is rushed. So it gets stills, with a rest after each; short loops only if the host asks.
+    # restarts itself when it is rushed. So it only gets stills, with a rest after each: loops made it restart.
     # Every restart makes the wall more careful for the next two hours: longer rests and less light, as light is power.
-    LOOP, NEXT, CAREFUL, LISTEN = 4, 20, 7200, 5
+    NEXT, CAREFUL, LISTEN = 20, 7200, 5
     REST, EVERY, LIGHT = (4, 8, 15, 30), (15, 20, 30, 60), (0.45, 0.30, 0.22, 0.16)
-    MOVING = ("house", "trippy", "fun", "dates", "photos", "art")
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
     def __init__(self, cfg):
@@ -5659,12 +5658,9 @@ class Pixoo:
         self.was = f"{kind} ({len(frames)} pictures, {min(load, most):.0%} light)"
         return frames if load <= most else [f.point(lambda v: round(v * most / load)) for f in frames]
 
-    def moving(self, kind):
-        return self.cfg["loops"] and kind in self.MOVING and not self.care
-
-    def stay(self, kind):
+    def stay(self):
         """The least time a scene needs on the newer model, in seconds."""
-        return (60 if self.moving(kind) else self.EVERY[self.care]) if self.slow else 0
+        return self.EVERY[self.care] if self.slow else 0
 
     def command(self, **body):
         """The newer model now and then refuses a command or hangs up for no reason, so ask it again calmly."""
@@ -5744,30 +5740,19 @@ class Pixoo:
         age = now - self.sent_at
         if age < self.REST[self.care]:
             return False
-        if self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"]:
-            raw = hashlib.sha256(b"".join(f.tobytes() for f in frames)).digest()
-            if fresh and raw == self.sent and age < 900:
-                self.scene = scene
-                return False
-            if not (fresh or (raw != self.sent and age >= (120 if scene[0] == "art" else 240)) or age >= 900):
-                return False
-            count = min(self.LOOP, len(frames))
-            some = [frames[n * len(frames) // count] for n in range(count)]
-            self.upload(self.dim(some, scene[0]), round(getattr(frames, "ms", STEP_MS) * len(frames) / count))
-        else:
-            turn = 0 if fresh else self.turn + 1
-            at = 1 if scene[0] == "spin" else self.MOMENTS[turn % len(self.MOMENTS)]  # a wheel has to end on the winner
-            still = frames[min(len(frames) - 1, int(len(frames) * at))]
-            raw = hashlib.sha256(still.tobytes()).digest()
-            pause, same = max(10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care]), raw == self.sent
-            if fresh and same and age < 180:  # it is up already
-                self.scene, self.turn = scene, 0
-                return False
-            if not (fresh or age >= pause and not same or age >= 180):
-                self.turn = turn if age >= pause else self.turn
-                return False
-            self.upload(self.dim([still], scene[0]), 1000)  # with a longer time, the next picture would have to wait
-            self.turn = turn
+        turn = 0 if fresh else self.turn + 1
+        at = 1 if scene[0] == "spin" else self.MOMENTS[turn % len(self.MOMENTS)]  # a wheel has to end on the winner
+        still = frames[min(len(frames) - 1, int(len(frames) * at))]
+        raw = hashlib.sha256(still.tobytes()).digest()
+        pause, same = max(10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care]), raw == self.sent
+        if fresh and same and age < 180:  # it is up already
+            self.scene, self.turn = scene, 0
+            return False
+        if not (fresh or age >= pause and not same or age >= 180):
+            self.turn = turn if age >= pause else self.turn
+            return False
+        self.upload(self.dim([still], scene[0]), 1000)  # with a longer time, the next picture would have to wait
+        self.turn = turn
         self.sent, self.sent_at, self.scene, self.error = raw, time.time(), scene, ""
         return True
 
@@ -5811,6 +5796,79 @@ def home_ip(s):
     except ValueError:
         return None
     return str(ip) if ip.is_private and not ip.is_loopback else None
+
+
+class Phones:
+    """Who is home, going by whose phone is on the Wi-Fi. Only for phones their owners added, and nothing is written down."""
+    AWAY, SWEEP, WAIT = 1200, 900, 12  # phones nap, so somebody is only out after 20 quiet minutes
+
+    def __init__(self, cfg):
+        self.cfg, self.seen, self.last, self.swept, self.began = cfg, {}, time.time(), 0, time.time()
+
+    @staticmethod
+    def table():
+        """The phones and other things the Pi has just heard from: address to hardware address."""
+        with open("/proc/net/arp") as f:
+            rows = [line.split() for line in f.readlines()[1:]]
+        return {r[0]: r[3].lower() for r in rows if len(r) >= 6 and int(r[2], 16) & 2 and r[3] != "00:00:00:00:00:00"}
+
+    @staticmethod
+    def router():
+        with open("/proc/net/route") as f:
+            for r in (line.split() for line in f.readlines()[1:]):
+                if r[1] == "00000000" and int(r[2], 16):
+                    return ".".join(str(b) for b in int(r[2], 16).to_bytes(4, "little"))
+        return ""
+
+    def knock(self, ips):
+        """An empty message makes the Pi ask who has each address. Returns who answered."""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            for ip in ips:
+                try:
+                    s.sendto(b"", (ip, 9))
+                except OSError:
+                    pass
+                time.sleep(.05)
+        time.sleep(self.WAIT)  # an old answer is only thrown away after a few unanswered questions
+        return {ip: mac for ip, mac in self.table().items() if ip in ips}
+
+    def add(self, name, ip):
+        mac = self.table().get(ip)
+        if not mac:
+            raise ValueError("The Pi cannot see this phone. Is it on the home Wi-Fi?")
+        phones = {n: p for n, p in self.cfg["phones"].items() if p["mac"] != mac and n != name}
+        self.cfg["phones"] = {**phones, name: {"mac": mac, "ip": ip}}
+        self.seen[name] = time.time()
+
+    def out(self):
+        now = time.time()
+        return [n for n in self.cfg["phones"] if now - self.seen.get(n, self.began) > self.AWAY]
+
+    def poll(self):
+        """Returns the names of those who just came home, and whether a phone has a new address."""
+        phones, now, router = dict(self.cfg["phones"]), time.time(), self.router()
+        gone, self.last, was = now - self.last, now, self.out()
+        if not phones:
+            return [], False
+        heard = self.knock({p["ip"] for p in phones.values()} | ({router} if router else set()))
+        if router not in heard:  # the Pi itself is cut off, so this says nothing about the phones
+            for n in phones:
+                self.seen[n] = min(time.time(), self.seen.get(n, self.began) + gone)
+            return [], False
+        lost = [n for n, p in phones.items() if heard.get(p["ip"]) != p["mac"]]
+        if any(n in was for n in lost) and now - self.swept > self.SWEEP:  # perhaps the router gave it another address
+            self.swept = now
+            near = router.rsplit(".", 1)[0]
+            heard.update(self.knock({f"{near}.{n}" for n in range(1, 255)} - {self.cfg["pixoo"]}))
+        where, back, moved = {mac: ip for ip, mac in heard.items()}, [], False
+        for n, p in phones.items():
+            if p["mac"] in where:
+                self.seen[n] = time.time()
+                back += [n] if n in was else []
+                if where[p["mac"]] != p["ip"] and self.cfg["phones"].get(n) == p:
+                    self.cfg["phones"] = {**self.cfg["phones"], n: {**p, "ip": where[p["mac"]]}}
+                    moved = True
+        return [n for n in back if n in self.cfg["phones"]], moved
 
 
 class Finds:
@@ -5923,7 +5981,7 @@ class Board:
         self.football, self.racing = Football(), Racing()
         self.tennis, self.finds, self.trash = Tennis(cfg), Finds(cfg), Trash(cfg)
         self.focus, self.skipped = None, False
-        self.cricket, self.trains = Cricket(cfg), Trains(cfg)
+        self.cricket, self.trains, self.phones = Cricket(cfg), Trains(cfg), Phones(cfg)
         self.game, self.line, self.grid = None, [], bytearray(PAINT * PAINT)  # the party game that is on, and those waiting
         self.storm, self.stormed, self.moved = [], 0, 0
         self.fresh, self.shown, self.shown_at = 0, 0, 0  # a busy game reaches the wall every few seconds, not on every tap
@@ -5984,7 +6042,7 @@ class Board:
         if kind == "house":
             dark = self.weather.now()["night"]
             self.caper = self.dice.choices(CAPERS, (4, 0 if dark else 3, 2 if dark else .4, 1, 2, 3))[0]
-        self.until = time.time() + (seconds or max(self.cfg["every"], self.pixoo.stay(kind)))
+        self.until = time.time() + (seconds or max(self.cfg["every"], self.pixoo.stay()))
         self.wake.set()
 
     # The daily routine
@@ -6132,7 +6190,7 @@ class Board:
             (str([(t["at"], int((t["at"] - time.time()) // 60)) for t in self.trains.next()]),) if k == "trains" else
             (str(self.counting()),) if k == "countdown" else (str(self.trash.due()),) if k == "trash" else (str(self.parcels()),) if k == "package" else
             tuple((c["time24"], c["temp"], c["sky"]) for c in self.weather.cities()) if k == "cities" else (self.cfg["message"],) if k == "message" else
-            (self.spotify.cover_url, self.spotify.playing(), len(self.home()), self.birthday()) if k == "house" else
+            (self.spotify.cover_url, self.spotify.playing(), len(self.home()), str(self.phones.out()), self.birthday()) if k == "house" else
             self.score_line() if k == "match" else
             (self.racing.show and self.racing.show["state"],) if k == "f1" else ()))
 
@@ -6234,7 +6292,9 @@ class Board:
             music = self.spotify.playing()
             cover = self.spotify.cover or Image.new("RGB", (8, 8), CORAL)
             names = [g["name"] for g in self.home() if g["name"] != self.extra]
-            return scene_house(self.weather.now(), self.cfg["family"], names, accent_of(cover) if music else None,
+            out = self.phones.out()
+            family = [n for n in self.cfg["family"] if n not in out] if self.cfg["family"] else None
+            return scene_house(self.weather.now(), family, names, accent_of(cover) if music else None,
                                self.spotify.track["title"] if music else "", self.extra, self.birthday(), self.caper)
         if k == "sky":
             return scene_sky(self.flights, self.weather.now(), self.seed + int(time.time() // 15))
@@ -6270,6 +6330,32 @@ class Board:
     def home(self):
         """Guests who have arrived. They slip out after ten hours."""
         return [g for g in self.inside if time.time() - g["at"] < 36000]
+
+    def mine(self, new, ip):
+        """The person holding this phone adds it, or takes it off again."""
+        name = new.get("name")
+        with self.lock:
+            if name not in self.cfg["family"]:
+                raise ValueError("Save the names of who lives here first.")
+            if new.get("on") is True:
+                self.phones.add(name, ip)
+            else:
+                self.cfg["phones"] = {n: p for n, p in self.cfg["phones"].items() if n != name}
+            save(self.cfg)
+        self.wake.set()
+
+    def phone_loop(self):
+        while True:
+            try:
+                back, moved = self.phones.poll()
+                with self.lock:
+                    if moved:
+                        save(self.cfg)
+                    if "house" not in self.cfg["off"] and self.kind not in ("off", "goodnight"):
+                        self.queue += [("house", 20, n) for n in back]
+            except Exception as e:
+                print("who is home:", type(e).__name__, flush=True)
+            time.sleep(60)
 
     def birthday(self):
         """The name of whoever has a birthday today. Entries look like 'Ana 3/14'."""
@@ -6720,6 +6806,7 @@ class Board:
                 c["house_facts"] = [str(f)[:90].strip() for f in new["house_facts"][:40] if str(f).strip()]
             if isinstance(new.get("family"), list):
                 c["family"] = [plain(str(f))[:10] for f in new["family"][:4] if plain(str(f))]
+                c["phones"] = {n: p for n, p in c["phones"].items() if n in c["family"]}
             if isinstance(new.get("tennis"), list):
                 c["tennis"] = [str(n)[:30].strip() for n in new["tennis"][:12] if plain(str(n))]
             if new.get("trains") in ("both", "north", "south"):
@@ -6746,7 +6833,7 @@ class Board:
             if isinstance(new.get("every"), int):
                 c["every"] = max(15, min(600, new["every"]))
                 self.until = min(self.until, time.time() + c["every"])
-            for k in ("guests", "approve", "loops"):
+            for k in ("guests", "approve"):
                 if isinstance(new.get(k), bool):
                     c[k] = new[k]
             if isinstance(new.get("topics"), list):
@@ -6865,12 +6952,12 @@ class Board:
             t = self.spotify.track
             show = lambda g: {"id": g["id"], "name": g["name"], "text": g["text"],
                               "image": base64.b64encode(g["image"]).decode() if g["image"] else ""}
-            return {"slow": self.pixoo.slow, "health": self.pixoo.health(), "ready": self.ready(), **{k: self.cfg[k] for k in ("every", "loops", "dark", "mode", "flight", "message", "off", "house_facts", "family", "birthdays", "countdowns", "tennis", "cricket", "wheels", "station", "trains", "backed_up", "wake", "wake_weekend", "sleep", "routine", "bright", "topics", "guests", "approve", "scores")},
+            return {"slow": self.pixoo.slow, "health": self.pixoo.health(), "ready": self.ready(), **{k: self.cfg[k] for k in ("every", "dark", "mode", "flight", "message", "off", "house_facts", "family", "birthdays", "countdowns", "tennis", "cricket", "wheels", "station", "trains", "backed_up", "wake", "wake_weekend", "sleep", "routine", "bright", "topics", "guests", "approve", "scores")},
                     "view": self.kind, "scenes": SCENES, "counting": self.counting(), "trash": self.trash.status(), "packages": self.cfg["packages"], "today": today().isoformat(), "leaving": self.cfg["leaving"], "alert": (lambda a: a and {"id": a[0]["id"], "left": a[1]})(self.alert()), "focus": self.timing(), "taken": self.cfg["taken"], "party": self.playing(), "waiting": len(self.line), "wifi": self.cfg["wifi_name"], "can_train": bool(self.cfg["transit_key"]),
                     "coming": [{"at": t["at"], "north": t["north"], "late": t["late"]} for t in self.trains.next()], "spins": [w[0] for w in map(read_wheel, self.cfg["wheels"]) if w],
                     "badwheels": [w for w in self.cfg["wheels"] if not read_wheel(w)], "notes": [{**n, "at": int(n["at"])} for n in self.cfg["notes"] if not n["shown"] or time.time() - n["shown"] < 43200],
                     "passed": [c[0] for c in map(read_countdown, self.cfg["countdowns"]) if c and c[1] < 0],
-                    "unread": [b for b in self.cfg["countdowns"] if not read_countdown(b)], "inside": [g["name"] for g in self.home()], "ready": self.ready(), "photos": photos(), "finds": [{"name": n, "about": self.finds.book["titles"].get(n, "")} for n in photos(FINDS)],
+                    "unread": [b for b in self.cfg["countdowns"] if not read_countdown(b)], "inside": [g["name"] for g in self.home()], "phones": {n: n not in self.phones.out() for n in self.cfg["phones"]}, "ready": self.ready(), "photos": photos(), "finds": [{"name": n, "about": self.finds.book["titles"].get(n, "")} for n in photos(FINDS)],
                     "finding": self.finds.busy.locked(), "can_find": bool(self.cfg["giphy_key"]), "address": self.address,
                     "song": f"{t['title']} by {t['artist']}" if t and t["artist"] else t["title"] if t else "",
                     "pending": [show(g) for g in self.pending],
@@ -7127,7 +7214,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <div id=app hidden><h1>On the wall now</h1><p id=now role=status></p><img id=im alt="Live board view"><div class=row id=top><button id=skip>Next scene</button><button class=q id=pow1>Turn off</button></div>
 <p id=stay hidden><span id=stayt></span> <button id=back>Back to the mix</button></p>
 <section class=c id=ask hidden><h2>Guests are asking</h2><div id=pend></div></section>
-<div class=pane id=p-scenes><section><h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button><label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label><div id=lp hidden><label class=s><input type=checkbox id=loops>Moving scenes</label><p class=n>Some scenes move, after an hourglass of about 6 seconds. Off is steadier.</p></div></section>
+<div class=pane id=p-scenes><section><h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button><label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label></section>
 <p class=n>Tap <b>Show</b> to keep one scene up. The switch decides if it joins the auto mix.</p><div id=groups></div></div>
 <div class=pane id=p-party hidden><details open><summary>QR codes for guests</summary><p>Tap one to make it bigger or print it.</p><div class=codes><a href="/qr#guest"><img src="/qr/guest.png" alt="Guest page QR code">Guest</a><a href="/qr#host"><img src="/qr/host.png" alt="Host page QR code">Host</a></div><div class=row style="margin-top:14px"><button id=scanb>Show guest code on the wall</button><button id=wfb>Show Wi-Fi code on the wall</button><a class=file id=wfc href="/qr#both">Guest + Wi-Fi card</a></div><p id=wfm role=status style="margin:12px 0 0"></p></details>
 <details><summary>Vote or draw together</summary><p id=gs role=status></p><div class=row id=gb style="margin-bottom:12px"><button id=ge></button><button class=q id=gc>Clear drawing</button><button class=q id=gk>Keep drawing</button></div>
@@ -7150,6 +7237,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <label>Wake up, weekdays<input type=time id=wake></label><label>Wake up, weekends<input type=time id=wake_weekend></label><label>Bedtime<input type=time id=sleep></label><label>Brightness<input type=range id=bright min=10 max=100 step=5 style="width:100%;height:44px"></label>
 <label class=s><input type=checkbox id=routine>Follow these times</label><button id=sendr>Save times</button><div class=row style="margin-top:12px"><button class=q id=up1>I'm up</button><button class=q id=bed1>Good night</button></div><p>Good night brings the wall back in the morning. Turn off, at the top, keeps it dark until you turn it on.</p></details>
 <details><summary>People and birthdays</summary><label>Who lives here (up to 4, one per line)<textarea id=family rows=3></textarea></label><label>Birthdays, month first (one per line)<textarea id=birthdays rows=3 placeholder="Ana 3/14"></textarea></label><button id=sendh>Save</button></details>
+<details><summary>Who's home</summary><p>Open this page on your own phone, at home on Wi-Fi, and tap <b>This is my phone</b> next to your name. The living house then shows who is in. Only add your own phone.</p><div id=who></div><p id=whom role=status></p><p class=n>Someone shows as out after about 20 minutes. Nothing is written down, and you can remove your phone here.</p></details>
 <details><summary>Fun facts about you</summary><textarea id=facts rows=5 aria-label="Fun facts, one per line" placeholder="One per line"></textarea><button id=sendx>Save facts</button></details>
 <details><summary>Tennis players you follow</summary><p>Their matches always show. So do the big rounds.</p><textarea id=tennis rows=3 aria-label="Tennis players, one per line" placeholder="One surname per line"></textarea><button id=sendt>Save players</button></details>
 <details><summary>Cricket teams you follow</summary><p>Full names, like India, India Women or Mumbai Indians.</p><textarea id=cricket rows=3 aria-label="Cricket teams, one per line"></textarea><button id=sendk>Save teams</button></details>
@@ -7165,13 +7253,13 @@ const el=(t,o,...k)=>{const e=Object.assign(document.createElement(t),o);e.appen
 const show=()=>{$('now').textContent=[N[S.view]||'Guest request',S.song&&'Playing '+S.song,...S.errors].filter(Boolean).join('. ');$('im').src='/frame.gif?'+Date.now();
 $('auto').setAttribute('aria-pressed',S.mode==='auto');$('stay').hidden=S.mode==='auto';$('stayt').textContent='Staying on '+N[S.mode];if(![...$('every').options].some(o=>+o.value===S.every))$('every').append(el('option',{value:S.every,textContent:S.every+' seconds'}));if(document.activeElement!==$('every'))$('every').value=S.every;
 for(const d of $('groups').children){let on=0,all=0;for(const w of d.querySelectorAll('.sc')){const k=w.dataset.k,b=w.querySelector('button'),here=S.mode===k;all++;on+=!S.off.includes(k);b.setAttribute('aria-pressed',here);b.textContent=here?'On':'Show';w.querySelector('small').textContent=S.ready.includes(k)||S.off.includes(k)?'':k==='trains'&&!S.can_train?'Needs a free 511 key':WHY[k]||'Nothing to show right now';w.querySelector('input').checked=!S.off.includes(k)}d.querySelector('i').textContent=on+' of '+all+' in the mix'}
-const H=S.health,dur=t=>t<90?'a minute':t<5400?Math.round(t/60)+' minutes':Math.round(t/3600)+' hours';$('px').textContent=!H.up&&!H.falls?'Not connected yet.':(H.up?'Connected for '+dur(H.up)+'. ':'Not answering right now. ')+(H.falls?'It went away '+H.falls+(H.falls>1?' times':' time')+' in the last day. The last time, at '+new Date(H.last[0]*1000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})+', it '+H.last[1]+'.':'No restarts in the last day.')+(H.care?' The wall is taking it slower and dimmer for a while.':'');$('addr').textContent=S.address;$('inside').textContent=S.inside.join(', ')||'nobody yet';
+const H=S.health,dur=t=>t<90?'a minute':t<5400?Math.round(t/60)+' minutes':Math.round(t/3600)+' hours';const fam=JSON.stringify([S.family,S.phones]);if($('who').dataset.v!==fam){$('who').dataset.v=fam;$('who').replaceChildren(...S.family.length?S.family.map(n=>{const has=n in S.phones,b=el('button',{textContent:has?'Remove':'This is my phone',ariaLabel:(has?'Remove the phone of ':'This is the phone of ')+n});b.dataset.n=n;b.dataset.on=has?0:1;if(has)b.className='q';return el('div',{className:'sc'},el('div',{},el('b',{textContent:n}),el('small',{textContent:has?S.phones[n]?'Home':'Out':'No phone added'})),b)}):[el('p',{textContent:'First save your names under People and birthdays.'})])}$('px').textContent=!H.up&&!H.falls?'Not connected yet.':(H.up?'Connected for '+dur(H.up)+'. ':'Not answering right now. ')+(H.falls?'It went away '+H.falls+(H.falls>1?' times':' time')+' in the last day. The last time, at '+new Date(H.last[0]*1000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})+', it '+H.last[1]+'.':'No restarts in the last day.')+(H.care?' The wall is taking it slower and dimmer for a while.':'');$('addr').textContent=S.address;$('inside').textContent=S.inside.join(', ')||'nobody yet';
 const ids=S.pending.map(p=>p.id).join();if(ids!==had){had=ids;$('ask').hidden=!ids;$('pend').replaceChildren(...S.pending.map(p=>{const box=el('div',{style:'margin-bottom:16px'},el('p',{textContent:p.text?p.name+': '+p.text:'From '+p.name}));
 if(p.image){const c=el('canvas',{width:96,height:96,style:'width:192px;margin-bottom:10px'}),g=c.getContext('2d'),d=g.createImageData(96,96),b=atob(p.image);for(let i=0,j=0;i<b.length;i+=3){d.data[j++]=b.charCodeAt(i);d.data[j++]=b.charCodeAt(i+1);d.data[j++]=b.charCodeAt(i+2);d.data[j++]=255}g.putImageData(d,0,0);box.append(c)}
 const ok=v=>()=>call('/review',{id:p.id,ok:v}).then(tick);box.append(el('div',{className:'row'},el('button',{textContent:'Put it up',onclick:ok(true)}),el('button',{textContent:'No thanks',className:'q',onclick:ok(false)})));return box}))}
 $('pow1').textContent=S.dark?'Turn on':'Turn off';const sk=S.photos.join()+JSON.stringify(S.taken)+all;if(sk!==shots){shots=sk;const L=[...S.photos].reverse();$('phm').hidden=all||L.length<=12;$('phm').textContent='Show all '+L.length;$('ph').replaceChildren(...L.slice(0,all?999:12).map(n=>{const im=el('img',{alt:'Saved picture'});pics[n]??=fetch('/media/'+n,{headers:{'X-Pin':pin}}).then(r=>r.blob()).then(b=>URL.createObjectURL(b));pics[n].then(u=>im.src=u);
 return el('div',{},im,el('input',{type:'date',value:S.taken[n]||'',ariaLabel:'Date taken',className:'d',onchange:e=>call('/taken',{name:n,day:e.target.value}).then(tick)}),el('button',{textContent:'Remove',className:'q',onclick:()=>call('/unphoto',{name:n}).then(tick)}))}))}
-for(const k of ['guests','approve','routine','loops'])$(k).checked=S[k];$('lp').hidden=!S.slow;
+for(const k of ['guests','approve','routine'])$(k).checked=S[k];
 $('lvl').replaceChildren(...S.leaving.map(p=>{const on=S.alert&&S.alert.id===p.id,d=new Date(p.day+'T12:00'),when=p.repeat==='weekdays'?'weekdays':p.repeat==='weekly'?'every '+d.toLocaleDateString('en-US',{weekday:'long'}):d.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'}),m=(t=>(t+1440)%1440)(+p.time.slice(0,2)*60+ +p.time.slice(3)-p.travel),clk=t=>(((t/60|0)+11)%12+1)+':'+String(t%60).padStart(2,'0')+(t<720?' AM':' PM');
 return el('div',{style:'margin-bottom:14px'},el('p',{textContent:p.name+', '+when+': leave at '+clk(m)+(on?S.alert.left>0?'. '+S.alert.left+' min to go!':'. Time to go!':''),style:'margin:0 0 6px;font-weight:700'}),el('div',{className:'row'},...(on?[el('button',{textContent:"We're on our way",onclick:()=>lv({id:p.id,gone:true})})]:[]),el('button',{textContent:'Remove',className:'q',onclick:()=>lv({id:p.id})})))}));
 const g=S.party;$('gn').hidden=!!g;$('gb').hidden=!g;$('gc').hidden=$('gk').hidden=!g||g.kind!=='draw';if(g)$('ge').textContent=g.kind==='draw'?'Close the drawing board':g.done?'Next':'Show the answer';if(!gsay)$('gs').textContent=!g?'Pick a question or open the drawing board.':g.kind==='draw'?'The drawing board is open.':(g.kind==='truths'?(g.name||'A guest')+', two truths and a lie: ':g.question+' ')+g.options.map((o,n)=>o+' '+g.counts[n]).join(', ')+(S.waiting?'. '+S.waiting+' more waiting.':'');
@@ -7203,8 +7291,8 @@ $('bku').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f||!
 const BN={trash:'Trash',recycling:'Recycling',compost:'Compost'};$('tbins').replaceChildren(...Object.entries(BN).map(([k,n])=>el('label',{textContent:n},el('select',{id:'b-'+k},...[['weekly','Every week'],['now','Every 2 weeks, from this one'],['next','Every 2 weeks, from the next'],['','Never']].map(([v,t])=>el('option',{value:v,textContent:t}))))));
 $('sendb').onclick=()=>set({trash_day:$('tday').value===''?null:+$('tday').value,bins:Object.fromEntries(Object.keys(BN).map(k=>[k,$('b-'+k).value]))});$('tout').onclick=()=>set({trash_out:!S.trash.out});$('tlate').onclick=()=>set({trash_later:!S.trash.later});
 const pk=o=>call('/package',o).then(async r=>{await tick();$('pkm').textContent=r.say||'';return r.ok});$('pka').onclick=()=>pk({name:$('pkn').value,day:$('pkd').value}).then(ok=>{if(ok)$('pkn').value=''});
-$('sendc').onclick=()=>set({countdowns:$('countdowns').value.split('\\n')});$('sendh').onclick=()=>set({family:$('family').value.split('\\n'),birthdays:$('birthdays').value.split('\\n')});$('sendr').onclick=()=>set({wake:$('wake').value,wake_weekend:$('wake_weekend').value,sleep:$('sleep').value,bright:+$('bright').value});$('up1').onclick=()=>set({up:true});$('bed1').onclick=()=>set({bed:true});$('pow1').onclick=()=>set({power:!!S.dark});$('look').onclick=()=>call('/find',{look:true}).then(()=>setTimeout(tick,600));$('sendq').onclick=()=>set({topics:$('topics').value.split('\\n')});$('sendt').onclick=()=>set({tennis:$('tennis').value.split('\\n')});$('bye').onclick=()=>set({goodbye:true});$('every').onchange=()=>set({every:+$('every').value});$('auto').onclick=$('back').onclick=()=>set({mode:'auto'});const tab=t=>{for(const p of document.querySelectorAll('.pane'))p.hidden=p.id!=='p-'+t;for(const b of $('tabs').children)b.setAttribute('aria-pressed',b.dataset.t===t);try{localStorage.tab=t}catch{}};for(const b of $('tabs').children)b.onclick=()=>{tab(b.dataset.t);scrollTo(0,b.dataset.t==='scenes'?0:$('top').offsetTop)};let t0;try{t0=localStorage.tab}catch{}tab($('p-'+t0)?t0:'scenes');$('scanb').onclick=()=>set({mode:'scan'});$('skip').onclick=()=>set({skip:true});$('sendm').onclick=()=>set({message:$('message').value});$('sendf').onclick=()=>set({flight:$('flight').value,mode:'flight'});
-$('sendx').onclick=()=>set({house_facts:$('facts').value.split('\\n')});$('clear').onclick=()=>set({reset_scores:true});for(const k of ['guests','approve','routine','loops'])$(k).onchange=e=>set({[k]:e.target.checked});
+$('sendc').onclick=()=>set({countdowns:$('countdowns').value.split('\\n')});$('who').onclick=e=>{const b=e.target.closest('button');if(b)call('/mine',{name:b.dataset.n,on:b.dataset.on==='1'}).then(a=>{$('whom').textContent=a.say||'Done!';setTimeout(tick,300)}).catch(()=>$('whom').textContent='That did not work. Try again.')};$('sendh').onclick=()=>set({family:$('family').value.split('\\n'),birthdays:$('birthdays').value.split('\\n')});$('sendr').onclick=()=>set({wake:$('wake').value,wake_weekend:$('wake_weekend').value,sleep:$('sleep').value,bright:+$('bright').value});$('up1').onclick=()=>set({up:true});$('bed1').onclick=()=>set({bed:true});$('pow1').onclick=()=>set({power:!!S.dark});$('look').onclick=()=>call('/find',{look:true}).then(()=>setTimeout(tick,600));$('sendq').onclick=()=>set({topics:$('topics').value.split('\\n')});$('sendt').onclick=()=>set({tennis:$('tennis').value.split('\\n')});$('bye').onclick=()=>set({goodbye:true});$('every').onchange=()=>set({every:+$('every').value});$('auto').onclick=$('back').onclick=()=>set({mode:'auto'});const tab=t=>{for(const p of document.querySelectorAll('.pane'))p.hidden=p.id!=='p-'+t;for(const b of $('tabs').children)b.setAttribute('aria-pressed',b.dataset.t===t);try{localStorage.tab=t}catch{}};for(const b of $('tabs').children)b.onclick=()=>{tab(b.dataset.t);scrollTo(0,b.dataset.t==='scenes'?0:$('top').offsetTop)};let t0;try{t0=localStorage.tab}catch{}tab($('p-'+t0)?t0:'scenes');$('scanb').onclick=()=>set({mode:'scan'});$('skip').onclick=()=>set({skip:true});$('sendm').onclick=()=>set({message:$('message').value});$('sendf').onclick=()=>set({flight:$('flight').value,mode:'flight'});
+$('sendx').onclick=()=>set({house_facts:$('facts').value.split('\\n')});$('clear').onclick=()=>set({reset_scores:true});for(const k of ['guests','approve','routine'])$(k).onchange=e=>set({[k]:e.target.checked});
 const shrink=f=>new Promise((ok,no)=>{const m=new Image(),u=URL.createObjectURL(f);m.onload=()=>{const k=Math.min(m.width,m.height),c=el('canvas',{width:192,height:192}),g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(m,(m.width-k)/2,(m.height-k)/2,k,k,0,0,192,192);URL.revokeObjectURL(u);c.toBlob(ok,'image/jpeg',.92)};m.onerror=no;m.src=u});
 // The date is written inside the photo, as 2024:08:16 10:30:00.
 const takenOn=async f=>{const s=new TextDecoder('latin1').decode(await f.arrayBuffer()),d=[...s.matchAll(/((?:19|20)\\d\\d):([01]\\d):([0-3]\\d) [0-2]\\d:[0-5]\\d:/g)].map(m=>m[1]+'-'+m[2]+'-'+m[3]).sort();return d[0]||''};
@@ -7384,7 +7472,7 @@ def handler(board):
         def do_POST(self):
             # JSON or the PIN header is always required, which other websites cannot send here.
             limit = {"/settings": 8000, "/review": 500, "/unphoto": 500, "/photo": 12_000_000, "/find": 500,
-                     "/guest": 40_000, "/score": 500, "/package": 500, "/leave": 500, "/focus": 500, "/taken": 500, "/party": 1000, "/play": 12_000, "/spin": 500, "/note": 1000, "/wifi": 500, "/restore": 600_000_000}.get(self.path)
+                     "/guest": 40_000, "/score": 500, "/package": 500, "/leave": 500, "/focus": 500, "/taken": 500, "/party": 1000, "/play": 12_000, "/spin": 500, "/note": 1000, "/mine": 500, "/wifi": 500, "/restore": 600_000_000}.get(self.path)
             try:
                 size = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -7433,6 +7521,8 @@ def handler(board):
                     return self.json({"ok": True, "say": board.spin(new)})
                 elif self.path == "/wifi":
                     return self.json({"ok": True, "say": board.show_wifi()})
+                elif self.path == "/mine":
+                    board.mine(new, self.client_address[0])
                 elif self.path == "/note":
                     board.note(new)
                 elif self.path == "/leave":
@@ -7603,7 +7693,7 @@ def run():
         cfg["mode"] = "auto"
     board = Board(cfg)
     server = Server(("", PORT), handler(board))
-    loops = [board.music_loop, board.flight_loop, board.weather_loop, board.football_loop, board.racing_loop, board.cricket_loop, board.train_loop, board.tennis_loop, board.finds_loop, board.director_loop]
+    loops = [board.music_loop, board.flight_loop, board.weather_loop, board.football_loop, board.racing_loop, board.cricket_loop, board.train_loop, board.tennis_loop, board.finds_loop, board.phone_loop, board.director_loop]
     if board.cfg["pixoo"]:
         loops.append(board.pixoo_loop)
     else:

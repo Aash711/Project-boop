@@ -487,7 +487,7 @@ class T(unittest.TestCase):
         t=[threading.Thread(target=look) for _ in range(8)]; [x.start() for x in t]; [x.join() for x in t]; s.assertEqual(bad,[])
     def test_slow_stay(s):
         b=s.b; b.cfg["every"]=20; b.start("trippy"); s.assertLess(b.until-time.time(),21); s.assertFalse(b.status()["slow"]); b.pixoo.slow=True; b.cfg["every"]=15; b.start("trippy"); s.assertTrue(14<b.until-time.time()<16)
-        b.change({"loops":True}); s.assertTrue(b.status()["loops"] and b.status()["slow"]); b.start("trippy"); s.assertGreater(b.until-time.time(),58); b.change({"every":3}); s.assertEqual(b.cfg["every"],15); b.change({"every":120}); s.assertEqual(b.status()["every"],120)
+        s.assertTrue(b.status()["slow"]); b.change({"every":3}); s.assertEqual(b.cfg["every"],15); b.change({"every":120}); s.assertEqual(b.status()["every"],120)
         b.pixoo.falls=[(time.time(),"restarted")]*2; b.cfg["every"]=15; b.start("trippy"); s.assertTrue(29<b.until-time.time()<31)  # calmer for a while after restarts, and no loops
     def test_one_scene(s):
         """A scene picked by hand stays, and is not sent over and over."""
@@ -536,10 +536,10 @@ class T(unittest.TestCase):
         white=Image.new("RGB",(64,64),(255,255,255)); dark=Image.new("RGB",(64,64),(40,0,0)); shine=lambda:base64.b64decode(sent[-1]["PicData"])[0]/255*.8
         with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch("builtins.print") as said:
             s.assertTrue(x.show([white],("a",))); s.assertAlmostEqual(shine(),.45,2); now[0]+=30; x.show([dark],("b",)); s.assertEqual(base64.b64decode(sent[-1]["PicData"]),dark.tobytes())
-            x.since=now[0]-600; x.fell(ConnectionResetError()); s.assertEqual((x.care,x.health()["falls"],x.health()["last"][1],x.moving("house")),(1,1,"restarted",False)); s.assertIn("after 10 min and",said.call_args[0][0]); s.assertIn("after b (1 pictures",said.call_args[0][0])
+            x.since=now[0]-600; x.fell(ConnectionResetError()); s.assertEqual((x.care,x.health()["falls"],x.health()["last"][1]),(1,1,"restarted")); s.assertIn("after 10 min and",said.call_args[0][0]); s.assertIn("after b (1 pictures",said.call_args[0][0])
             now[0]+=9; x.show([white],("c",)); s.assertAlmostEqual(shine(),.30,2)
             for e in (urllib.error.URLError(ConnectionRefusedError()),urllib.error.URLError(OSError(113,"No route")),TimeoutError()): x.since=now[0]; x.fell(e)
-            s.assertEqual([w for _,w in x.falls],["restarted","restarted","dropped off the Wi-Fi","dropped off the Wi-Fi"]); s.assertEqual((x.care,x.stay("clock")),(3,60)); json.dumps(x.health())
+            s.assertEqual([w for _,w in x.falls],["restarted","restarted","dropped off the Wi-Fi","dropped off the Wi-Fi"]); s.assertEqual((x.care,x.stay()),(3,60)); json.dumps(x.health())
             now[0]+=7300; s.assertEqual((x.care,x.health()["falls"]),(0,4)); now[0]+=86400; s.assertEqual(x.health()["falls"],0)
     def test_one_piece(s):
         """A picture's headers and body leave in one go, and a hang-up is told apart from no answer."""
@@ -579,6 +579,33 @@ class T(unittest.TestCase):
         for day,t,want in ((0,8,1),(5,8,0),(0,14,0)):
             with mock.patch.object(B.time,"localtime",lambda *a,d=day,h=t:time.struct_time((2027,5,10,h,0,0,d,130,1))): s.assertEqual(b.train_time(),bool(want))
         old={**B.SETTINGS,"lively":True,"off":["facts","scan"]}; s.assertTrue(B.liven(old)); s.assertEqual(old["off"],["scan"]); old["off"].append("facts"); s.assertFalse(B.liven(old))
+    def test_phones(s):
+        """Who is home, by phones their owners added."""
+        b=s.b; p=b.phones; p.WAIT=0; now=[time.time()]; A,C,R,X="aa:00:00:00:00:01","aa:00:00:00:00:02","aa:00:00:00:00:99","aa:00:00:00:00:41"; net={"192.168.1.1":R,"192.168.1.5":A,"192.168.1.6":C,"192.168.1.41":X}; asked=[]
+        b.cfg.update(pixoo="192.168.1.41"); b.change({"family":["ANA","BEN"]}); b.kind="clock"
+        def knock(ips): asked.append(set(ips)); return {i:m for i,m in net.items() if i in ips}
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(p,"table",lambda:dict(net)),mock.patch.object(p,"router",lambda:"192.168.1.1"),mock.patch.object(p,"knock",knock):
+            s.assertEqual(p.poll(),([],False)); s.assertEqual(asked,[])  # nobody added a phone: ask nobody
+            with s.assertRaises(ValueError): b.mine({"name":"EVE","on":True},"192.168.1.5")
+            with s.assertRaises(ValueError): b.mine({"name":"ANA","on":True},"192.168.1.200")
+            b.mine({"name":"BEN","on":True},"192.168.1.5"); b.mine({"name":"ANA","on":True},"192.168.1.5"); s.assertEqual(list(b.cfg["phones"]),["ANA"]); b.mine({"name":"BEN","on":True},"192.168.1.6")
+            told=json.dumps(b.status()); s.assertEqual(b.status()["phones"],{"ANA":True,"BEN":True}); s.assertNotIn(A,told); s.assertNotIn("192.168.1.5",told)
+            def minutes(n):
+                out=[]
+                for _ in range(n): now[0]+=60; out.append(p.poll())
+                return out
+            minutes(5); s.assertEqual(p.out(),[]); del net["192.168.1.6"]; minutes(18); s.assertEqual(p.out(),[]); k=(b.start("house"),b.scene())[1]; minutes(4); s.assertEqual(p.out(),["BEN"]); s.assertNotEqual(k,b.scene())
+            with mock.patch.object(B,"scene_house",wraps=B.scene_house) as h: b.draw(); s.assertEqual(h.call_args[0][1],["ANA"])
+            s.assertFalse(any("192.168.1.41" in a for a in asked)); wide=sum(len(a)>200 for a in asked); minutes(30); s.assertLessEqual(sum(len(a)>200 for a in asked)-wide,2)  # leaves the Pixoo in peace, and rarely asks everybody
+            net["192.168.1.77"]=C; got=[g for g in minutes(16) if g[0]]; s.assertEqual(got,[(["BEN"],True)]); s.assertEqual(b.cfg["phones"]["BEN"]["ip"],"192.168.1.77"); s.assertEqual(p.out(),[])
+            saved=dict(net); net.clear(); minutes(60); s.assertEqual(p.out(),[]); net.update(saved)  # the Pi was cut off, not the people
+            del net["192.168.1.5"]; del net["192.168.1.77"]; minutes(25); s.assertEqual(p.out(),["ANA","BEN"]); s.assertEqual(len(b.draw()),30)
+            b.mine({"name":"BEN"},"x"); s.assertEqual(list(b.cfg["phones"]),["ANA"]); b.change({"family":["BEN"]}); s.assertEqual(b.cfg["phones"],{})
+        s.assertIn("phones",B.PRIVATE)
+        arp="IP address       HW type     Flags       HW address            Mask     Device\n192.168.1.5      0x1         0x2         AA:00:00:00:00:01     *        wlan0\n192.168.1.6      0x1         0x0         00:00:00:00:00:00     *        wlan0\n"
+        with mock.patch("builtins.open",mock.mock_open(read_data=arp)): s.assertEqual(B.Phones.table(),{"192.168.1.5":A})
+        route="Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\nwlan0 00000000 0101A8C0 0003 0 0 600 00000000 0 0 0\nwlan0 0001A8C0 00000000 0001 0 0 600 00FFFFFF 0 0 0\n"
+        with mock.patch("builtins.open",mock.mock_open(read_data=route)): s.assertEqual(B.Phones.router(),"192.168.1.1")
     def test_trains(s):
         b=s.b; now=[1798560000.0]; iso=lambda m:time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(now[0]+m*60)); t=b.trains
         v=lambda name,aim,exp,way="N",line="Local Weekday":{"MonitoredVehicleJourney":{"LineRef":line,"DirectionRef":way,"MonitoredCall":{"StopPointName":name,"AimedDepartureTime":iso(aim),"ExpectedDepartureTime":exp and iso(exp)}}}
@@ -685,8 +712,8 @@ class P(unittest.TestCase):
         got.clear(); same=[c[3]]*30; now[0]+=20; s.assertTrue(x.show(same,("qr",)))
         for _ in range(90): now[0]+=1; s.assertFalse(x.show(same,("qr",)))
         x.show(c,("spin",1)); s.assertEqual(sent()[-1][2],29); got.clear(); now[0]+=20
-        x.cfg["loops"]=True; s.assertEqual((x.stay("house"),x.stay("clock")),(60,15)); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(4,750)]*4)
-        for _ in range(200): now[0]+=1; s.assertFalse(x.show(c[1:],("house",1)))
+        x.cfg["loops"]=True; s.assertEqual(x.stay(),15); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(1,1000)])  # never a loop, whatever old settings say
+        now[0]+=200
         code[0]=1; got.clear()
         with mock.patch.object(B.time,"sleep") as nap,s.assertRaises(RuntimeError): x.show(c,("sky",))
         s.assertEqual((len(got),[k.args[0] for k in nap.call_args_list]),(3,[1,2])); got.clear()
