@@ -6343,12 +6343,17 @@ class Pixoo:
     # Loops are a minute apart: somebody tapping Next gets a still at once, and the loop when they stay.
     BREAK, APART = 1200, 60
     HOLD, PAUSE, SETTLE, QUIET = 300, 60, 10, .035
-    MOVING = ("house", "trippy", "fun", "dates", "photos", "art", "sky", "flight", "game", "newyear")
+    MOVING = ("house", "trippy", "fun", "dates", "photos", "sky", "flight", "game", "newyear")
+    # An album cover is one still for each song: a loop at every new song meant four pictures in a row every few minutes, and a restart.
+    COVER = 150  # seconds until the bar under the cover moves on
     BREATH = 2  # seconds between two commands in a row
+    # A command takes a second or two. When one gets through after much longer, the Pixoo was away in between: it restarts
+    # in the time that a new connection keeps trying, so nothing fails, and the restart would go unseen.
+    AWAY = 7
     # The faster pictures came, the sooner it restarted: after 4 minutes at 57 in ten minutes, after 17 minutes at 27.
     # So pictures are paid for from a purse. It fills up by PACE in ten minutes and holds no more than PURSE, so there are
     # never more than PACE + PURSE pictures in any ten minutes. A loop has to leave SPARE behind, for goals and guests.
-    PACE, PURSE, SPARE = (15, 12, 10, 10), 9, 2
+    PACE, PURSE, SPARE = (15, 12, 10, 10), 7, 2
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
     def __init__(self, cfg):
@@ -6359,7 +6364,7 @@ class Pixoo:
         self.busy = threading.Lock()  # held while a picture is on its way
         self.brief = False  # a guest or a goal is up for a moment: a still is there at once
         self.looped, self.loop_at = None, 0
-        self.credit, self.counted_at = self.PURSE, time.time()  # what is in the purse, and when that was
+        self.credit, self.counted_at = self.SPARE, time.time()  # what is in the purse, and when that was
         self.quiet = None  # a scene that hardly moves goes up as a still
         self.heard_at, self.channel, self.put_back = 0, None, 0
 
@@ -6433,17 +6438,27 @@ class Pixoo:
         """The least time a scene needs on the newer model, in seconds."""
         if not self.slow:
             return 0
-        return self.HOLD if self.moving(kind) else max(self.PAUSE if self.calm() else 0, self.EVERY[self.care])
+        return self.HOLD if self.moving(kind) or kind == "art" and self.calm() and not self.resting() else max(self.PAUSE if self.calm() else 0, self.EVERY[self.care])
 
     def command(self, **body):
-        """The newer model now and then refuses a command or hangs up for no reason, so ask it again calmly."""
+        """The newer model now and then refuses a command or hangs up for no reason, so ask it again calmly.
+        Raises if it restarted meanwhile: then it needs a rest, and the whole scene again."""
+        began = time.monotonic()
         for wait in (1, 2, None):
             try:
-                return self.ask(**body)
-            except (Refused, ConnectionResetError, BrokenPipeError):
+                reply = self.ask(**body)
+                break
+            except (Refused, ConnectionResetError, BrokenPipeError) as e:
                 if not self.slow or wait is None:
                     raise
+                # It may go well the second time, but a stumble is the first sign of a restart, so write it down.
+                part = f" {body['PicOffset'] + 1} of {body['PicNum']}" if "PicNum" in body else ""
+                LOG.say("pixoo", f"stumbled at {body['Command']}{part}, {self.was or 'no picture yet'}: {type(e).__name__}", **self.facts())
                 time.sleep(wait)
+        took = time.monotonic() - began
+        if self.slow and took > self.AWAY:
+            raise ConnectionResetError(f"it was away for {took:.0f} seconds during {body['Command']}")
+        return reply
 
     def ask(self, **body):
         """Command has to come first in the message. Tries both doors until one answers, then stays with it."""
@@ -6541,7 +6556,7 @@ class Pixoo:
             return False
         count = min(self.LOOP, len(frames))
         some, change = liveliest(frames, count)
-        if change < self.QUIET and scene[0] != "art":  # hardly anything moves, so one picture does as well
+        if change < self.QUIET:  # hardly anything moves, so one picture does as well
             self.quiet = scene
             return self.send_still(frames, scene, fresh, age)
         self.upload(self.dim(some, scene[0]), round(getattr(frames, "ms", STEP_MS) * len(frames) / count))
@@ -6555,7 +6570,7 @@ class Pixoo:
         still = frames[min(len(frames) - 1, int(len(frames) * at))]
         raw = fingerprint([still])
         same = raw == self.sent
-        pause = max(self.PAUSE if self.calm() else 10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care])
+        pause = max(self.COVER if scene[0] == "art" and self.calm() else self.PAUSE if self.calm() else 10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care])
         if fresh and same and age < 180:  # it is up already
             self.scene, self.turn = scene, 0
             return False
@@ -8783,7 +8798,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label>
 <div id=lp hidden>
 <label class=s><input type=checkbox id=moves>Moving scenes</label>
-<p class=n>Some scenes move, after an hourglass of about 6 seconds. To go easy on the Pixoo, those stay up for 5 minutes and the others for 1 minute. If it restarts, everything stays still for 20 minutes, or for two hours if it happens again.</p>
+<p class=n>Some scenes move, after an hourglass of about 6 seconds. Album covers stay still. To go easy on the Pixoo, those stay up for 5 minutes and the others for 1 minute. If it restarts, everything stays still for 20 minutes, or for two hours if it happens again.</p>
 <p class=n id=rest hidden></p></div>
 </section>
 <p class=n>Tap <b>Show</b> to keep one scene up. The switch decides if it joins the auto mix.</p>

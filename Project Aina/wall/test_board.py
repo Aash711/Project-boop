@@ -536,9 +536,9 @@ class T(unittest.TestCase):
         some,much=B.liveliest(wave,4); s.assertEqual(len(some),4); s.assertGreater(much,.2)
         for n in (1,2,3,4,7): s.assertEqual(len(B.liveliest(wave[:n],min(4,n))[0]),min(4,n))
         s.assertEqual(B.liveliest([bar(4)]*30,4)[1],0)
-        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); x.slow,x.level=True,50; sent=[]; x.command=lambda **k:sent.append(k)
+        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); x.slow,x.level,x.credit=True,50,7; sent=[]; x.command=lambda **k:sent.append(k)
         s.assertTrue(x.show([bar(4)]*30,("fun",1))); s.assertEqual([k.get("PicNum") for k in sent],[None,1]); s.assertEqual(x.quiet,("fun",1))  # nothing moves: a still will do
-        x.sent_at-=60; sent.clear(); s.assertTrue(x.show(wave,("fun",2))); s.assertEqual([k.get("PicNum") for k in sent],[None]+[4]*4)
+        x.sent_at-=60; x.credit=7; sent.clear(); s.assertTrue(x.show(wave,("fun",2))); s.assertEqual([k.get("PicNum") for k in sent],[None]+[4]*4)
     def test_listen(s):
         """A restart between two pictures is noticed."""
         x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow,x.door,x.lit,x.level=True,x.DOORS[1],True,50; got=[]; index=[4]
@@ -563,7 +563,7 @@ class T(unittest.TestCase):
             open(d+"/config.json.bak","w").write("")
             with s.assertRaises(ValueError): B.load()
     def test_careful(s):
-        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); x.slow,x.level=True,80; now=[1e9]; sent=[]; x.command=lambda **k:sent.append(k)
+        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); x.slow,x.level,x.purse=True,80,lambda:9; now=[1e9]; sent=[]; x.command=lambda **k:sent.append(k)
         import base64
         white=Image.new("RGB",(64,64),(255,255,255)); dark=Image.new("RGB",(64,64),(40,0,0)); shine=lambda:base64.b64decode(sent[-1]["PicData"])[0]/255*.8
         with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch("builtins.print") as said:
@@ -727,15 +727,53 @@ class T(unittest.TestCase):
         s.assertEqual(b.pixoo.falls,[])
     def test_at_once(s):
         """Whoever taps Next sees something right away; a guest gets a still, and loops keep a minute apart."""
-        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow=True; up=[]; x.ask=lambda **k:up.append(k["PicNum"]) if k["Command"].endswith("HttpGif") else None
+        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow=True; x.credit=7; up=[]; x.ask=lambda **k:up.append(k["PicNum"]) if k["Command"].endswith("HttpGif") else None
         def f(c): return [B.Image.new("RGB",(64,64),(c,i*8,(i*50)%255)) for i in range(30)]
         with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"sleep",lambda _:None),mock.patch.object(B,"liveliest",lambda a,n:(a[:n],.3)):
             def go(c,t): now[0]+=t; up.clear(); x.show(f(c),("fun",c)); return up[:]
-            s.assertEqual(go(1,0),[4]*4); s.assertTrue(x.loop_up(("fun",1))); s.assertEqual(go(2,11),[1]); s.assertFalse(x.loop_up(("fun",2))); s.assertEqual(go(2,20),[]); s.assertEqual(go(2,55),[4]*4); s.assertEqual(go(2,200),[])
+            s.assertEqual(go(1,0),[4]*4); s.assertTrue(x.loop_up(("fun",1))); s.assertEqual(go(2,11),[1]); s.assertFalse(x.loop_up(("fun",2))); s.assertEqual(go(2,20),[]); s.assertEqual(go(2,55),[1]); x.credit=7; s.assertEqual(go(2,60),[4]*4); s.assertEqual(go(2,200),[])
             x.brief=True; s.assertEqual(go(3,100),[1]); s.assertEqual(x.due(),10); now[0]+=99; s.assertEqual(x.due(),0)
+    def test_cover(s):
+        """An album cover is one still for a song, with the bar moved on now and then, and it stays up as long as a loop."""
+        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow=True; up=[]; x.ask=lambda **k:k["Command"].endswith("HttpGif") and up.append((now[0]-1e9,k["PicNum"]))
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"sleep",lambda _:None):
+            for n in range(210): x.show([B.Image.new("RGB",(64,64),(i,n//15,9)) for i in range(30)],("art",1)); now[0]+=1
+            s.assertEqual(up,[(0,1),(150,1)]); s.assertEqual((x.stay("art"),x.stay("clock")),(300,60))
+            x.falls=[(now[0],"x")]; s.assertLess(x.stay("art"),300)
+        s.assertEqual(B.Pixoo({}).credit,B.Pixoo.SPARE)  # no rush of pictures at the start
+    def test_stumble(s):
+        """A command that only works the second time leaves a line in the log."""
+        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); x.slow=True; said=[]; bad=[True]
+        def ask(**k):
+            if k["Command"].endswith("HttpGif") and k["PicOffset"]==2 and bad: bad.pop(); raise ConnectionResetError()
+        x.ask=ask
+        with mock.patch.object(B.time,"sleep"),mock.patch.object(B.LOG,"say",lambda *a,**k:said.append(a[1])): x.upload([B.Image.new("RGB",(64,64))]*4)
+        s.assertEqual(said,["stumbled at Draw/SendHttpGif 3 of 4, no picture yet: ConnectionResetError"]); s.assertEqual(x.sent_count,4)
+    def test_restart_unseen(s):
+        """A restart in the middle of a scene, that a second try gets past, counts as one: logged, careful, and all of it again later."""
+        import http.server,struct
+        got=[]; state={"n":0}
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(s,*a): pass
+            def do_POST(s):
+                k=json.loads(s.rfile.read(int(s.headers["Content-Length"]))); got.append(k["Command"]); state["n"]+=k["Command"].endswith("HttpGif")
+                if state["n"]==2:  # it falls over...
+                    state["n"]=3; s.connection.setsockopt(B.socket.SOL_SOCKET,B.socket.SO_LINGER,struct.pack("ii",1,0)); s.connection.close(); return
+                if state["n"]==4: threading.Event().wait(.6)  # ...and is back while the wall still tries
+                b=b'{"ReturnCode":0,"error_code":0}'; s.send_response(200); s.send_header("Content-Length",str(len(b))); s.end_headers(); s.wfile.write(b)
+            def handle(s):
+                try: super().handle()
+                except (OSError,ValueError): pass
+        v=http.server.ThreadingHTTPServer(("127.0.0.1",0),H); threading.Thread(target=v.serve_forever,daemon=True).start(); s.addCleanup(v.server_close); s.addCleanup(v.shutdown)
+        p=s.b.pixoo; said=[]; s.b.misses=0
+        with mock.patch.object(B.Pixoo,"DOORS",(f":{v.server_port}/no",f":{v.server_port}/divoom_api")),mock.patch.object(p,"AWAY",.5),mock.patch.object(B.time,"sleep",lambda t:None),mock.patch.object(B.LOG,"say",lambda *a,**k:said.append(a[1])):
+            p.cfg["pixoo"]="127.0.0.1"; p.door,p.slow,p.since=B.Pixoo.DOORS[1],True,time.time()-300; p.was="art (4 pictures, 20% light)"
+            with s.assertRaises(ConnectionResetError) as e: p.upload([B.Image.new("RGB",(64,64),(n,0,0)) for n in range(4)])
+            s.assertEqual(s.b.lost_pixoo(e.exception,1),15)
+        text="|".join(said); s.assertIn("stumbled at Draw/SendHttpGif 2 of 4",text); s.assertIn("restarted after 5 min",text); s.assertIn("after art",text); s.assertEqual((p.care,p.moving("house")),(1,False)); s.assertIsNone(p.scene); s.assertEqual(got.count("Draw/SendHttpGif"),3)
     def test_pace(s):
         """However often somebody taps Next, there is a most for any ten minutes, and new pictures still come."""
-        for care,most in ((0,24),(3,19)):
+        for care,most in ((0,22),(3,17)):
             x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow=True; up=[]; x.falls=[(1e9,"x")]*care; before=[]
             def ask(**k): before.append(k["Command"]); k["Command"].endswith("HttpGif") and up.append(now[0])
             x.ask=ask; pics=[B.Image.new("RGB",(64,64),(n%256,n//256,0)) for n in range(2000)]
@@ -866,7 +904,7 @@ class P(unittest.TestCase):
         import socket
         k=socket.socket(); k.bind(("127.0.0.1",0)); shut=k.getsockname()[1]; k.close()
         for q in (mock.patch.object(B.Pixoo,"DOORS",(f":{shut}/post",f":{v.server_port}/divoom_api")),mock.patch("builtins.print")): q.start(); s.addCleanup(q.stop)
-        return B.Pixoo({"animate":True,"moves":False,"pixoo":"127.0.0.1"}),got,code
+        x=B.Pixoo({"animate":True,"moves":False,"pixoo":"127.0.0.1"}); x.purse=lambda:9; return x,got,code
     def test_new_model(s):
         x,got,code=s.new_model(); c=[Image.new("RGB",(64,64),(n,2,3)) for n in range(30)]; s.assertFalse(x.slow)
         x.light(True,80); s.assertTrue(x.slow); s.assertEqual([g["Command"] for g in got],["Channel/OnOffScreen","Channel/SetBrightness"]); got.clear()
