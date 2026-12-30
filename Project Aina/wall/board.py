@@ -6343,7 +6343,7 @@ class Pixoo:
     # Loops are a minute apart: somebody tapping Next gets a still at once, and the loop when they stay.
     BREAK, APART = 1200, 60
     HOLD, PAUSE, SETTLE, QUIET = 300, 60, 10, .035
-    MOVING = ("house", "trippy", "fun", "dates", "photos", "sky", "flight", "game", "newyear")
+    MOVING = ("house", "trippy", "fun", "dates", "countdown", "photos", "sky", "flight", "game", "newyear")
     # An album cover is one still for each song: a loop at every new song meant four pictures in a row every few minutes, and a restart.
     COVER = 150  # seconds until the bar under the cover moves on
     BREATH = 2  # seconds between two commands in a row
@@ -6353,7 +6353,7 @@ class Pixoo:
     # The faster pictures came, the sooner it restarted: after 4 minutes at 57 in ten minutes, after 17 minutes at 27.
     # So pictures are paid for from a purse. It fills up by PACE in ten minutes and holds no more than PURSE, so there are
     # never more than PACE + PURSE pictures in any ten minutes. A loop has to leave SPARE behind, for goals and guests.
-    PACE, PURSE, SPARE = (15, 12, 10, 10), 7, 2
+    PACE, PURSE, SPARE, START = (15, 12, 10, 10), 7, 2, 4
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
     def __init__(self, cfg):
@@ -6364,7 +6364,7 @@ class Pixoo:
         self.busy = threading.Lock()  # held while a picture is on its way
         self.brief = False  # a guest or a goal is up for a moment: a still is there at once
         self.looped, self.loop_at = None, 0
-        self.credit, self.counted_at = self.SPARE, time.time()  # what is in the purse, and when that was
+        self.credit, self.counted_at = self.START, time.time()  # what is in the purse, and when that was
         self.quiet = None  # a scene that hardly moves goes up as a still
         self.heard_at, self.channel, self.put_back = 0, None, 0
 
@@ -6416,8 +6416,8 @@ class Pixoo:
         return self.slow and self.cfg["moves"]
 
     def loop_up(self, scene):
-        """Is this scene up as a loop, and staying for now?"""
-        return self.slow and self.looped == scene == self.scene and 0 <= time.time() - self.sent_at < self.HOLD
+        """Is this scene up as a loop, and staying for now? Small news in it, like another song in the house, can wait."""
+        return self.slow and self.looped and self.looped == self.scene and self.looped[:2] == scene[:2] and 0 <= time.time() - self.sent_at < self.HOLD
 
     def purse(self):
         """How many pictures it can take now."""
@@ -6438,7 +6438,7 @@ class Pixoo:
         """The least time a scene needs on the newer model, in seconds."""
         if not self.slow:
             return 0
-        return self.HOLD if self.moving(kind) or kind == "art" and self.calm() and not self.resting() else max(self.PAUSE if self.calm() else 0, self.EVERY[self.care])
+        return self.HOLD if self.moving(kind) else max(self.PAUSE if self.calm() else 0, self.EVERY[self.care])
 
     def command(self, **body):
         """The newer model now and then refuses a command or hangs up for no reason, so ask it again calmly.
@@ -6539,13 +6539,15 @@ class Pixoo:
         """For the newer model: a loop now and then, or one still after another. True if something was sent."""
         if self.due():
             return False
+        if self.moving(scene[0]) and self.loop_up(scene):
+            return False
         now, fresh = time.time(), scene != self.scene
         age = now - self.sent_at
         moves = self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"] and scene != self.quiet
-        if moves and not fresh and self.looped == scene and age < self.HOLD:
-            return False  # the loop is up
         if moves and now - self.loop_at >= self.APART and self.purse() >= self.LOOP + self.SPARE:
             return self.send_loop(frames, scene, fresh, age)
+        if moves and not fresh:
+            return False  # its first picture is up, and another still would only put off the loop
         return self.send_still(frames, scene, fresh, age)
 
     def send_loop(self, frames, scene, fresh, age):
@@ -7077,7 +7079,9 @@ class Board:
     def just_happened(self, now):
         """A new song, or a plane right overhead."""
         song = self.playing_now()
-        if song and song != self.song and self.allowed("art"):
+        if song and self.pixoo.loop_up(self.scene()) and now < self.until:
+            pass  # a moving scene stays its five minutes, and the cover of the newest song comes right after
+        elif song and song != self.song and self.allowed("art"):
             self.song = song
             self.tally("artists", plain(self.spotify.track["artist"]))
             self.start("art", max(30, self.cfg["every"], self.pixoo.stay("art")))

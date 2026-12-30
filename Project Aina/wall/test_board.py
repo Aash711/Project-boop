@@ -731,16 +731,29 @@ class T(unittest.TestCase):
         def f(c): return [B.Image.new("RGB",(64,64),(c,i*8,(i*50)%255)) for i in range(30)]
         with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"sleep",lambda _:None),mock.patch.object(B,"liveliest",lambda a,n:(a[:n],.3)):
             def go(c,t): now[0]+=t; up.clear(); x.show(f(c),("fun",c)); return up[:]
-            s.assertEqual(go(1,0),[4]*4); s.assertTrue(x.loop_up(("fun",1))); s.assertEqual(go(2,11),[1]); s.assertFalse(x.loop_up(("fun",2))); s.assertEqual(go(2,20),[]); s.assertEqual(go(2,55),[1]); x.credit=7; s.assertEqual(go(2,60),[4]*4); s.assertEqual(go(2,200),[])
+            s.assertEqual(go(1,0),[4]*4); s.assertTrue(x.loop_up(("fun",1))); s.assertEqual(go(2,11),[1]); s.assertFalse(x.loop_up(("fun",2))); s.assertEqual(go(2,20),[]); s.assertEqual(go(2,55),[]); x.credit=7; s.assertEqual(go(2,60),[4]*4); s.assertEqual(go(2,200),[])
             x.brief=True; s.assertEqual(go(3,100),[1]); s.assertEqual(x.due(),10); now[0]+=99; s.assertEqual(x.due(),0)
     def test_cover(s):
-        """An album cover is one still for a song, with the bar moved on now and then, and it stays up as long as a loop."""
+        """An album cover is one still for a song, with the bar moved on now and then."""
         x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow=True; up=[]; x.ask=lambda **k:k["Command"].endswith("HttpGif") and up.append((now[0]-1e9,k["PicNum"]))
         with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"sleep",lambda _:None):
             for n in range(210): x.show([B.Image.new("RGB",(64,64),(i,n//15,9)) for i in range(30)],("art",1)); now[0]+=1
-            s.assertEqual(up,[(0,1),(150,1)]); s.assertEqual((x.stay("art"),x.stay("clock")),(300,60))
-            x.falls=[(now[0],"x")]; s.assertLess(x.stay("art"),300)
-        s.assertEqual(B.Pixoo({}).credit,B.Pixoo.SPARE)  # no rush of pictures at the start
+            s.assertEqual(up,[(0,1),(150,1)]); s.assertEqual((x.stay("art"),x.stay("clock"),x.stay("countdown")),(60,60,300))
+        s.assertEqual(B.Pixoo({}).credit,B.Pixoo.START)  # no rush of pictures at the start
+    def test_saves_up(s):
+        """A moving scene that cannot move yet shows one still, and saves up instead of sending more. Small news in it does not send it again."""
+        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow=True; up=[]; x.credit,x.counted_at=2,1e9; x.ask=lambda **k:k["Command"].endswith("HttpGif") and up.append((now[0]-1e9,k["PicNum"]))
+        pics=[B.Image.new("RGB",(64,64),(i*8,9,i*50%255)) for i in range(30)]
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"sleep",lambda _:None),mock.patch.object(B,"liveliest",lambda a,n:(a[:n],.3)):
+            for n in range(480): x.show(pics,("house",1,f"song {n//400}")); now[0]+=1
+        s.assertEqual([n for _,n in up],[1]+[4]*4); s.assertLess(up[1][0],240); s.assertEqual(up[0][0],0)
+    def test_song_waits(s):
+        """A new song does not cut a moving scene short; its cover comes right after."""
+        b=s.b; now=[time.time()]; b.pixoo.slow=True; b.cfg.update(moves=True,routine=False); song=lambda n:(setattr(b.spotify,"track",dict(title=f"S{n}",artist="A",at=0,seen=now[0],playing=True,length=200)),setattr(b.spotify,"cover_url",str(n)))
+        with mock.patch.object(B.time,"time",lambda:now[0]):
+            song(1); b.direct(); s.assertEqual(b.view(),"art"); b.start("trippy",300); b.pixoo.looped=b.pixoo.scene=b.scene(); b.pixoo.sent_at=now[0]
+            now[0]+=100; song(2); b.direct(); s.assertEqual(b.view(),"trippy"); now[0]+=201; song(2); b.direct(); s.assertEqual(b.view(),"art")
+            b.start("clock",60); song(3); b.direct(); s.assertEqual(b.view(),"art")
     def test_stumble(s):
         """A command that only works the second time leaves a line in the log."""
         x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); x.slow=True; said=[]; bad=[True]
