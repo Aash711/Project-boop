@@ -50,7 +50,7 @@ PICTURES = threading.Lock()  # one at a time, to spare the Pi's memory
 PORT = 8080
 REDIRECT = "http://127.0.0.1:8080/callback"
 SETTINGS = {"mode": "auto", "flight": "", "lat": None, "lon": None,
-            "client_id": "", "refresh_token": "", "pixoo": "", "animate": True, "clock24": False, "celsius": False,
+            "client_id": "", "refresh_token": "", "pixoo": "", "animate": True, "moves": False, "clock24": False, "celsius": False,
             "message": "", "off": [], "house_facts": [], "family": [], "phones": {}, "birthdays": [], "countdowns": [], "tennis": [],
             "trash_day": None, "bins": {}, "trash_done": "", "trash_late": "", "packages": [], "leaving": [], "taken": {}, "cricket": ["India", "India Women"], "notes": [], "years": {},
             "wheels": ["Dinner: Biryani, Tacos, Pizza, Sushi, Pasta, Dosa", f"Dishes: {', '.join(OURS['names'])}", f"Movie pick: {', '.join(OURS['names'])}"],
@@ -5622,10 +5622,12 @@ class Pixoo:
     # The first Pixoo 64 and the newer one (Pixoo 64 II) take the same commands at different addresses.
     DOORS = ("/post", ":9000/divoom_api")
     # The newer one needs about 1.5 seconds for each picture, shows an hourglass until a loop is complete, and
-    # restarts itself when it is rushed. So it only gets stills, with a rest after each: loops made it restart.
+    # restarts itself when it is rushed. So it gets stills, with a rest after each. Long loops
+    # made it restart, so there are only short ones, and only if the host asks.
     # Every restart makes the wall more careful for the next two hours: longer rests and less light, as light is power.
-    NEXT, CAREFUL, LISTEN = 20, 7200, 5
+    LOOP, NEXT, CAREFUL, LISTEN = 4, 20, 7200, 5
     REST, EVERY, LIGHT = (4, 8, 15, 30), (15, 20, 30, 60), (0.45, 0.30, 0.22, 0.16)
+    MOVING = ("house", "trippy", "fun", "dates", "photos", "art")
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
     def __init__(self, cfg):
@@ -5658,9 +5660,12 @@ class Pixoo:
         self.was = f"{kind} ({len(frames)} pictures, {min(load, most):.0%} light)"
         return frames if load <= most else [f.point(lambda v: round(v * most / load)) for f in frames]
 
-    def stay(self):
+    def moving(self, kind):
+        return self.cfg["moves"] and kind in self.MOVING and not self.care
+
+    def stay(self, kind):
         """The least time a scene needs on the newer model, in seconds."""
-        return self.EVERY[self.care] if self.slow else 0
+        return (60 if self.moving(kind) else self.EVERY[self.care]) if self.slow else 0
 
     def command(self, **body):
         """The newer model now and then refuses a command or hangs up for no reason, so ask it again calmly."""
@@ -5740,19 +5745,30 @@ class Pixoo:
         age = now - self.sent_at
         if age < self.REST[self.care]:
             return False
-        turn = 0 if fresh else self.turn + 1
-        at = 1 if scene[0] == "spin" else self.MOMENTS[turn % len(self.MOMENTS)]  # a wheel has to end on the winner
-        still = frames[min(len(frames) - 1, int(len(frames) * at))]
-        raw = hashlib.sha256(still.tobytes()).digest()
-        pause, same = max(10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care]), raw == self.sent
-        if fresh and same and age < 180:  # it is up already
-            self.scene, self.turn = scene, 0
-            return False
-        if not (fresh or age >= pause and not same or age >= 180):
-            self.turn = turn if age >= pause else self.turn
-            return False
-        self.upload(self.dim([still], scene[0]), 1000)  # with a longer time, the next picture would have to wait
-        self.turn = turn
+        if self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"]:
+            raw = hashlib.sha256(b"".join(f.tobytes() for f in frames)).digest()
+            if fresh and raw == self.sent and age < 900:
+                self.scene = scene
+                return False
+            if not (fresh or (raw != self.sent and age >= (120 if scene[0] == "art" else 240)) or age >= 900):
+                return False
+            count = min(self.LOOP, len(frames))
+            some = [frames[n * len(frames) // count] for n in range(count)]
+            self.upload(self.dim(some, scene[0]), round(getattr(frames, "ms", STEP_MS) * len(frames) / count))
+        else:
+            turn = 0 if fresh else self.turn + 1
+            at = 1 if scene[0] == "spin" else self.MOMENTS[turn % len(self.MOMENTS)]  # a wheel has to end on the winner
+            still = frames[min(len(frames) - 1, int(len(frames) * at))]
+            raw = hashlib.sha256(still.tobytes()).digest()
+            pause, same = max(10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care]), raw == self.sent
+            if fresh and same and age < 180:  # it is up already
+                self.scene, self.turn = scene, 0
+                return False
+            if not (fresh or age >= pause and not same or age >= 180):
+                self.turn = turn if age >= pause else self.turn
+                return False
+            self.upload(self.dim([still], scene[0]), 1000)  # with a longer time, the next picture would have to wait
+            self.turn = turn
         self.sent, self.sent_at, self.scene, self.error = raw, time.time(), scene, ""
         return True
 
@@ -6042,7 +6058,7 @@ class Board:
         if kind == "house":
             dark = self.weather.now()["night"]
             self.caper = self.dice.choices(CAPERS, (4, 0 if dark else 3, 2 if dark else .4, 1, 2, 3))[0]
-        self.until = time.time() + (seconds or max(self.cfg["every"], self.pixoo.stay()))
+        self.until = time.time() + (seconds or max(self.cfg["every"], self.pixoo.stay(kind)))
         self.wake.set()
 
     # The daily routine
@@ -6833,6 +6849,9 @@ class Board:
             if isinstance(new.get("every"), int):
                 c["every"] = max(15, min(600, new["every"]))
                 self.until = min(self.until, time.time() + c["every"])
+            if isinstance(new.get("moves"), bool) and new["moves"] != c["moves"]:
+                c["moves"] = new["moves"]
+                print("pixoo: moving scenes switched", "on" if c["moves"] else "off", flush=True)
             for k in ("guests", "approve"):
                 if isinstance(new.get(k), bool):
                     c[k] = new[k]
@@ -6952,7 +6971,7 @@ class Board:
             t = self.spotify.track
             show = lambda g: {"id": g["id"], "name": g["name"], "text": g["text"],
                               "image": base64.b64encode(g["image"]).decode() if g["image"] else ""}
-            return {"slow": self.pixoo.slow, "health": self.pixoo.health(), "ready": self.ready(), **{k: self.cfg[k] for k in ("every", "dark", "mode", "flight", "message", "off", "house_facts", "family", "birthdays", "countdowns", "tennis", "cricket", "wheels", "station", "trains", "backed_up", "wake", "wake_weekend", "sleep", "routine", "bright", "topics", "guests", "approve", "scores")},
+            return {"slow": self.pixoo.slow, "health": self.pixoo.health(), "ready": self.ready(), **{k: self.cfg[k] for k in ("every", "moves", "dark", "mode", "flight", "message", "off", "house_facts", "family", "birthdays", "countdowns", "tennis", "cricket", "wheels", "station", "trains", "backed_up", "wake", "wake_weekend", "sleep", "routine", "bright", "topics", "guests", "approve", "scores")},
                     "view": self.kind, "scenes": SCENES, "counting": self.counting(), "trash": self.trash.status(), "packages": self.cfg["packages"], "today": today().isoformat(), "leaving": self.cfg["leaving"], "alert": (lambda a: a and {"id": a[0]["id"], "left": a[1]})(self.alert()), "focus": self.timing(), "taken": self.cfg["taken"], "party": self.playing(), "waiting": len(self.line), "wifi": self.cfg["wifi_name"], "can_train": bool(self.cfg["transit_key"]),
                     "coming": [{"at": t["at"], "north": t["north"], "late": t["late"]} for t in self.trains.next()], "spins": [w[0] for w in map(read_wheel, self.cfg["wheels"]) if w],
                     "badwheels": [w for w in self.cfg["wheels"] if not read_wheel(w)], "notes": [{**n, "at": int(n["at"])} for n in self.cfg["notes"] if not n["shown"] or time.time() - n["shown"] < 43200],
@@ -7214,7 +7233,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <div id=app hidden><h1>On the wall now</h1><p id=now role=status></p><img id=im alt="Live board view"><div class=row id=top><button id=skip>Next scene</button><button class=q id=pow1>Turn off</button></div>
 <p id=stay hidden><span id=stayt></span> <button id=back>Back to the mix</button></p>
 <section class=c id=ask hidden><h2>Guests are asking</h2><div id=pend></div></section>
-<div class=pane id=p-scenes><section><h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button><label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label></section>
+<div class=pane id=p-scenes><section><h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button><label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label><div id=lp hidden><label class=s><input type=checkbox id=moves>Moving scenes</label><p class=n>Some scenes move, after an hourglass of about 6 seconds. If the Pixoo restarts, they stay still for two hours.</p></div></section>
 <p class=n>Tap <b>Show</b> to keep one scene up. The switch decides if it joins the auto mix.</p><div id=groups></div></div>
 <div class=pane id=p-party hidden><details open><summary>QR codes for guests</summary><p>Tap one to make it bigger or print it.</p><div class=codes><a href="/qr#guest"><img src="/qr/guest.png" alt="Guest page QR code">Guest</a><a href="/qr#host"><img src="/qr/host.png" alt="Host page QR code">Host</a></div><div class=row style="margin-top:14px"><button id=scanb>Show guest code on the wall</button><button id=wfb>Show Wi-Fi code on the wall</button><a class=file id=wfc href="/qr#both">Guest + Wi-Fi card</a></div><p id=wfm role=status style="margin:12px 0 0"></p></details>
 <details><summary>Vote or draw together</summary><p id=gs role=status></p><div class=row id=gb style="margin-bottom:12px"><button id=ge></button><button class=q id=gc>Clear drawing</button><button class=q id=gk>Keep drawing</button></div>
@@ -7259,7 +7278,7 @@ if(p.image){const c=el('canvas',{width:96,height:96,style:'width:192px;margin-bo
 const ok=v=>()=>call('/review',{id:p.id,ok:v}).then(tick);box.append(el('div',{className:'row'},el('button',{textContent:'Put it up',onclick:ok(true)}),el('button',{textContent:'No thanks',className:'q',onclick:ok(false)})));return box}))}
 $('pow1').textContent=S.dark?'Turn on':'Turn off';const sk=S.photos.join()+JSON.stringify(S.taken)+all;if(sk!==shots){shots=sk;const L=[...S.photos].reverse();$('phm').hidden=all||L.length<=12;$('phm').textContent='Show all '+L.length;$('ph').replaceChildren(...L.slice(0,all?999:12).map(n=>{const im=el('img',{alt:'Saved picture'});pics[n]??=fetch('/media/'+n,{headers:{'X-Pin':pin}}).then(r=>r.blob()).then(b=>URL.createObjectURL(b));pics[n].then(u=>im.src=u);
 return el('div',{},im,el('input',{type:'date',value:S.taken[n]||'',ariaLabel:'Date taken',className:'d',onchange:e=>call('/taken',{name:n,day:e.target.value}).then(tick)}),el('button',{textContent:'Remove',className:'q',onclick:()=>call('/unphoto',{name:n}).then(tick)}))}))}
-for(const k of ['guests','approve','routine'])$(k).checked=S[k];
+for(const k of ['guests','approve','routine','moves'])$(k).checked=S[k];$('lp').hidden=!S.slow;
 $('lvl').replaceChildren(...S.leaving.map(p=>{const on=S.alert&&S.alert.id===p.id,d=new Date(p.day+'T12:00'),when=p.repeat==='weekdays'?'weekdays':p.repeat==='weekly'?'every '+d.toLocaleDateString('en-US',{weekday:'long'}):d.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'}),m=(t=>(t+1440)%1440)(+p.time.slice(0,2)*60+ +p.time.slice(3)-p.travel),clk=t=>(((t/60|0)+11)%12+1)+':'+String(t%60).padStart(2,'0')+(t<720?' AM':' PM');
 return el('div',{style:'margin-bottom:14px'},el('p',{textContent:p.name+', '+when+': leave at '+clk(m)+(on?S.alert.left>0?'. '+S.alert.left+' min to go!':'. Time to go!':''),style:'margin:0 0 6px;font-weight:700'}),el('div',{className:'row'},...(on?[el('button',{textContent:"We're on our way",onclick:()=>lv({id:p.id,gone:true})})]:[]),el('button',{textContent:'Remove',className:'q',onclick:()=>lv({id:p.id})})))}));
 const g=S.party;$('gn').hidden=!!g;$('gb').hidden=!g;$('gc').hidden=$('gk').hidden=!g||g.kind!=='draw';if(g)$('ge').textContent=g.kind==='draw'?'Close the drawing board':g.done?'Next':'Show the answer';if(!gsay)$('gs').textContent=!g?'Pick a question or open the drawing board.':g.kind==='draw'?'The drawing board is open.':(g.kind==='truths'?(g.name||'A guest')+', two truths and a lie: ':g.question+' ')+g.options.map((o,n)=>o+' '+g.counts[n]).join(', ')+(S.waiting?'. '+S.waiting+' more waiting.':'');
@@ -7292,7 +7311,7 @@ const BN={trash:'Trash',recycling:'Recycling',compost:'Compost'};$('tbins').repl
 $('sendb').onclick=()=>set({trash_day:$('tday').value===''?null:+$('tday').value,bins:Object.fromEntries(Object.keys(BN).map(k=>[k,$('b-'+k).value]))});$('tout').onclick=()=>set({trash_out:!S.trash.out});$('tlate').onclick=()=>set({trash_later:!S.trash.later});
 const pk=o=>call('/package',o).then(async r=>{await tick();$('pkm').textContent=r.say||'';return r.ok});$('pka').onclick=()=>pk({name:$('pkn').value,day:$('pkd').value}).then(ok=>{if(ok)$('pkn').value=''});
 $('sendc').onclick=()=>set({countdowns:$('countdowns').value.split('\\n')});$('who').onclick=e=>{const b=e.target.closest('button');if(b)call('/mine',{name:b.dataset.n,on:b.dataset.on==='1'}).then(a=>{$('whom').textContent=a.say||'Done!';setTimeout(tick,300)}).catch(()=>$('whom').textContent='That did not work. Try again.')};$('sendh').onclick=()=>set({family:$('family').value.split('\\n'),birthdays:$('birthdays').value.split('\\n')});$('sendr').onclick=()=>set({wake:$('wake').value,wake_weekend:$('wake_weekend').value,sleep:$('sleep').value,bright:+$('bright').value});$('up1').onclick=()=>set({up:true});$('bed1').onclick=()=>set({bed:true});$('pow1').onclick=()=>set({power:!!S.dark});$('look').onclick=()=>call('/find',{look:true}).then(()=>setTimeout(tick,600));$('sendq').onclick=()=>set({topics:$('topics').value.split('\\n')});$('sendt').onclick=()=>set({tennis:$('tennis').value.split('\\n')});$('bye').onclick=()=>set({goodbye:true});$('every').onchange=()=>set({every:+$('every').value});$('auto').onclick=$('back').onclick=()=>set({mode:'auto'});const tab=t=>{for(const p of document.querySelectorAll('.pane'))p.hidden=p.id!=='p-'+t;for(const b of $('tabs').children)b.setAttribute('aria-pressed',b.dataset.t===t);try{localStorage.tab=t}catch{}};for(const b of $('tabs').children)b.onclick=()=>{tab(b.dataset.t);scrollTo(0,b.dataset.t==='scenes'?0:$('top').offsetTop)};let t0;try{t0=localStorage.tab}catch{}tab($('p-'+t0)?t0:'scenes');$('scanb').onclick=()=>set({mode:'scan'});$('skip').onclick=()=>set({skip:true});$('sendm').onclick=()=>set({message:$('message').value});$('sendf').onclick=()=>set({flight:$('flight').value,mode:'flight'});
-$('sendx').onclick=()=>set({house_facts:$('facts').value.split('\\n')});$('clear').onclick=()=>set({reset_scores:true});for(const k of ['guests','approve','routine'])$(k).onchange=e=>set({[k]:e.target.checked});
+$('sendx').onclick=()=>set({house_facts:$('facts').value.split('\\n')});$('clear').onclick=()=>set({reset_scores:true});for(const k of ['guests','approve','routine','moves'])$(k).onchange=e=>set({[k]:e.target.checked});
 const shrink=f=>new Promise((ok,no)=>{const m=new Image(),u=URL.createObjectURL(f);m.onload=()=>{const k=Math.min(m.width,m.height),c=el('canvas',{width:192,height:192}),g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(m,(m.width-k)/2,(m.height-k)/2,k,k,0,0,192,192);URL.revokeObjectURL(u);c.toBlob(ok,'image/jpeg',.92)};m.onerror=no;m.src=u});
 // The date is written inside the photo, as 2024:08:16 10:30:00.
 const takenOn=async f=>{const s=new TextDecoder('latin1').decode(await f.arrayBuffer()),d=[...s.matchAll(/((?:19|20)\\d\\d):([01]\\d):([0-3]\\d) [0-2]\\d:[0-5]\\d:/g)].map(m=>m[1]+'-'+m[2]+'-'+m[3]).sort();return d[0]||''};

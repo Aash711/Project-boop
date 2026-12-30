@@ -487,7 +487,7 @@ class T(unittest.TestCase):
         t=[threading.Thread(target=look) for _ in range(8)]; [x.start() for x in t]; [x.join() for x in t]; s.assertEqual(bad,[])
     def test_slow_stay(s):
         b=s.b; b.cfg["every"]=20; b.start("trippy"); s.assertLess(b.until-time.time(),21); s.assertFalse(b.status()["slow"]); b.pixoo.slow=True; b.cfg["every"]=15; b.start("trippy"); s.assertTrue(14<b.until-time.time()<16)
-        s.assertTrue(b.status()["slow"]); b.change({"every":3}); s.assertEqual(b.cfg["every"],15); b.change({"every":120}); s.assertEqual(b.status()["every"],120)
+        s.assertFalse(b.status()["moves"]); b.change({"moves":True}); s.assertTrue(b.status()["moves"] and b.status()["slow"]); b.start("trippy"); s.assertGreater(b.until-time.time(),58); b.change({"every":3}); s.assertEqual(b.cfg["every"],15); b.change({"every":120}); s.assertEqual(b.status()["every"],120)
         b.pixoo.falls=[(time.time(),"restarted")]*2; b.cfg["every"]=15; b.start("trippy"); s.assertTrue(29<b.until-time.time()<31)  # calmer for a while after restarts, and no loops
     def test_one_scene(s):
         """A scene picked by hand stays, and is not sent over and over."""
@@ -509,7 +509,7 @@ class T(unittest.TestCase):
         for title in ("","!","\u6f22\u5b57","a "*200): art(0,title); art(999,title)
     def test_listen(s):
         """A restart between two pictures is noticed."""
-        x=B.Pixoo({"animate":True,"loops":True,"pixoo":"h"}); now=[1e9]; x.slow,x.door,x.lit,x.level=True,x.DOORS[1],True,50; got=[]; index=[4]
+        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow,x.door,x.lit,x.level=True,x.DOORS[1],True,50; got=[]; index=[4]
         def post(u,b): got.append(json.loads(b)["Command"]); return 200,json.dumps({"ReturnCode":0,"SelectIndex":index[0]}).encode()
         with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B,"post_whole",post),mock.patch("builtins.print") as said:
             for _ in range(20): x.listen(); now[0]+=1
@@ -531,15 +531,15 @@ class T(unittest.TestCase):
             open(d+"/config.json.bak","w").write("")
             with s.assertRaises(ValueError): B.load()
     def test_careful(s):
-        x=B.Pixoo({"animate":True,"loops":True,"pixoo":"h"}); x.slow,x.level=True,80; now=[1e9]; sent=[]; x.command=lambda **k:sent.append(k)
+        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); x.slow,x.level=True,80; now=[1e9]; sent=[]; x.command=lambda **k:sent.append(k)
         import base64
         white=Image.new("RGB",(64,64),(255,255,255)); dark=Image.new("RGB",(64,64),(40,0,0)); shine=lambda:base64.b64decode(sent[-1]["PicData"])[0]/255*.8
         with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch("builtins.print") as said:
             s.assertTrue(x.show([white],("a",))); s.assertAlmostEqual(shine(),.45,2); now[0]+=30; x.show([dark],("b",)); s.assertEqual(base64.b64decode(sent[-1]["PicData"]),dark.tobytes())
-            x.since=now[0]-600; x.fell(ConnectionResetError()); s.assertEqual((x.care,x.health()["falls"],x.health()["last"][1]),(1,1,"restarted")); s.assertIn("after 10 min and",said.call_args[0][0]); s.assertIn("after b (1 pictures",said.call_args[0][0])
+            x.since=now[0]-600; x.fell(ConnectionResetError()); s.assertEqual((x.care,x.health()["falls"],x.health()["last"][1]),(1,1,"restarted")); s.assertFalse(x.moving("house")); s.assertIn("after 10 min and",said.call_args[0][0]); s.assertIn("after b (1 pictures",said.call_args[0][0])
             now[0]+=9; x.show([white],("c",)); s.assertAlmostEqual(shine(),.30,2)
             for e in (urllib.error.URLError(ConnectionRefusedError()),urllib.error.URLError(OSError(113,"No route")),TimeoutError()): x.since=now[0]; x.fell(e)
-            s.assertEqual([w for _,w in x.falls],["restarted","restarted","dropped off the Wi-Fi","dropped off the Wi-Fi"]); s.assertEqual((x.care,x.stay()),(3,60)); json.dumps(x.health())
+            s.assertEqual([w for _,w in x.falls],["restarted","restarted","dropped off the Wi-Fi","dropped off the Wi-Fi"]); s.assertEqual((x.care,x.stay("clock")),(3,60)); json.dumps(x.health())
             now[0]+=7300; s.assertEqual((x.care,x.health()["falls"]),(0,4)); now[0]+=86400; s.assertEqual(x.health()["falls"],0)
     def test_one_piece(s):
         """A picture's headers and body leave in one go, and a hang-up is told apart from no answer."""
@@ -700,7 +700,7 @@ class P(unittest.TestCase):
         import socket
         k=socket.socket(); k.bind(("127.0.0.1",0)); shut=k.getsockname()[1]; k.close()
         for q in (mock.patch.object(B.Pixoo,"DOORS",(f":{shut}/post",f":{v.server_port}/divoom_api")),mock.patch("builtins.print")): q.start(); s.addCleanup(q.stop)
-        return B.Pixoo({"animate":True,"loops":False,"pixoo":"127.0.0.1"}),got,code
+        return B.Pixoo({"animate":True,"moves":False,"pixoo":"127.0.0.1"}),got,code
     def test_new_model(s):
         x,got,code=s.new_model(); c=[Image.new("RGB",(64,64),(n,2,3)) for n in range(30)]; s.assertFalse(x.slow)
         x.light(True,80); s.assertTrue(x.slow); s.assertEqual([g["Command"] for g in got],["Channel/OnOffScreen","Channel/SetBrightness"]); got.clear()
@@ -712,7 +712,8 @@ class P(unittest.TestCase):
         got.clear(); same=[c[3]]*30; now[0]+=20; s.assertTrue(x.show(same,("qr",)))
         for _ in range(90): now[0]+=1; s.assertFalse(x.show(same,("qr",)))
         x.show(c,("spin",1)); s.assertEqual(sent()[-1][2],29); got.clear(); now[0]+=20
-        x.cfg["loops"]=True; s.assertEqual(x.stay(),15); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(1,1000)])  # never a loop, whatever old settings say
+        x.cfg["loops"]=True; s.assertFalse(x.moving("house"))  # an older setting does not switch it on
+        x.cfg["moves"]=True; s.assertEqual((x.stay("house"),x.stay("clock")),(60,15)); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(4,750)]*4)
         now[0]+=200
         code[0]=1; got.clear()
         with mock.patch.object(B.time,"sleep") as nap,s.assertRaises(RuntimeError): x.show(c,("sky",))
