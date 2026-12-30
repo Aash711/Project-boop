@@ -111,7 +111,7 @@ You also need a computer with an SD card reader, and 2.4 GHz Wi-Fi. The Zero W c
 |:---:|:---:|:---:|
 | A family birthday | A countdown | Who's home |
 
-**Who's home (optional).** Each person opens the host page on their own phone and taps **This is my phone** under **Setup**. The living house then shows who is in. The Pi only checks if that phone is on the Wi-Fi, once a minute, and keeps no history. Someone shows as out after about 20 minutes. Ask everyone first: guests can see the wall too.
+**Who's home (optional).** Each person opens the host page on their own phone and taps **This is my phone** under **Setup**, then **People**. The living house then shows who is in. The Pi only checks if that phone is on the Wi-Fi, once a minute, and keeps no history. Someone shows as out after about 20 minutes. Ask everyone first: guests can see the wall too.
 
 ## 6. Connect the Pixoo and extras
 
@@ -177,7 +177,7 @@ Start with "Hey Google":
 
 Turn a category or a photo off, and the wall goes back to its usual mix.
 
-**Name a photo:** on the host page, open **Photos** and type a name under the picture. It becomes a switch in Google Home. Up to ten photos can have one.
+**Name a photo:** on the host page, open **Photos**, tap the picture and type a name. It becomes a switch in Google Home. Up to ten photos can have one.
 
 **Choose your switches:** on the host page, open **Setup**, then **Google Home**. You can also tick photos, the living house, next scene, and each QR code on its own. Untick what you don't use, and it goes away.
 
@@ -218,7 +218,7 @@ echo "AddressFamily inet" | sudo tee /etc/ssh/sshd_config.d/10-home-only.conf &&
 
 ## 10. Back up and update
 
-- **Back up** from the host page. You get one file with your photos and settings. PIN, passwords, keys, `personal.json` and the Google Home pairing aren't in it.
+- **Back up** from the host page, under **Setup**, then **Backup**. You get one file with your photos and settings. PIN, passwords, keys, `personal.json` and the Google Home pairing aren't in it.
 - **Restore** on the same page.
 - **Update** by copying the new `board.py` over and restarting:
   ```bash

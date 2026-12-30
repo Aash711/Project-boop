@@ -8876,7 +8876,7 @@ class Board:
             return {
                 **{k: c[k] for k in self.PLAINLY},
                 # now
-                "view": self.kind, "scenes": SCENES, "ready": self.ready(), "today": today().isoformat(), "address": self.address,
+                "view": self.kind, "shot": hashlib.sha256(f"{self.scene()} {self.cached_at}".encode()).hexdigest()[:12], "scenes": SCENES, "ready": self.ready(), "today": today().isoformat(), "address": self.address,
                 "song": f"{track['title']} by {track['artist']}" if track and track["artist"] else track["title"] if track else "",
                 "slow": self.pixoo.slow, "motion": self.pixoo.motion(self.scene()), "health": self.pixoo.health(), "errors": [s.error for s in services if s.error],
                 # plans
@@ -9120,11 +9120,16 @@ main {
 }
 h1 {
   font-size: 36px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
   line-height: 1.05;
   margin: 0 0 6px;
 }
 h2 {
-  font-size: 23px;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
   margin: 0 0 10px;
 }
 p {
@@ -9134,11 +9139,11 @@ section {
   background: #fff4e0;
   border-radius: 22px;
   padding: 18px;
-  margin: 16px 0;
+  margin: 18px 0;
+  box-shadow: 0 6px 0 #3a1c5c33;
 }
 section.c {
-  background: #ff5c4d;
-  color: #fff;
+  background: #ff7a66;
 }
 section.a {
   background: #26c8c4;
@@ -9156,13 +9161,26 @@ button,
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  box-shadow: 0 4px 0 #1f0d36;
+  touch-action: manipulation;
+}
+/* like the keys of a toy: they go down when you press them */
+button:active,
+.file:active {
+  transform: translateY(4px);
+  box-shadow: 0 0 0 #1f0d36;
 }
 button[aria-pressed='true'] {
-  background: #ff5c4d;
+  background: #ff7a66;
+  color: #3a1c5c;
 }
 button.q {
-  background: #3a1c5c22;
-  color: inherit;
+  background: #e4d7e6;
+  color: #3a1c5c;
+  box-shadow: 0 4px 0 #3a1c5c55;
+}
+button.q[aria-pressed='true'] {
+  background: #ffd640;
 }
 :focus-visible,
 .file:focus-within {
@@ -9257,6 +9275,7 @@ section.c button.o[aria-pressed='true'] {
 }
 button:disabled {
   cursor: default;
+  opacity: 0.5;
 }
 .pal {
   display: grid;
@@ -9296,6 +9315,174 @@ input.d {
 a.file {
   text-decoration: none;
 }"""
+
+# The little pictures on the host page: the wall's own scenes, eight in a row. Made by docs/make_art.py.
+ART_NAMES = """art dates countdown trash package memory match cricket f1 tennis trains house sky flight fun cities game message trippy facts photos guests clock scan
+morning note recap vote wheel door leave focus finds times people follow about google backup health""".split()
+ART = base64.b64decode("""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""")
+ART_MARK = hashlib.sha256(ART).hexdigest()[:8]  # new pictures get a new address, so phones can keep the old ones for good
 
 # A one-button game, drawn in the same pixels as the board.
 GAME = """function flap(cv, over) {
@@ -9656,45 +9843,180 @@ flap($('gm'), async (n) => {
 });
 </script>"""
 
-HOST = """<!DOCTYPE html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Party wall</title><style>""" + STYLE + """
-main{padding-bottom:110px}#im{width:min(100%,300px);border:10px solid #3a1c5c;margin:0 auto 14px}#top{justify-content:center;margin-bottom:6px}#stay{background:#3a1c5c;color:#fff;border-radius:22px;padding:10px 10px 10px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin:14px 0}#stay[hidden]{display:none}#stay button{background:#ffd640;color:#3a1c5c;flex:none}
-details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}details[open]{padding-bottom:18px}summary{font-weight:700;font-size:20px;min-height:58px;display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary:after{content:"+";font-size:28px;line-height:1}details[open]>summary:after{content:"\\2212"}summary i{font-style:normal;font-weight:500;font-size:14px;margin-left:auto;text-align:right}
-.big{width:100%;flex-direction:column;align-items:flex-start;border-radius:18px;margin-bottom:14px;font-size:20px}.big small{font-weight:500;font-size:15px}.big[aria-pressed=true]:after{content:"On now";font-size:14px}.n{font-size:15px;margin:10px 0}
-.sc{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:12px;min-height:60px;border-top:2px solid #3a1c5c1f}.sc b{display:block;line-height:1.2}.sc small{font-size:14px}.sc button{min-height:44px;padding:8px 16px}
-.sw{appearance:none;width:52px;height:32px;border-radius:16px;background:#a79db3;position:relative;margin:0;cursor:pointer}.sw:before{content:"";position:absolute;width:26px;height:26px;border-radius:50%;background:#fff;top:3px;left:3px;transition:left .15s}.sw:checked{background:#0b7f7c}.sw:checked:before{left:23px}
-#tabs{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:center;gap:4px;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:#ffd640;border-top:3px solid #3a1c5c;z-index:5}#tabs button{flex:1;max-width:112px;padding:8px 2px;justify-content:center;background:none;color:#3a1c5c;font-size:15px}#tabs button[aria-pressed=true]{background:#3a1c5c;color:#fff}@media(prefers-reduced-motion:reduce){.sw:before{transition:none}}</style>
+HOST = """<!DOCTYPE html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name=theme-color content="#3a1c5c"><title>Party wall</title><style>""" + STYLE + """
+/* every tab has its own colour, so you always know where you are */
+body { background: var(--bg, #ffd640); transition: background .25s; }
+body[data-tab='party'] { --bg: #ff9d8e; }
+body[data-tab='plans'] { --bg: #6fe0da; }
+body[data-tab='photos'] { --bg: #ffb0d6; }
+body[data-tab='setup'] { --bg: #c9bcff; }
+main { max-width: 620px; padding: 16px 16px 130px; }
+#lock { max-width: 420px; margin: 12vh auto 0; background: #fff4e0; border-radius: 28px; padding: 26px; box-shadow: 0 8px 0 #3a1c5c33; }
+h3 { font-size: 20px; font-weight: 800; margin: 0; }
+.n { font-size: 15px; margin: 10px 0; }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 26px 0 12px; }
+.head h2 { margin: 0; }
+
+/* the player: what is up, and the buttons you need most */
+#deck { display: grid; justify-items: center; gap: 14px; background: #3a1c5c; color: #fff; border-radius: 32px; padding: 20px; box-shadow: 0 8px 0 #1f0d36; }
+#screen { position: relative; width: min(100%, 264px); aspect-ratio: 1; border-radius: 18px; overflow: hidden; background: #150925; box-shadow: 0 0 0 6px #150925; }
+#im { width: 100%; height: 100%; border-radius: 0; }
+#screen:after { content: ''; position: absolute; inset: 0; background: linear-gradient(#15092566 1px, #0000 1px) 0 0 / 100% calc(100% / 64), linear-gradient(90deg, #15092566 1px, #0000 1px) 0 0 / calc(100% / 64) 100%; }
+#say { width: 100%; text-align: center; min-width: 0; }
+#say h1 { font-size: 30px; margin: 0 0 4px; }
+#now { font-size: 15px; margin: 0; color: #e3d6f5; }
+#top { justify-content: center; flex-wrap: nowrap; }
+#deck button { background: #ffd640; color: #3a1c5c; box-shadow: 0 4px 0 #b98f00; }
+#deck button:active { box-shadow: 0 0 0 #b98f00; }
+#deck button.q { background: #fff; box-shadow: 0 4px 0 #a99bc0; }
+#stay { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; margin: 0; }
+#sun { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 300px; font-size: 15px; font-weight: 700; }
+#sun input { flex: 1; min-width: 0; height: 44px; margin: 0; accent-color: #ffd640; }
+body:not([data-tab='scenes']) #deck { position: sticky; top: 8px; z-index: 4; grid-template-columns: 56px 1fr auto; justify-items: start; align-items: center; gap: 14px; padding: 10px 12px; border-radius: 24px; box-shadow: 0 5px 0 #1f0d36; }
+body:not([data-tab='scenes']) #screen { width: 56px; border-radius: 10px; box-shadow: none; }
+body:not([data-tab='scenes']) #screen:after { display: none; }
+body:not([data-tab='scenes']) #say { text-align: left; }
+body:not([data-tab='scenes']) #say h1 { font-size: 18px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body:not([data-tab='scenes']) :is(#now, #stay, #sun, #pow1) { display: none; }
+
+/* pictures from the wall */
+.pic { display: block; aspect-ratio: 1; border-radius: 12px; background-image: url(/art.png?v=""" + ART_MARK + """); background-size: 800% auto; image-rendering: pixelated; }
+
+/* tiles: the same shape for tools, scenes and photos */
+.tiles, .scenes, #ph { display: grid; grid-template-columns: repeat(auto-fill, minmax(102px, 1fr)); gap: 16px 12px; }
+.tiles { margin: 20px 0; }
+.tile, .scn, #ph button { position: relative; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 6px 6px 10px; min-height: 0; margin: 0; border-radius: 18px; background: #fff4e0; color: #3a1c5c; text-align: center; line-height: 1.15; box-shadow: 0 5px 0 #3a1c5c40; }
+:is(.tile, .scn, #ph button):active { box-shadow: 0 0 0 #3a1c5c40; transform: translateY(5px); }
+:is(.tile, .scn) b { font-size: 15px; font-weight: 800; margin-top: 7px; overflow-wrap: anywhere; }
+:is(.tile, .scn) small { font-size: 13px; font-weight: 500; margin-top: 3px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.tile.hot:before { content: ''; position: absolute; top: -6px; right: -6px; width: 24px; height: 24px; border-radius: 50%; background: #ff5c4d; border: 4px solid var(--bg, #ffd640); }
+#pins { grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); gap: 14px 10px; margin: 0; }
+#pins small { display: none; }
+#pins b { font-size: 14px; }
+
+/* scenes */
+#auto { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; background: #26c8c4; color: #3a1c5c; border-radius: 24px; padding: 14px 16px; box-shadow: 0 6px 0 #12827f; }
+#auto:active { box-shadow: 0 0 0 #12827f; transform: translateY(6px); }
+#auto span { flex: 1; }
+#auto b { display: block; font-size: 22px; font-weight: 800; line-height: 1.2; }
+#auto small { font-size: 15px; font-weight: 500; }
+#auto i { display: grid; grid-template-columns: 30px 30px; gap: 4px; }
+#auto i .pic { border-radius: 6px; }
+#auto[aria-pressed='true'] { outline: 4px solid #3a1c5c; outline-offset: -4px; }
+#auto[aria-pressed='true'] b:after { content: 'On'; font-size: 14px; background: #3a1c5c; color: #fff; border-radius: 10px; padding: 2px 9px; margin-left: 8px; vertical-align: 3px; }
+.seg { display: flex; background: #3a1c5c; border-radius: 26px; padding: 5px; gap: 5px; }
+.seg button { flex: 1; justify-content: center; background: none; box-shadow: none; min-height: 44px; transform: none; }
+.seg button[aria-pressed='true'] { background: #fff4e0; color: #3a1c5c; }
+.chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px; padding: 4px 16px 8px; scrollbar-width: none; }
+.chips button { flex: none; min-height: 44px; padding: 6px 16px; background: #fff4e0; color: #3a1c5c; box-shadow: 0 3px 0 #3a1c5c40; }
+.chips button[aria-pressed='true'] { background: #3a1c5c; color: #fff; }
+.grp { background: none; padding: 0; margin: 0; border-radius: 0; box-shadow: none; }
+.grp .head { margin: 22px 0 10px; }
+.grp .head button { min-height: 44px; padding: 6px 16px; }
+.scn.idle .pic { opacity: .45; }
+.scn[aria-pressed='true'] { background: #ff7a66; }
+.scn i { position: absolute; top: 0; right: 0; min-width: 30px; height: 30px; padding: 0 8px; border-radius: 15px; display: grid; place-items: center; font: 800 14px/1 inherit; font-style: normal; background: #3a1c5c; color: #fff; }
+.mixing .scn[aria-pressed='true'] { background: #6fe0da; }
+.mixing .scn .pic { opacity: 1; }
+.mixing .scn[aria-pressed='false'] { background: #fff4e080; box-shadow: none; }
+.mixing .scn[aria-pressed='false'] .pic { opacity: .35; }
+
+/* what opens: from the bottom on a phone, in the middle on a big screen */
+dialog { color: #3a1c5c; background: #fff4e0; border: 0; padding: 0 18px calc(22px + env(safe-area-inset-bottom)); width: 100%; max-width: 560px; margin: auto auto 0; max-height: 88dvh; overflow-y: auto; border-radius: 28px 28px 0 0; }
+dialog::backdrop { background: #1f0d36b3; }
+dialog[open] { animation: up .22s cubic-bezier(.2, .9, .3, 1.15); }
+@keyframes up { from { translate: 0 60px; opacity: 0; } }
+.bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 12px; background: #fff4e0; padding: 16px 0 12px; }
+.bar .pic { width: 48px; flex: none; }
+.bar h2 { flex: 1; min-width: 0; margin: 0; line-height: 1.1; overflow-wrap: anywhere; }
+.bar button { flex: none; }
+@media (max-width: 350px) { .bar .pic { display: none; } }
+.bar .x { width: 48px; padding: 0; justify-content: center; font-size: 22px; }
+dialog .row { gap: 12px 8px; }
+.bar h2 { outline: none; }
+dialog h3 { margin: 24px 0 10px; }
+.sc { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; min-height: 64px; border-top: 2px solid #3a1c5c1f; }
+.sc b { display: block; line-height: 1.2; }
+.sc small { font-size: 14px; }
+
+/* photos */
+#ph { margin-top: 18px; }
+#ph button { font-size: 14px; gap: 6px; overflow-wrap: anywhere; }
+#ph button[aria-pressed='true'] { background: #ff7a66; }
+#ph img { aspect-ratio: 1; }
+#phb { width: min(100%, 280px); margin: 0 auto 16px; }
+.add { width: 100%; justify-content: center; min-height: 64px; font-size: 20px; border-radius: 24px; margin-top: 22px; }
+.none { background: #fff4e0; border-radius: 24px; padding: 22px; text-align: center; }
+
+#toast { position: fixed; left: 50%; bottom: calc(100px + env(safe-area-inset-bottom)); translate: -50% 0; z-index: 9; width: max-content; max-width: calc(100vw - 32px); background: #150925; color: #fff; font-weight: 700; padding: 12px 20px; border-radius: 22px; transition: opacity .2s; }
+#toast:empty, #toast.off { opacity: 0; pointer-events: none; }
+
+#tabs { position: fixed; z-index: 5; left: 50%; translate: -50% 0; bottom: calc(10px + env(safe-area-inset-bottom)); width: min(calc(100vw - 20px), 480px); display: flex; gap: 2px; background: #3a1c5c; border-radius: 28px; padding: 6px; box-shadow: 0 5px 0 #1f0d36; }
+#tabs button { flex: 1; min-width: 0; flex-direction: column; justify-content: center; gap: 3px; min-height: 58px; padding: 6px 2px; font-size: 14px; line-height: 1; background: none; box-shadow: none; border-radius: 22px; color: #fff; transform: none; }
+#tabs button[aria-pressed='true'] { background: var(--bg, #ffd640); color: #3a1c5c; }
+#tabs svg { width: 22px; height: 22px; }
+#tabs :focus-visible, .seg :focus-visible, #deck :focus-visible { outline-color: #fff; outline-offset: -4px; }
+
+@media (min-width: 940px) {
+  main { max-width: 1120px; }
+  #app { display: grid; grid-template-columns: 320px 1fr; gap: 0 32px; align-items: start; }
+  #app > * { grid-column: 2; }
+  #deck, body:not([data-tab='scenes']) #deck { grid-column: 1; grid-row: 1 / span 9; position: sticky; top: 24px; grid-template-columns: 1fr; justify-items: center; padding: 20px; border-radius: 32px; }
+  body:not([data-tab='scenes']) #screen { width: min(100%, 264px); border-radius: 18px; }
+  body:not([data-tab='scenes']) #say { text-align: center; }
+  body:not([data-tab='scenes']) #say h1 { font-size: 30px; white-space: normal; }
+  body:not([data-tab='scenes']) :is(#now, #stay:not([hidden]), #sun) { display: flex; justify-content: center; }
+  body:not([data-tab='scenes']) #pow1 { display: inline-flex; }
+  .pane > :first-child, .pane > .head:first-child, .pane > .tiles:first-child, .add { margin-top: 0; }
+  .chips { flex-wrap: wrap; margin: 0; padding: 4px 0 8px; }
+  .tiles, .scenes, #ph { grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); }
+  #pins { grid-template-columns: repeat(auto-fill, 92px); }
+  dialog { margin: auto; border-radius: 28px; }
+}
+@media (prefers-reduced-motion: reduce) { *, dialog[open] { transition: none !important; animation: none !important; } }</style>
 <main><form id=lock hidden>
 <h1>Hello, host</h1>
 <p>Enter the PIN that the Pi shows when it starts. Guests: <a href="/g">go here</a>.</p><input type=password id=pin inputmode=numeric autocomplete=off aria-label=PIN><button>Open</button>
 <p id=bad role=alert></p></form>
 <div id=app hidden>
-<h1>On the wall now</h1>
-<p id=now role=status></p><img id=im alt="Live board view">
+<header id=deck>
+<div id=screen><img id=im alt="Live view of the wall"></div>
+<div id=say><h1 id=nowt></h1><p id=now role=status></p></div>
 <div class=row id=top><button id=skip>Next scene</button><button class=q id=pow1>Turn off</button></div>
-<p id=stay hidden><span id=stayt></span> <button id=back>Back to the mix</button></p>
+<p id=stay hidden><span id=stayt></span> <button class=q id=back>Back to the mix</button></p>
+<label id=sun>Brightness<input type=range id=bright min=10 max=100 step=5></label>
+</header>
 <section class=c id=ask hidden>
 <h2>Guests are asking</h2>
 <div id=pend></div>
 </section>
 <div class=pane id=p-scenes>
-<section>
-<h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button>
-<label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label>
-<div id=lp hidden>
-<label class=s><input type=checkbox id=moves>Moving scenes</label>
-<p class=n>Each scene starts with an hourglass of about 8 seconds, and stays up for at least 30 seconds, even if you picked a shorter time above. With this off, every scene is a still picture.</p></div>
-</section>
-<p class=n>Tap <b>Show</b> to keep one scene up. The switch decides if it joins the auto mix.</p>
+<div class=head><h2>Shortcuts</h2></div>
+<div class=tiles id=pins></div>
+<p class=none id=nopins hidden>Open any tool in the other tabs and tap <b>Pin</b> to keep it here.</p>
+<div class=head><h2>Scenes</h2><button class=q id=mixb>Mix settings</button></div>
+<button id=auto><i id=four></i><span><b>Auto mix</b><small id=autot></small></span></button>
+<div class=seg style="margin:18px 0 0"><button id=segs aria-pressed=true>Show one now</button><button id=segm aria-pressed=false>Edit the mix</button></div>
+<p class=n id=segt></p>
+<div class=chips id=chips></div>
 <div id=groups></div></div>
-<div class=pane id=p-party hidden>
-<details open>
-<summary>QR codes for guests</summary>
+<div class=pane id=p-party hidden><div class=tiles id=t-party></div></div>
+<div class=pane id=p-plans hidden><div class=tiles id=t-plans></div></div>
+<div class=pane id=p-photos hidden>
+<label class="file add">Add photos or GIFs<input type=file id=up accept="image/*" multiple></label>
+<p id=upm role=status class=n></p>
+<p class=none id=noph hidden>No photos yet. Add some, and they join the mix. Old ones come back on the day they were taken.</p>
+<div id=ph></div><button class=q id=phm style="margin-top:16px" hidden>Show all</button>
+<div class=tiles id=t-photos></div></div>
+<div class=pane id=p-setup hidden><div class=tiles id=t-setup></div></div>
+<nav id=tabs aria-label="Parts of this page"><button data-t=scenes>Wall</button><button data-t=party>Party</button><button data-t=plans>Plans</button><button data-t=photos>Photos</button><button data-t=setup>Setup</button></nav>
+<dialog id=d-qr data-title="QR codes">
 <p>Tap one to make it bigger or print it.</p>
 <div class=codes><a href="/qr#guest"><img src="/qr/guest.png" alt="Guest page QR code">Guest</a><a href="/qr#host"><img src="/qr/host.png" alt="Host page QR code">Host</a></div>
 <div class=row style="margin-top:14px"><button id=scanb>Show guest code on the wall</button><button id=wfb>Show Wi-Fi code on the wall</button><a class=file id=wfc href="/qr#both">Guest + Wi-Fi card</a></div>
-<p id=wfm role=status style="margin:12px 0 0"></p></details>
-<details>
-<summary>Vote or draw together</summary>
+<p id=wfm role=status style="margin:12px 0 0"></p>
+</dialog>
+<dialog id=d-vote data-title="Vote or draw">
 <p id=gs role=status></p>
 <div class=row id=gb style="margin-bottom:12px"><button id=ge></button><button class=q id=gc>Clear drawing</button><button class=q id=gk>Keep drawing</button></div>
 <div id=gn>
@@ -9702,136 +10024,140 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <label>Question<input type=text id=gt maxlength=45></label>
 <label>Answers, up to 4, with commas between<input type=text id=ga maxlength=90></label>
 <div class=row><button id=gp>Start the vote</button><button id=gd>Draw together</button></div>
-<p style="margin:12px 0 0">Guests join from the guest page. They can also send two truths and a lie, or throw emojis.</p></div></details>
-<details>
-<summary>Spin the wheel</summary>
+<p style="margin:12px 0 0">Guests join from the guest page. They can also send two truths and a lie, or throw emojis.</p></div>
+</dialog>
+<dialog id=d-wheel data-title="Spin the wheel">
 <div class=row id=wb></div>
 <p id=wm role=status style="margin-top:12px"></p>
-<label>Wheels, one per line<textarea id=wheels rows=4 placeholder="Dinner: Tacos, Dosa, Pizza"></textarea></label><button class=q id=sendw>Save wheels</button></details>
-<details>
-<summary>Put up a message</summary><input type=text id=message maxlength=80 aria-label="Your message"><button id=sendm>Show message</button></details>
-<details>
-<summary>Love notes</summary>
+<label>Wheels, one per line<textarea id=wheels rows=4 placeholder="Dinner: Tacos, Dosa, Pizza"></textarea></label><button class=q id=sendw>Save wheels</button>
+</dialog>
+<dialog id=d-msg data-title="Message">
+<input type=text id=message maxlength=80 aria-label="Your message"><button id=sendm>Show message</button>
+</dialog>
+<dialog id=d-notes data-title="Love notes">
 <p>An envelope opens on the wall. Anyone in the room can read it.</p>
 <div id=nl></div>
 <p id=nm role=status></p>
 <label>Your note<input type=text id=nt maxlength=60 placeholder="Dinner is on me tonight"></label>
 <label>From<input type=text id=nf maxlength=10></label>
 <label>Day (leave empty for right now)<input type=date id=nd></label>
-<label>Time<input type=time id=nh></label><button id=na>Send note</button></details>
-<details>
-<summary>What guests can do</summary>
+<label>Time<input type=time id=nh></label><button id=na>Send note</button>
+</dialog>
+<dialog id=d-door data-title="Guests">
 <label class=s><input type=checkbox id=guests>Guests can send things</label>
 <label class=s><input type=checkbox id=approve>Ask me before showing them</label>
 <p>Guest page: <b id=addr></b></p>
 <p>Guests inside: <b id=inside></b></p>
-<div class=row><button class=q id=bye>Everyone has gone home</button><button class=q id=clear>Clear high scores</button></div></details></div>
-<div class=pane id=p-plans hidden>
-<details id=lvs>
-<summary>Leave on time</summary>
+<div class=row><button class=q id=bye>Everyone has gone home</button><button class=q id=clear>Clear high scores</button></div>
+</dialog>
+<dialog id=d-leave data-title="Leave on time">
 <div id=lvl></div>
 <p id=lvm role=status></p>
 <label>Where to? Guests can see this.<input type=text id=lvn maxlength=30 placeholder="Work"></label>
 <label>How often<select id=lvr><option value=once>Just once</option><option value=weekdays>Every weekday</option><option value=weekly>Every week</option></select></label>
 <label>Day, or first day<input type=date id=lvd></label>
 <label>Be there at<input type=time id=lvt></label>
-<label>Minutes to get there, door to door<input type=number id=lvg min=0 max=600 inputmode=numeric value=20></label><button id=lva>Add</button></details>
-<details>
-<summary>Focus timer</summary>
+<label>Minutes to get there, door to door<input type=number id=lvg min=0 max=600 inputmode=numeric value=20></label><button id=lva>Add</button>
+</dialog>
+<dialog id=d-focus data-title="Focus timer">
 <p id=fcs role=status></p>
 <div id=fcset>
 <label>Working on (optional)<input type=text id=fcn maxlength=30></label>
 <label>Focus for<select id=fcw><option value=15>15 minutes</option><option value=25 selected>25 minutes</option><option value=45>45 minutes</option><option value=50>50 minutes</option><option value=90>90 minutes</option></select></label>
 <label>Break for<select id=fcb><option value=5>5 minutes</option><option value=10>10 minutes</option><option value=15>15 minutes</option></select></label>
 <label>Rounds<select id=fcr><option>1</option><option>2</option><option>3</option><option>4</option></select></label></div>
-<div class=row><button id=fcgo>Start</button><button id=fcp>Pause</button><button class=q id=fcx>Stop</button></div></details>
-<details>
-<summary>Countdowns</summary>
+<div class=row><button id=fcgo>Start</button><button id=fcp>Pause</button><button class=q id=fcx>Stop</button></div>
+</dialog>
+<dialog id=d-count data-title="Countdowns">
 <p>One per line, month first. Add the year for something that happens once.</p><textarea id=countdowns rows=4 aria-label="Countdowns, one per line" placeholder="Goa trip 3/14/2027"></textarea><button id=sendc>Save countdowns</button>
 <div id=cdl role=status style="margin-top:12px"></div>
-<p style="margin:8px 0 0">Birthdays and your special days join in by themselves 30 days before.</p></details>
-<details>
-<summary>Trash day</summary>
+<p style="margin:8px 0 0">Birthdays and your special days join in by themselves 30 days before.</p>
+</dialog>
+<dialog id=d-trash data-title="Trash day">
 <p id=tnext role=status></p>
 <div class=row style="margin-bottom:14px"><button id=tout>Bins are out</button><button class=q id=tlate></button></div>
 <label>Collection day<select id=tday><option value="">Not set</option><option value=0>Monday</option><option value=1>Tuesday</option><option value=2>Wednesday</option><option value=3>Thursday</option><option value=4>Friday</option><option value=5>Saturday</option><option value=6>Sunday</option></select></label>
 <div id=tbins></div><button id=sendb>Save trash day</button>
-<p style="margin:12px 0 0">Reminders run from 5 PM the evening before until 10 AM.</p></details>
-<details>
-<summary>Packages</summary>
+<p style="margin:12px 0 0">Reminders run from 5 PM the evening before until 10 AM.</p>
+</dialog>
+<dialog id=d-pack data-title="Packages">
 <div id=pkl></div>
 <p id=pkm role=status></p>
 <label>What is coming? Guests can see this.<input type=text id=pkn maxlength=30 placeholder="Dog food"></label>
-<label>Arrives<input type=date id=pkd></label><button id=pka>Add package</button></details>
-<details>
-<summary>Caltrain times</summary>
+<label>Arrives<input type=date id=pkd></label><button id=pka>Add package</button>
+</dialog>
+<dialog id=d-train data-title="Caltrain">
 <p id=trs role=status></p>
 <label>Your station<input type=text id=station maxlength=30></label>
 <label>Which way<select id=trains><option value=both>Both ways</option><option value=north>To San Francisco</option><option value=south>To San Jose</option></select></label><button id=sendtr>Save trains</button>
-<p style="margin:12px 0 0">Shows on weekday mornings from 6 to 10, and when it is nearly time to leave.</p></details>
-<details>
-<summary>Track a flight</summary><input type=text id=flight maxlength=8 aria-label="Flight number"><button id=sendf>Track flight</button></details></div>
-<div class=pane id=p-photos hidden>
-<details open>
-<summary>Your photos</summary>
-<p>Add photos and GIFs. The board mixes them in, and brings back old ones on the day they were taken.</p>
-<label class=file>Add photos or GIFs<input type=file id=up accept="image/*" multiple></label>
-<p id=upm role=status></p>
-<p class=n>Give a photo a name, like "Mia and Leo", and it becomes a switch in Google Home. Say "Hey Google, turn on Mia and Leo".</p>
-<p id=phn role=status></p>
-<div class=t id=ph></div><button class=q id=phm style="margin-top:12px" hidden>Show all</button></details>
-<details id=findbox open>
-<summary>Today's GIF finds</summary>
+<p style="margin:12px 0 0">Shows on weekday mornings from 6 to 10, and when it is nearly time to leave.</p>
+</dialog>
+<dialog id=d-fly data-title="My flight">
+<label>Flight number<input type=text id=flight maxlength=8 placeholder="AB123"></label><button id=sendf>Track flight</button>
+</dialog>
+<dialog id=d-finds data-title="GIF finds">
 <p id=fm role=status></p>
 <div class=t id=fl></div>
 <div class=row style="margin:12px 0"><button id=look>Find some now</button></div>
 <label>Look for (one per line)<textarea id=topics rows=5></textarea></label><button id=sendq>Save topics</button>
-<p style="margin:12px 0 0">Powered by GIPHY</p></details></div>
-<div class=pane id=p-setup hidden>
-<details>
-<summary>Times and brightness</summary>
+<p style="margin:12px 0 0">Powered by GIPHY</p>
+</dialog>
+<dialog id=d-times data-title="Day and night">
 <p>The morning show plays for half an hour after you wake up. At bedtime the board says good night and goes dark, unless music, guests or a match keep it up.</p>
 <label>Wake up, weekdays<input type=time id=wake></label>
 <label>Wake up, weekends<input type=time id=wake_weekend></label>
 <label>Bedtime<input type=time id=sleep></label>
-<label>Brightness<input type=range id=bright min=10 max=100 step=5 style="width:100%;height:44px"></label>
 <label class=s><input type=checkbox id=routine>Follow these times</label><button id=sendr>Save times</button>
 <div class=row style="margin-top:12px"><button class=q id=up1>I'm up</button><button class=q id=bed1>Good night</button></div>
-<p>Good night brings the wall back in the morning. Turn off, at the top, keeps it dark until you turn it on.</p></details>
-<details>
-<summary>People and birthdays</summary>
-<label>Who lives here (up to 4, one per line)<textarea id=family rows=3></textarea></label>
-<label>Birthdays, month first (one per line)<textarea id=birthdays rows=3 placeholder="Ana 3/14"></textarea></label><button id=sendh>Save</button></details>
-<details>
-<summary>Who's home</summary>
-<p>Open this page on your own phone, at home on Wi-Fi, and tap <b>This is my phone</b> next to your name. The living house then shows who is in. Only add your own phone.</p>
+<p>Good night brings the wall back in the morning. The Turn off button keeps it dark until you turn it on.</p>
+</dialog>
+<dialog id=d-people data-title="People">
+<h3>Names and birthdays</h3><label>Who lives here (up to 4, one per line)<textarea id=family rows=3></textarea></label>
+<label>Birthdays, month first (one per line)<textarea id=birthdays rows=3 placeholder="Ana 3/14"></textarea></label><button id=sendh>Save</button><h3>Who's home</h3><p>Open this page on your own phone, at home on Wi-Fi, and tap <b>This is my phone</b> next to your name. The living house then shows who is in. Only add your own phone.</p>
 <div id=who></div>
 <p id=whom role=status></p>
-<p class=n>Someone shows as out after about 20 minutes. Nothing is written down, and you can remove your phone here.</p></details>
-<details>
-<summary>Google Home</summary>
+<p class=n>Someone shows as out after about 20 minutes. Nothing is written down, and you can remove your phone here.</p>
+</dialog>
+<dialog id=d-google data-title="Google Home">
 <p>Tick the switches you want there. The first few are categories: each takes turns with its own scenes. Photos you name are added by themselves.</p>
-<div id=voices></div></details>
-<details>
-<summary>Fun facts about you</summary><textarea id=facts rows=5 aria-label="Fun facts, one per line" placeholder="One per line"></textarea><button id=sendx>Save facts</button></details>
-<details>
-<summary>Tennis players you follow</summary>
-<p>Their matches always show. So do the big rounds.</p><textarea id=tennis rows=3 aria-label="Tennis players, one per line" placeholder="One surname per line"></textarea><button id=sendt>Save players</button></details>
-<details>
-<summary>Cricket teams you follow</summary>
-<p>Full names, like India, India Women or Mumbai Indians.</p><textarea id=cricket rows=3 aria-label="Cricket teams, one per line"></textarea><button id=sendk>Save teams</button></details>
-<details>
-<summary>Backup</summary>
+<div id=voices></div>
+</dialog>
+<dialog id=d-about data-title="Facts about you">
+<p>They join the fun facts, one per line.</p><textarea id=facts rows=5 aria-label="Fun facts, one per line" placeholder="One per line"></textarea><button id=sendx>Save facts</button>
+</dialog>
+<dialog id=d-follow data-title="Teams to follow">
+<h3>Tennis players</h3><p>Their matches always show. So do the big rounds.</p><textarea id=tennis rows=3 aria-label="Tennis players, one per line" placeholder="One surname per line"></textarea><button id=sendt>Save players</button><h3>Cricket teams</h3><p>Full names, like India, India Women or Mumbai Indians.</p><textarea id=cricket rows=3 aria-label="Cricket teams, one per line"></textarea><button id=sendk>Save teams</button>
+</dialog>
+<dialog id=d-backup data-title="Backup">
 <p id=bks></p>
 <div class=row><button id=bkd>Save a backup</button>
 <label class=file>Bring one back<input type=file id=bku accept=".zip,application/zip"></label></div>
 <p id=bkm role=status style="margin:12px 0 0"></p>
-<p style="margin:12px 0 0">It holds your photos, names, dates and settings, so keep it private. Your PIN, passwords and keys are left out.</p></details>
-<details id=pxd>
-<summary>Pixoo health</summary>
-<p id=px role=status></p><button id=csv>Download the log (CSV)</button></details></div>
-<nav id=tabs><button data-t=scenes>Scenes</button><button data-t=party>Party</button><button data-t=plans>Plans</button><button data-t=photos>Photos</button><button data-t=setup>Setup</button></nav></div>
+<p style="margin:12px 0 0">It holds your photos, names, dates and settings, so keep it private. Your PIN, passwords and keys are left out.</p>
+</dialog>
+<dialog id=d-health data-title="Pixoo health">
+<p id=px role=status></p><button id=csv>Download the log (CSV)</button>
+</dialog>
+<dialog id=d-mix data-title="Auto mix settings">
+<label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label>
+<div id=lp hidden>
+<label class=s><input type=checkbox id=moves>Moving scenes</label>
+<p class=n>Each scene starts with an hourglass of about 8 seconds, and stays up for at least 30 seconds, even if you picked a shorter time above. With this off, every scene is a still picture.</p></div>
+</dialog>
+<dialog id=d-photo data-title="Your photo">
+<img id=phb alt="Your photo">
+<label>Name<input type=text id=phl maxlength=32 placeholder="Mia and Leo"></label>
+<p class=n>With a name, it becomes a switch in Google Home. Say "Hey Google, turn on Mia and Leo".</p>
+<label>Taken on<input type=date id=phd></label>
+<p id=phn role=status></p>
+<div class=row><button id=phs>Show on the wall</button><button class=q id=phx>Remove</button></div>
+</dialog>
+</div>
+<div id=toast role=status class=off></div>
 </main><script>
+// the pictures in /art.png, eight in a row
+const ART = """ + json.dumps(ART_NAMES) + """,
+  ART_ROWS = Math.ceil(ART.length / 8);
 // short names, and what each scene is called
 const $ = (i) => document.getElementById(i),
   N = {
@@ -9880,13 +10206,13 @@ const $ = (i) => document.getElementById(i),
     goal: 'Goal!',
     moment: 'Match moment',
   };
-// the buttons on the Scenes tab, in groups
+// the scenes in groups, and the category that plays the whole group
 const G = [
-    ['Fun and art', ['fun', 'trippy', 'house', 'facts', 'game']],
-    ['Music and photos', ['art', 'photos', 'memory', 'guests']],
+    ['Fun', ['fun', 'house', 'trippy', 'facts', 'game'], 'mix-fun'],
+    ['Music and photos', ['art', 'photos', 'memory', 'guests'], 'mix-photos'],
     ['Today at home', ['morning', 'clock', 'dates', 'countdown', 'trash', 'package', 'recap']],
-    ['Sports', ['match', 'cricket', 'f1', 'tennis']],
-    ['Out and about', ['sky', 'flight', 'trains', 'cities']],
+    ['Sports', ['match', 'cricket', 'f1', 'tennis'], 'mix-sports'],
+    ['Travel', ['sky', 'trains', 'flight', 'cities'], 'mix-travel'],
     ['Messages', ['message', 'note', 'scan']],
   ],
   WHY = {
@@ -9945,37 +10271,133 @@ const el = (t, o, ...k) => {
     e.append(...k);
     return e;
   },
-  set = (o) => call('/settings', o).then(tick);
+  // a short word at the bottom. It has to live inside whatever is open, or that would cover it.
+  toast = (t) => {
+    (document.querySelector('dialog[open]') || document.querySelector('main')).append($('toast'));
+    $('toast').textContent = t;
+    $('toast').classList.remove('off');
+    clearTimeout(toast.t);
+    toast.t = setTimeout(() => $('toast').classList.add('off'), 2600);
+  },
+  // change something on the wall, and say so
+  set = async (o, said) => {
+    try {
+      const r = await call('/settings', o);
+      await tick();
+      if (r.say || said) toast(r.say || said);
+    } catch (e) {
+      if (e === 'pin') tick();
+      else toast('The Pi is not answering. Try again.');
+    }
+  },
+  // a picture from the wall, by its name in ART
+  pic = (k) => {
+    const n = Math.max(0, ART.indexOf(k)),
+      e = el('span', { className: 'pic' }),
+      y = ART_ROWS > 1 ? (((n / 8) | 0) / (ART_ROWS - 1)) * 100 + '%' : 0;
+    e.style.backgroundPosition = ((n % 8) / 7) * 100 + '% ' + y;
+    return e;
+  };
+// The tools: one tile each, and one panel that opens. [tab, picture, name, what the tile says, when it wants attention]
+const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's'),
+  clock = (t) => ((+t.slice(0, 2) + 11) % 12) + 1 + ':' + t.slice(3) + (+t.slice(0, 2) < 12 ? ' AM' : ' PM'),
+  TOOLS = {
+    qr: ['party', 'scan', () => (S.wifi ? 'Guest, host and Wi-Fi' : 'Guest and host')],
+    vote: ['party', 'vote', () => (S.party ? 'On now' : 'Ask the room'), () => S.party],
+    wheel: ['party', 'wheel', () => S.spins.map((n) => n).join(', ') || 'Make a wheel'],
+    msg: ['party', 'message', () => S.message || 'Write something'],
+    notes: ['party', 'note', () => (S.notes.length ? plural(S.notes.length, 'note') + ' waiting or up' : 'Leave one')],
+    door: ['party', 'door', () => (!S.guests ? 'Closed' : S.inside.length ? S.inside.join(', ') : 'Open, nobody yet')],
+    leave: ['plans', 'leave', () => (S.alert ? (S.alert.left > 0 ? S.alert.left + ' min to go' : 'Time to go!') : S.leaving.length ? S.leaving.map((p) => p.name).join(', ') : 'Nothing planned'), () => S.alert],
+    focus: ['plans', 'focus', () => (S.focus ? (S.focus.paused ? 'Paused' : S.focus.left + ' min left') : 'Grow a plant'), () => S.focus],
+    count: ['plans', 'countdown', () => { const c = S.counting[0]; return c ? c[0] + ': ' + (c[1] > 1 ? c[1] + ' days' : c[1] ? 'tomorrow' : 'today') : 'Add one'; }],
+    trash: ['plans', 'trash', () => (S.trash.next ? (S.trash.out ? 'Bins are out' : S.trash.next.split(':')[0]) : 'Pick your day'), () => S.trash.due && !S.trash.out],
+    pack: ['plans', 'package', () => { const h = S.packages.filter((p) => p.here).length; return h ? h + ' at the door' : S.packages.length ? S.packages.length + ' on the way' : 'Nothing coming'; }, () => S.packages.some((p) => p.here)],
+    train: ['plans', 'trains', () => (!S.can_train ? 'Needs a free key' : S.coming.length ? 'Next at ' + new Date(S.coming[0].at * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : S.station)],
+    fly: ['plans', 'flight', () => S.flight || 'Follow a flight'],
+    finds: ['photos', 'finds', () => (S.finding ? 'Looking for new ones' : S.finds.length ? S.finds.length + ' to choose from' : S.can_find ? 'New ones each night' : 'Needs a free key'), () => S.finds.length],
+    times: ['setup', 'times', () => (S.routine ? 'Bedtime ' + clock(S.sleep) : 'Always awake')],
+    people: ['setup', 'people', () => S.family.join(', ') || 'Who lives here?'],
+    google: ['setup', 'google', () => plural(1 + S.voice.length + Object.keys(S.called).length, 'switch').replace('switchs', 'switches')],
+    about: ['setup', 'about', () => (S.house_facts.length ? plural(S.house_facts.length, 'fact') : 'Add some')],
+    follow: ['setup', 'follow', () => [...S.tennis, ...S.cricket].join(', ') || 'Tennis and cricket'],
+    backup: ['setup', 'backup', () => (S.backed_up ? 'Saved ' + new Date(S.backed_up + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Not saved yet'), () => !S.backed_up],
+    health: ['setup', 'health', () => (!S.health.up ? 'Not answering' : S.health.falls ? plural(S.health.falls, 'restart') + ' today' : 'All good'), () => !S.health.up],
+  };
+let pins = ['qr', 'msg', 'wheel', 'leave'],
+  mixing = false,
+  group = '',
+  shot = '',
+  photo = '',
+  moved = 0; // when you last touched the brightness, so a refresh does not pull it away from you
+try {
+  pins = JSON.parse(localStorage.pins).filter((k) => TOOLS[k]);
+} catch {}
+const open = (k) => {
+    document.querySelector('dialog[open]')?.close();
+    $('d-' + k).showModal();
+    $('d-' + k).scrollTop = 0;
+  },
+  tile = (k) => {
+    const b = el('button', { className: 'tile', onclick: () => open(k) }, pic(TOOLS[k][1]), el('b', { textContent: $('d-' + k).dataset.title }), el('small'));
+    b.dataset.tool = k;
+    return b;
+  },
+  pinned = () => {
+    $('pins').replaceChildren(...pins.map(tile));
+    $('nopins').hidden = pins.length > 0;
+    for (const b of document.querySelectorAll('.pin')) {
+      const on = pins.includes(b.dataset.k);
+      b.textContent = on ? 'Pinned' : 'Pin';
+      b.setAttribute('aria-pressed', on);
+    }
+  };
 // put the state S of the wall on the page
 const show = () => {
-  $('now').textContent = [N[S.view] || 'Guest request', S.motion, S.song && 'Playing ' + S.song, ...S.errors].filter(Boolean).join('. ');
-  $('im').src = '/frame.gif?' + Date.now();
-  $('auto').setAttribute('aria-pressed', S.mode === 'auto');
+  $('nowt').textContent = S.dark ? 'Switched off' : (S.picture && S.view === 'picture' && S.called[S.picture]) || N[S.view] || 'Guest request';
+  $('now').textContent = [S.motion, S.song && 'Playing ' + S.song, ...S.errors].filter(Boolean).join('. ');
+  // Fetch the picture only when there is a new one, or a long loop would start again and again. Once a minute, to be sure.
+  const fresh = S.shot + '/' + ((Date.now() / 60000) | 0);
+  if (fresh !== shot) $('im').src = '/frame.gif?' + (shot = fresh);
+  if (Date.now() - moved > 5000) $('bright').value = S.bright;
+  $('auto').setAttribute('aria-pressed', S.mode === 'auto' && !S.picture);
+  $('autot').textContent = plural(S.scenes.length - S.off.length, 'kind') + ' of scenes, a new one every ' + (S.every < 60 ? S.every + ' seconds' : S.every === 60 ? 'minute' : S.every / 60 + ' minutes');
+  for (const b of document.querySelectorAll('[data-tool]')) {
+    const t = TOOLS[b.dataset.tool];
+    b.querySelector('small').textContent = t[2]();
+    b.classList.toggle('hot', !!(t[3] && t[3]()));
+  }
   $('stay').hidden = S.mode === 'auto' && !S.picture;
   $('stayt').textContent = 'Staying on ' + (S.picture ? S.called[S.picture] || 'your photo' : N[S.mode] || S.voices[S.mode]);
   if (![...$('every').options].some((o) => +o.value === S.every))
     $('every').append(el('option', { value: S.every, textContent: S.every + ' seconds' }));
   if (document.activeElement !== $('every')) $('every').value = S.every;
+  $('groups').className = mixing ? 'mixing' : '';
+  $('segs').setAttribute('aria-pressed', !mixing);
+  $('segm').setAttribute('aria-pressed', mixing);
+  $('segt').textContent = mixing ? 'Tap a scene to put it in the auto mix, or to take it out.' : 'Tap a scene to put it up. It stays until you go back to the mix.';
+  for (const b of $('chips').children) b.setAttribute('aria-pressed', b.dataset.g === group);
   for (const d of $('groups').children) {
-    let on = 0,
-      all = 0;
-    for (const w of d.querySelectorAll('.sc')) {
-      const k = w.dataset.k,
-        b = w.querySelector('button'),
-        here = S.mode === k;
-      all++;
-      on += !S.off.includes(k);
-      b.setAttribute('aria-pressed', here);
-      b.textContent = here ? 'On' : 'Show';
-      w.querySelector('small').textContent =
-        S.ready.includes(k) || S.off.includes(k)
-          ? ''
-          : k === 'trains' && !S.can_train
-            ? 'Needs a free 511 key'
-            : WHY[k] || 'Nothing to show right now';
-      w.querySelector('input').checked = !S.off.includes(k);
+    d.hidden = group && d.dataset.g !== group;
+    const all = d.querySelector('.head button');
+    if (all) {
+      all.hidden = mixing;
+      all.textContent = S.mode === all.dataset.m ? 'Playing' : 'Play all';
+      all.setAttribute('aria-pressed', S.mode === all.dataset.m);
     }
-    d.querySelector('i').textContent = on + ' of ' + all + ' in the mix';
+    for (const w of d.querySelectorAll('.scn')) {
+      const k = w.dataset.k,
+        inside = !S.off.includes(k),
+        here = S.mode === k && !S.picture,
+        idle = !(S.ready.includes(k) || S.off.includes(k)),
+        on = mixing ? inside : here;
+      w.setAttribute('aria-pressed', on);
+      w.classList.toggle('idle', idle);
+      w.querySelector('small').textContent = mixing ? (inside ? 'In the mix' : 'Left out') : !idle ? '' : k === 'trains' && !S.can_train ? 'Needs a free 511 key' : WHY[k] || 'Nothing to show right now';
+      const tag = w.querySelector('i');
+      tag.hidden = mixing ? !inside : !here;
+      tag.textContent = mixing ? '\\u2713' : 'On';
+    }
   }
   const H = S.health,
     dur = (t) => (t < 90 ? 'a minute' : t < 5400 ? Math.round(t / 60) + ' minutes' : Math.round(t / 3600) + ' hours');
@@ -10000,7 +10422,7 @@ const show = () => {
               b,
             );
           })
-        : [el('p', { textContent: 'First save your names under People and birthdays.' })]),
+        : [el('p', { textContent: 'First save your names above.' })]),
     );
   }
   $('px').textContent =
@@ -10055,49 +10477,27 @@ const show = () => {
     );
   }
   $('pow1').textContent = S.dark ? 'Turn on' : 'Turn off';
-  const sk = S.photos.join() + JSON.stringify([S.taken, S.called, S.picture]) + all;
+  const sk = S.photos.join() + JSON.stringify([S.called, S.picture]) + all;
   if (sk !== shots) {
     shots = sk;
     const L = [...S.photos].reverse();
+    $('noph').hidden = L.length > 0;
     $('phm').hidden = all || L.length <= 12;
     $('phm').textContent = 'Show all ' + L.length;
     $('ph').replaceChildren(
       ...L.slice(0, all ? 999 : 12).map((n) => {
-        const im = el('img', { alt: 'Saved picture' });
+        const im = el('img', { alt: S.called[n] ? '' : 'Photo ' + (S.photos.indexOf(n) + 1) });
         pics[n] ??= fetch('/media/' + n, { headers: { 'X-Pin': pin } })
           .then((r) => r.blob())
           .then((b) => URL.createObjectURL(b));
         pics[n].then((u) => (im.src = u));
-        return el(
-          'div',
-          {},
-          im,
-          el('input', {
-            type: 'date',
-            value: S.taken[n] || '',
-            ariaLabel: 'Date taken',
-            className: 'd',
-            onchange: (e) => call('/taken', { name: n, day: e.target.value }).then(tick),
-          }),
-          el('input', {
-            type: 'text',
-            value: S.called[n] || '',
-            placeholder: 'Name for Google',
-            ariaLabel: 'Name to ask Google for',
-            maxLength: 32,
-            className: 'd',
-            onchange: async (e) => {
-              const r = await call('/called', { name: n, label: e.target.value });
-              $('phn').textContent = r.ok ? (e.target.value.trim() ? 'Saved. It takes a minute to reach Google Home.' : 'Name removed.') : r.say;
-              tick();
-            },
-          }),
-          el('button', { textContent: S.picture === n ? 'On now' : 'Show', onclick: () => set({ picture: S.picture === n ? '' : n }) }),
-          el('button', { textContent: 'Remove', className: 'q', onclick: () => call('/unphoto', { name: n }).then(tick) }),
-        );
+        const b = el('button', { onclick: () => look(n) }, im, S.called[n] || '');
+        b.setAttribute('aria-pressed', S.picture === n);
+        return b;
       }),
     );
   }
+  if (photo) $('phs').textContent = S.picture === photo ? 'Take it down' : 'Show on the wall';
   voices();
   for (const k of ['guests', 'approve', 'routine', 'moves']) $(k).checked = S[k];
   $('lp').hidden = !S.slow;
@@ -10288,45 +10688,65 @@ const show = () => {
     $('pkd').value = $('lvd').value = S.today;
     $('tday').value = T.day ?? '';
     for (const k in BN) $('b-' + k).value = T.day === null ? 'weekly' : T.bins[k] || '';
-    for (const k of ['station', 'trains', 'message', 'flight', 'wake', 'wake_weekend', 'sleep', 'bright']) $(k).value = S[k];
+    for (const k of ['station', 'trains', 'message', 'flight', 'wake', 'wake_weekend', 'sleep']) $(k).value = S[k];
     $('facts').value = S.house_facts.join('\\n');
     for (const k of ['family', 'birthdays', 'countdowns', 'tennis', 'cricket', 'wheels', 'topics']) $(k).value = S[k].join('\\n');
     const known = G.flatMap((g) => g[1]),
       rest = S.scenes.filter((k) => !known.includes(k));
+    const groups = G.concat(rest.length ? [['More', rest]] : []);
+    $('chips').replaceChildren(
+      ...['', ...groups.map((g) => g[0])].map((g) => {
+        const b = el('button', { textContent: g || 'All', onclick: () => ((group = g), show()) });
+        b.dataset.g = g;
+        return b;
+      }),
+    );
     $('groups').replaceChildren(
-      ...G.concat(rest.length ? [['More', rest]] : []).map(([t, ks]) =>
-        el(
-          'details',
-          {},
-          el('summary', {}, t, el('i')),
-          ...ks
-            .filter((k) => S.scenes.includes(k))
-            .map((k) => {
-              const w = el(
-                'div',
-                { className: 'sc' },
-                el('div', {}, el('b', { textContent: N[k] }), el('small')),
-                el('button', { onclick: () => set({ mode: S.mode === k ? 'auto' : k }), ariaLabel: 'Show ' + N[k] }),
-                el('input', {
-                  type: 'checkbox',
-                  className: 'sw',
-                  id: 'x-' + k,
-                  ariaLabel: N[k] + ' in the auto mix',
-                  onchange: (e) => {
-                    S.off = e.target.checked ? S.off.filter((q) => q !== k) : [...S.off, k];
-                    set({ off: S.off });
-                  },
+      ...groups.map(([t, ks, mix]) => {
+        const all = mix && el('button', { className: 'q', ariaLabel: 'Play all: ' + t, onclick: () => (S.mode === mix ? set({ mode: 'auto' }, 'Back to the mix') : set({ mode: mix }, t + ', coming up')) }),
+          d = el(
+            'section',
+            { className: 'grp' },
+            el('div', { className: 'head' }, el('h3', { textContent: t }), ...(all ? [all] : [])),
+            el(
+              'div',
+              { className: 'scenes' },
+              ...ks
+                .filter((k) => S.scenes.includes(k))
+                .map((k) => {
+                  const w = el('button', { className: 'scn', id: 'x-' + k, onclick: () => pick(k) }, pic(k), el('b', { textContent: N[k] }), el('small'), el('i', { hidden: true }));
+                  w.dataset.k = k;
+                  return w;
                 }),
-              );
-              w.dataset.k = k;
-              return w;
-            }),
-        ),
-      ),
+            ),
+          );
+        if (all) all.dataset.m = mix;
+        d.dataset.g = t;
+        return d;
+      }),
     );
     first = 0;
     return show();
   }
+};
+// a tap on a scene: put it up, or in and out of the mix
+const pick = (k) => {
+  if (mixing) {
+    S.off = S.off.includes(k) ? S.off.filter((q) => q !== k) : [...S.off, k];
+    show();
+    return set({ off: S.off });
+  }
+  return S.mode === k && !S.picture ? set({ mode: 'auto' }, 'Back to the mix') : set({ mode: k }, N[k] + ', coming up');
+};
+// one photo, big, with everything you can do with it
+const look = (n) => {
+  photo = n;
+  pics[n].then((u) => ($('phb').src = u));
+  $('phl').value = S.called[n] || '';
+  $('phd').value = S.taken[n] || '';
+  $('phn').textContent = '';
+  $('phs').textContent = S.picture === n ? 'Take it down' : 'Show on the wall';
+  open('photo');
 };
 // ask the wall how it is, and show it
 const tick = async () => {
@@ -10341,6 +10761,7 @@ const tick = async () => {
       $('app').hidden = true;
       return false;
     }
+    $('nowt').textContent = 'No answer';
     $('now').textContent = 'The Pi is not answering.';
   }
   return true;
@@ -10376,6 +10797,19 @@ const fc = (o) => call('/focus', o).then(tick);
 $('fcgo').onclick = () => fc({ do: 'start', name: $('fcn').value, work: +$('fcw').value, rest: +$('fcb').value, rounds: +$('fcr').value });
 $('fcp').onclick = () => fc({ do: S.focus.paused ? 'resume' : 'pause' });
 $('fcx').onclick = () => fc({ do: 'stop' });
+$('phl').onchange = async () => {
+  const label = $('phl').value,
+    r = await call('/called', { name: photo, label });
+  $('phn').textContent = r.ok ? (label.trim() ? 'Saved. It takes a minute to reach Google Home.' : 'Name removed.') : r.say;
+  tick();
+};
+$('phd').onchange = () => call('/taken', { name: photo, day: $('phd').value }).then(tick).then(() => toast('Date saved'));
+$('phs').onclick = () => (S.picture === photo ? set({ picture: '' }, 'Back to the mix') : set({ picture: photo }, 'Coming up'));
+$('phx').onclick = () => {
+  if (!confirm('Remove this photo from the wall? You cannot undo this.')) return;
+  $('d-photo').close();
+  call('/unphoto', { name: photo }).then(tick).then(() => toast('Photo removed'));
+};
 $('phm').onclick = () => {
   all = 1;
   show();
@@ -10429,15 +10863,15 @@ $('gk').onclick = () => gm({ do: 'keep' });
 // what the host types and saves
 $('sendw').onclick = () => {
   $('wm').textContent = '';
-  set({ wheels: $('wheels').value.split('\\n') });
+  set({ wheels: $('wheels').value.split('\\n') }, 'Wheels saved');
 };
-$('sendk').onclick = () => set({ cricket: $('cricket').value.split('\\n') });
+$('sendk').onclick = () => set({ cricket: $('cricket').value.split('\\n') }, 'Teams saved');
 $('wfb').onclick = () =>
   call('/wifi', { show: true }).then(async (r) => {
     await tick();
     $('wfm').textContent = r.say || '';
   });
-$('sendtr').onclick = () => set({ station: $('station').value, trains: $('trains').value });
+$('sendtr').onclick = () => set({ station: $('station').value, trains: $('trains').value }, 'Trains saved');
 // downloads: the log and the backup
 $('csv').onclick = async () => {
   try {
@@ -10501,7 +10935,7 @@ $('tbins').replaceChildren(
   ),
 );
 $('sendb').onclick = () =>
-  set({ trash_day: $('tday').value === '' ? null : +$('tday').value, bins: Object.fromEntries(Object.keys(BN).map((k) => [k, $('b-' + k).value])) });
+  set({ trash_day: $('tday').value === '' ? null : +$('tday').value, bins: Object.fromEntries(Object.keys(BN).map((k) => [k, $('b-' + k).value])) }, 'Trash day saved');
 $('tout').onclick = () => set({ trash_out: !S.trash.out });
 $('tlate').onclick = () => set({ trash_later: !S.trash.later });
 const pk = (o) =>
@@ -10514,7 +10948,7 @@ $('pka').onclick = () =>
   pk({ name: $('pkn').value, day: $('pkd').value }).then((ok) => {
     if (ok) $('pkn').value = '';
   });
-$('sendc').onclick = () => set({ countdowns: $('countdowns').value.split('\\n') });
+$('sendc').onclick = () => set({ countdowns: $('countdowns').value.split('\\n') }, 'Countdowns saved');
 $('who').onclick = (e) => {
   const b = e.target.closest('button');
   if (b)
@@ -10525,42 +10959,98 @@ $('who').onclick = (e) => {
       })
       .catch(() => ($('whom').textContent = 'That did not work. Try again.'));
 };
-$('sendh').onclick = () => set({ family: $('family').value.split('\\n'), birthdays: $('birthdays').value.split('\\n') });
-$('sendr').onclick = () => set({ wake: $('wake').value, wake_weekend: $('wake_weekend').value, sleep: $('sleep').value, bright: +$('bright').value });
+$('sendh').onclick = () => set({ family: $('family').value.split('\\n'), birthdays: $('birthdays').value.split('\\n') }, 'Names saved');
+$('sendr').onclick = () => set({ wake: $('wake').value, wake_weekend: $('wake_weekend').value, sleep: $('sleep').value }, 'Times saved');
 // good morning, good night, on and off
-$('up1').onclick = () => set({ up: true });
-$('bed1').onclick = () => set({ bed: true });
+$('up1').onclick = () => set({ up: true }, 'Good morning!');
+$('bed1').onclick = () => set({ bed: true }, 'Good night!');
 $('pow1').onclick = () => set({ power: !!S.dark });
 $('look').onclick = () => call('/find', { look: true }).then(() => setTimeout(tick, 600));
-$('sendq').onclick = () => set({ topics: $('topics').value.split('\\n') });
-$('sendt').onclick = () => set({ tennis: $('tennis').value.split('\\n') });
-$('bye').onclick = () => set({ goodbye: true });
-$('every').onchange = () => set({ every: +$('every').value });
-$('auto').onclick = $('back').onclick = () => set({ mode: 'auto' });
-// the tabs at the top
-const tab = (t) => {
-  for (const p of document.querySelectorAll('.pane')) p.hidden = p.id !== 'p-' + t;
-  for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.t === t);
-  try {
-    localStorage.tab = t;
-  } catch {}
-};
-for (const b of $('tabs').children)
+$('sendq').onclick = () => set({ topics: $('topics').value.split('\\n') }, 'Topics saved');
+$('sendt').onclick = () => set({ tennis: $('tennis').value.split('\\n') }, 'Players saved');
+$('bye').onclick = () => set({ goodbye: true }, 'Hope it was fun!');
+$('every').onchange = () => set({ every: +$('every').value }, 'Saved');
+$('bright').oninput = () => (moved = Date.now());
+$('bright').onchange = () => set({ bright: +$('bright').value });
+$('auto').onclick = $('back').onclick = () => set({ mode: 'auto' }, 'Back to the mix');
+// the tabs, with little pixel icons
+const ICONS = {
+    scenes: ['#########', '#.......#', '#.#...#.#', '#.......#', '#.#...#.#', '#..###..#', '#.......#', '#########', '...###...'],
+    party: ['....#....', '#...#...#', '.#.....#.', '...###...', '##.###.##', '...###...', '.#.....#.', '#...#...#', '....#....'],
+    plans: ['.##...##.', '#########', '#########', '#.......#', '#.##.##.#', '#.......#', '#.##.##.#', '#.......#', '#########'],
+    photos: ['#########', '#.......#', '#.##....#', '#.##....#', '#.....#.#', '#..#.####', '#.#######', '#########', '.........'],
+    setup: ['..##.....', '#########', '..##.....', '.....##..', '#########', '.....##..', '.##......', '#########', '.##......'],
+  },
+  tab = (t) => {
+    document.body.dataset.tab = t;
+    for (const p of document.querySelectorAll('.pane')) p.hidden = p.id !== 'p-' + t;
+    for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.t === t);
+    try {
+      localStorage.tab = t;
+    } catch {}
+  };
+for (const b of $('tabs').children) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
+    p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  s.setAttribute('viewBox', '0 0 9 9');
+  s.setAttribute('aria-hidden', 'true');
+  p.setAttribute('fill', 'currentColor');
+  p.setAttribute('shape-rendering', 'crispEdges');
+  p.setAttribute('d', ICONS[b.dataset.t].flatMap((r, y) => [...r].map((c, x) => (c === '#' ? `M${x} ${y}h1v1h-1z` : ''))).join(''));
+  s.append(p);
+  b.prepend(s);
   b.onclick = () => {
     tab(b.dataset.t);
-    scrollTo(0, b.dataset.t === 'scenes' ? 0 : $('top').offsetTop);
+    scrollTo(0, 0);
   };
+}
+// a tile for every tool, and a bar with its name, a pin and a cross on top of every panel
+for (const [k, t] of Object.entries(TOOLS)) $('t-' + t[0]).append(tile(k));
+for (const d of document.querySelectorAll('dialog')) {
+  const k = d.id.slice(2),
+    title = el('h2', { textContent: d.dataset.title, id: 'h-' + k, tabIndex: -1, autofocus: true }),
+    bar = el('div', { className: 'bar' }, ...(TOOLS[k] ? [pic(TOOLS[k][1])] : []), title);
+  if (TOOLS[k]) {
+    const b = el('button', {
+      className: 'pin q',
+      onclick: () => {
+        pins = pins.includes(k) ? pins.filter((q) => q !== k) : [...pins, k];
+        try {
+          localStorage.pins = JSON.stringify(pins);
+        } catch {}
+        pinned();
+        show();
+        toast(pins.includes(k) ? 'Now in your shortcuts' : 'Gone from your shortcuts');
+      },
+    });
+    b.dataset.k = k;
+    bar.append(b);
+  }
+  bar.append(el('button', { className: 'x', textContent: '\\u2715', ariaLabel: 'Close', onclick: () => d.close() }));
+  d.prepend(bar);
+  d.setAttribute('aria-labelledby', title.id);
+  // a tap next to the panel closes it too
+  d.addEventListener('click', (e) => {
+    const r = d.getBoundingClientRect();
+    if (e.target === d && (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right)) d.close();
+  });
+}
+pinned();
+$('four').append(...['house', 'sky', 'art', 'trippy'].map(pic));
+$('mixb').onclick = () => open('mix');
+$('segs').onclick = () => ((mixing = false), show());
+$('segm').onclick = () => ((mixing = true), show());
 let t0;
 try {
   t0 = localStorage.tab;
 } catch {}
 tab($('p-' + t0) ? t0 : 'scenes');
-$('scanb').onclick = () => set({ mode: 'scan' });
-$('skip').onclick = () => set({ skip: true });
-$('sendm').onclick = () => set({ message: $('message').value });
-$('sendf').onclick = () => set({ flight: $('flight').value, mode: 'flight' });
-$('sendx').onclick = () => set({ house_facts: $('facts').value.split('\\n') });
-$('clear').onclick = () => set({ reset_scores: true });
+$('scanb').onclick = () => set({ mode: 'scan' }, 'Guest code, coming up');
+$('skip').onclick = () => set({ skip: true }, 'Something new, coming up');
+$('sendm').onclick = () => set({ message: $('message').value }, 'Your message is on its way');
+$('sendf').onclick = () => set({ flight: $('flight').value, mode: 'flight' }, 'Looking for your flight');
+$('sendx').onclick = () => set({ house_facts: $('facts').value.split('\\n') }, 'Facts saved');
+$('clear').onclick = () => set({ reset_scores: true }, 'High scores cleared');
 // the switches to have in Google Home
 const voices = () => {
   $('voices').children.length ||
@@ -10747,11 +11237,11 @@ def handler(board):
     class H(BaseHTTPRequestHandler):
         timeout = 20
 
-        def reply(self, kind, body, code=200):
+        def reply(self, kind, body, code=200, keep="no-store"):
             self.send_response(code)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", keep)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(body)
@@ -10783,6 +11273,8 @@ def handler(board):
             path = self.path.split("?")[0]
             if path in ("/", "/g"):
                 self.reply("text/html; charset=utf-8", (HOST if path == "/" else GUEST).encode())
+            elif path == "/art.png":
+                self.reply("image/png", ART, keep="public, max-age=31536000, immutable")
             elif path == "/qr":
                 self.reply("text/html; charset=utf-8", CARD.encode())
             elif path in ("/qr/guest.png", "/qr/host.png"):

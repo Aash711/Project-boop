@@ -146,7 +146,7 @@ The [guide](../GUIDE.md#9-keep-it-safe) says what you can do yourself.
 
 ## How it's tested
 
-[`test_board.py`](../wall/test_board.py) has 88 tests. They never touch the internet or a real Pixoo. Instead there are stand-ins, such as a pretend Pixoo that restarts exactly the way the real one does. If somebody breaks the rule about single pictures, a test fails.
+[`test_board.py`](../wall/test_board.py) has 90 tests. They never touch the internet or a real Pixoo. Instead there are stand-ins, such as a pretend Pixoo that restarts exactly the way the real one does. If somebody breaks the rule about single pictures, a test fails.
 
 ```bash
 cd wall && ./test.sh

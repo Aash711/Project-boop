@@ -105,6 +105,7 @@ Project Aina/
 │   ├── SCENES.md               every scene
 │   ├── HOW-IT-WORKS.md         what happens inside
 │   ├── make_images.py          makes the moving pictures from the wall's own code
+│   ├── make_art.py             makes the little pictures on the host page
 │   └── images/
 ├── wall/
 │   ├── board.py                the whole wall, in one file

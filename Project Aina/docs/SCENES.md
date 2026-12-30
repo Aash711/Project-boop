@@ -239,4 +239,10 @@ Every scene is a loop of 30 tiny pictures, drawn by one function in [`board.py`]
 python3 make_images.py
 ```
 
+The little pictures on the host page come from the same scenes. This makes them again and puts them into `board.py`:
+
+```bash
+python3 make_art.py
+```
+
 On a Pixoo 64 II you see fewer steps than here. [How it works](HOW-IT-WORKS.md#thirty-pictures-become-four) explains why.

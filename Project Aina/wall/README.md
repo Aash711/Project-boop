@@ -23,9 +23,21 @@
 | `http://<pi address>:8080/g` | Guests. No PIN. |
 | `http://<pi address>:8080/qr` | Printable QR cards |
 
+The host page has five tabs. The player at the top always shows what's on the wall.
+
+| Tab | What's in it |
+|---|---|
+| **Wall** | Your shortcuts and every scene. **Show one now** puts a scene up. **Edit the mix** picks which ones take turns. |
+| **Party** | QR codes, votes, the wheel, messages, love notes and guests |
+| **Plans** | Leaving, focus, countdowns, trash, packages, trains and flights |
+| **Photos** | Your pictures and the daily GIF finds. Tap a picture to show, name or remove it. |
+| **Setup** | Bedtime, people, Google Home, teams, backup and Pixoo health |
+
+Tap a tile to open it. **Pin** adds it to the shortcuts on your phone.
+
 | ![Host page, plans](../docs/images/page-plans.png) | ![Host page, photos](../docs/images/page-photos.png) | ![Host page, setup](../docs/images/page-setup.png) | ![The guests' mini game](../docs/images/page-guest-game.png) |
 |:---:|:---:|:---:|:---:|
-| Plans: leaving, focus, packages | Photos and daily GIFs | Setup: times and brightness | Guests: beat the high score |
+| Plans: leaving, focus, packages | Photos and daily GIFs | Setup: people, times, backup | Guests: beat the high score |
 
 ## Add your names, birthdays and anniversaries
 

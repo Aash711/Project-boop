@@ -90,6 +90,7 @@ class T(unittest.TestCase):
         s.assertEqual((st["mode"],st["view"]),("trippy","trippy")); s.assertNotIn("4321",str(st)); s.assertEqual((s.b.cfg["pin"],s.b.cfg["lat"]),("4321",None))
         bad(404,"/guest",b'{"text":"hi"}',{"Content-Type":"text/plain"}); bad(400,"/settings",b"[1]",P); bad(400,"/settings",b"{",P); bad(413,"/guest",b"x"*41000,J)
         for p in("/config.json","/../config.json","/media/../config.json"): bad(404,p)
+        r=o("/art.png"); s.assertIn("immutable",r.headers["Cache-Control"]); s.assertEqual(r.read(),B.ART)  # the pictures on the tiles
         import base64
         pic=base64.b64encode(bytes(range(256))*108).decode()
         r=json.load(o("/guest",json.dumps({"name":"Zo\u00eb<b>","image":pic}).encode(),J)); s.assertTrue(r["ok"]); s.assertEqual(s.b.view(),"trippy")
@@ -1063,4 +1064,13 @@ class C(unittest.TestCase):
         real=time.localtime()
         for h in range(24):
             with mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((2026,12,28,h,5,0,0,362,0))): s.assertEqual(len(B.scene_clock(h%2)),30)
+class HostPage(unittest.TestCase):
+    def test_every_button_exists(s):  # the script may only ask for things the page has, and every id is there once
+        import re; ids=re.findall(r"\bid=([\w-]+)",B.HOST.split("<script>")[0]); s.assertEqual(len(ids),len(set(ids)))
+        asked=set(re.findall(r"\$\('([\w-]+)'\)",B.HOST)); s.assertGreater(len(asked),80); s.assertEqual(asked-set(ids),set())
+    def test_every_tile_has_a_picture_and_a_panel(s):
+        import re; from PIL import Image; s.assertEqual(set(B.SCENES)-set(B.ART_NAMES),set()); w,h=Image.open(io.BytesIO(B.ART)).size; s.assertGreaterEqual(w*h,64*64*len(B.ART_NAMES))
+        block=B.HOST.split("TOOLS = {")[1].split("\n  };")[0]; tools=re.findall(r"^    (\w+): \['(\w+)', '(\w+)'",block,re.M); s.assertEqual(len(tools),21)
+        for name,tab,art in tools: s.assertIn(f"<dialog id=d-{name} ",B.HOST); s.assertIn(f"id=t-{tab}>",B.HOST); s.assertIn(art,B.ART_NAMES)
+
 unittest.main()

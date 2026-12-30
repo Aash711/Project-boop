@@ -33,7 +33,7 @@ Start with "Hey Google":
 
 Turn a category or a photo off, and the wall goes back to its usual mix.
 
-**Name a photo:** on the host page, open **Photos** and type a name under the picture. It becomes a switch in Google Home. Up to ten photos can have one.
+**Name a photo:** on the host page, open **Photos**, tap the picture and type a name. It becomes a switch in Google Home. Up to ten photos can have one.
 
 **Choose your switches:** on the host page, open **Setup**, then **Google Home**. You can also tick photos, the living house, next scene, and each QR code on its own. Untick what you don't use, and it goes away.
 
