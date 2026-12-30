@@ -576,9 +576,9 @@ class T(unittest.TestCase):
         s.assertFalse(set(seen)&set(B.PLAIN),seen); s.assertGreater(seen.count("fun"),max(seen.count(k) for k in set(seen)-{"fun"}))
         b.change({"mode":"scan"}); s.assertEqual(b.view(),"scan"); b.change({"mode":"auto"})
         b.cfg["transit_key"]="k"
-        for t,want in ((8,1),(14,1),(3,0)):
-            with mock.patch.object(B.time,"localtime",lambda *a,h=t:time.struct_time((2027,5,8,h,0,0,5,128,1))): s.assertEqual(b.train_time(),bool(want)); s.assertFalse(b.rush())
-        with mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((2027,5,10,8,0,0,0,130,1))): s.assertTrue(b.rush())
+        for day,t,want in ((0,8,1),(5,8,0),(0,14,0)):
+            with mock.patch.object(B.time,"localtime",lambda *a,d=day,h=t:time.struct_time((2027,5,10,h,0,0,d,130,1))): s.assertEqual(b.train_time(),bool(want))
+        old={**B.SETTINGS,"lively":True,"off":["facts","scan"]}; s.assertTrue(B.liven(old)); s.assertEqual(old["off"],["scan"]); old["off"].append("facts"); s.assertFalse(B.liven(old))
     def test_trains(s):
         b=s.b; now=[1798560000.0]; iso=lambda m:time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(now[0]+m*60)); t=b.trains
         v=lambda name,aim,exp,way="N",line="Local Weekday":{"MonitoredVehicleJourney":{"LineRef":line,"DirectionRef":way,"MonitoredCall":{"StopPointName":name,"AimedDepartureTime":iso(aim),"ExpectedDepartureTime":exp and iso(exp)}}}

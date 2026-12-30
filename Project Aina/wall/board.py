@@ -130,9 +130,12 @@ def load():
 
 def liven(cfg):
     """Once only: take the plain scenes out of the auto mix. True if something changed, and what the host picks later stays."""
+    if cfg["lively"] is True and "facts" in cfg["off"]:  # an earlier version took the facts out too
+        cfg["off"], cfg["lively"] = [k for k in cfg["off"] if k != "facts"], 2
+        return True
     if cfg["lively"]:
         return False
-    cfg["off"], cfg["lively"] = [k for k in SCENES if k in cfg["off"] or k in PLAIN], True
+    cfg["off"], cfg["lively"] = [k for k in SCENES if k in cfg["off"] or k in PLAIN], 2
     return True
 
 
@@ -5950,7 +5953,6 @@ class Board:
         ready = [k for k in self.ready() if k != "art"]
         evening = time.localtime().tm_hour >= 18 or time.localtime().tm_hour < 3
         extra = ("fun", "fun", "trippy", "game") if evening else ("fun", "fun", "facts")
-        extra += ("trains",) if self.rush() else ()
         extra += ("match", "match") if self.football.phase() else ()
         extra += ("cricket",) if self.cricket.phase() in ("live", "over") else ()
         extra += ("f1", "f1") if self.racing.show else ()
@@ -6417,13 +6419,10 @@ class Board:
         self.direct()
         return "It will spin when you take a break." if self.focus else "Look at the wall!"
 
-    def rush(self):
-        """Trains matter most on weekday mornings, when it is nearly time to leave, or when the host asks."""
-        t = time.localtime()
-        return self.cfg["mode"] == "trains" or t.tm_wday < 5 and 6 <= t.tm_hour < 10 or bool(self.alert())
-
     def train_time(self):
-        return bool(self.cfg["transit_key"]) and (self.rush() or time.localtime().tm_hour >= 5 and not self.night())
+        """Trains matter on weekday mornings, when it is nearly time to leave, or when the host asks."""
+        t = time.localtime()
+        return bool(self.cfg["transit_key"]) and (self.cfg["mode"] == "trains" or t.tm_wday < 5 and 6 <= t.tm_hour < 10 or bool(self.alert()))
 
     def show_wifi(self):
         if not wifi_text(self.cfg):
@@ -6991,14 +6990,14 @@ class Board:
             wait = 20
             try:
                 if self.train_time() and ("trains" not in self.cfg["off"] or self.cfg["mode"] == "trains"):
-                    wait = 150 if self.rush() else 300  # 511 allows 60 looks an hour
+                    wait = 150  # 511 allows 60 looks an hour
                     self.trains.poll()
             except Exception as e:
                 self.trains.error, wait = str(e) if isinstance(e, RuntimeError) else "Train times could not be reached", 600
                 print("trains:", self.trains.error, flush=True)  # not the address, which holds the key
             for _ in range(wait // 5):
                 time.sleep(5)
-                if not self.trains.at and wait in (150, 300):
+                if not self.trains.at and wait == 150:
                     break
 
     def cricket_loop(self):
@@ -7053,7 +7052,7 @@ class Board:
 
 
 SCENES = ("art", "dates", "recap", "countdown", "trash", "package", "note", "memory", "match", "cricket", "f1", "tennis", "trains", "house", "sky", "flight", "fun", "cities", "game", "message", "trippy", "facts", "photos", "guests", "clock", "scan", "morning")
-PLAIN = ("scan", "clock", "cities", "facts", "game")  # useful, but no fun to look at: out of the auto mix until the host adds them
+PLAIN = ("scan", "clock", "cities", "game")  # useful, but no fun to look at: out of the auto mix until the host adds them
 VARIED = ("dates", "countdown", "package", "note", "memory", "recap", "tennis", "house", "fun", "trippy", "facts", "photos", "guests", "morning")  # these bring something new each time
 START = secrets.token_hex(4)
 
@@ -7159,7 +7158,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <nav id=tabs><button data-t=scenes>Scenes</button><button data-t=party>Party</button><button data-t=plans>Plans</button><button data-t=photos>Photos</button><button data-t=setup>Setup</button></nav></div></main><script>
 const $=i=>document.getElementById(i),N={auto:'Auto mix',dates:'Special days',countdown:'Countdowns',trash:'Trash day',package:'Packages',memory:'On this day',recap:'Year in review',note:'Love notes',cricket:'Cricket',trains:'Caltrain',wifi:'Wi-Fi code',party:'Party game',storm:'Emoji storm',spin:'Spinning wheel',picked:'Spinning wheel',leave:'Time to leave',focus:'Focus timer',focusdone:'Focus timer',art:'Album art',match:'Barca match',f1:'F1 weekend',tennis:'Tennis scores',house:'Living house',sky:'Planes overhead',flight:'My flight',fun:'Random scenes',cities:'Mumbai and London',game:'Mini game',message:'My message',trippy:'Trippy art',facts:'Fun facts',photos:'Camera roll',guests:'Guest wall',clock:'Clock',scan:'Guest QR code',morning:'Morning show',goodnight:'Good night',off:'Asleep'};
 const G=[['Fun and art',['fun','trippy','house','facts','game']],['Music and photos',['art','photos','memory','guests']],['Today at home',['morning','clock','dates','countdown','trash','package','recap']],['Sports',['match','cricket','f1','tennis']],['Out and about',['sky','flight','trains','cities']],['Messages',['message','note','scan']]],
-WHY={art:'Plays when Spotify does',photos:'Add photos first',memory:'No photos from this day',guests:'No guest pictures yet',dates:'Not today',countdown:'Nothing to count down to',trash:'Not tonight',package:'Nothing on the way',recap:"Comes on New Year's Eve",match:'No match today',cricket:'No match today',f1:'No race this weekend',tennis:'No matches today',sky:'No planes nearby',flight:'Not in the air',trains:'No trains soon',message:'Write one under Party',note:'No notes today',morning:'After you wake up'};
+WHY={art:'Plays when Spotify does',photos:'Add photos first',memory:'No photos from this day',guests:'No guest pictures yet',dates:'Not today',countdown:'Nothing to count down to',trash:'Not tonight',package:'Nothing on the way',recap:"Comes on New Year's Eve",match:'No match today',cricket:'No match today',f1:'No race this weekend',tennis:'No matches today',sky:'No planes nearby',flight:'Not in the air',trains:'Weekday mornings',message:'Write one under Party',note:'No notes today',morning:'After you wake up'};
 const pics={};let gsay='',shad='-';let all=0;let why='',pin='',S,had='',shots='',fhad='-',first=1;try{pin=localStorage.pin||''}catch{}
 const call=async(u,b,raw,more)=>{const r=await fetch(u,{method:b?'POST':'GET',headers:{'X-Pin':pin,...more,...(b&&!raw?{'Content-Type':'application/json'}:{})},body:raw?b:b?JSON.stringify(b):undefined});if(r.status===403){try{why=(await r.json()).say}catch{}throw 'pin'}return r.json()};
 const el=(t,o,...k)=>{const e=Object.assign(document.createElement(t),o);e.append(...k);return e},set=o=>call('/settings',o).then(tick);
