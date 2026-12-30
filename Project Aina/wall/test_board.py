@@ -488,6 +488,14 @@ class T(unittest.TestCase):
     def test_slow_stay(s):
         b=s.b; b.cfg["seconds"]=20; b.start("trippy"); s.assertLess(b.until-time.time(),21); s.assertFalse(b.status()["slow"]); b.pixoo.slow=True; b.start("trippy"); s.assertTrue(40<b.until-time.time()<46)
         b.change({"loops":True}); s.assertTrue(b.status()["loops"] and b.status()["slow"]); b.start("trippy"); s.assertGreater(b.until-time.time(),118)
+    def test_one_piece(s):
+        """A picture's headers and body leave in one go, and a hang-up is told apart from no answer."""
+        import socket
+        l=socket.create_server(("127.0.0.1",0)); s.addCleanup(l.close); u=f"http://127.0.0.1:{l.getsockname()[1]}/divoom_api"; body=b'{"Command":"x"}'; got=[]
+        def serve():
+            c,_=l.accept(); got.append(c.recv(65536)); c.sendall(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n'); c.close(); c,_=l.accept(); c.recv(65536); c.close()
+        t=threading.Thread(target=serve,daemon=True); t.start(); s.assertEqual(B.post_whole(u,body),(200,b"{}")); s.assertTrue(got[0].endswith(b"\r\n\r\n"+body))
+        with s.assertRaises(ConnectionResetError): B.post_whole(u,body)
     def test_restart(s):
         """The Pixoo restarts itself: wait, give it a moment, then send brightness and picture again."""
         b=s.b; b.cfg["pixoo"]="10.0.0.25"; b.start("trippy"); did=[]; b.pixoo.slow=True; n=[0]
@@ -615,10 +623,14 @@ class P(unittest.TestCase):
         x.show(c,("spin",1)); s.assertEqual(sent()[-1][2],29); got.clear(); now[0]+=20
         x.cfg["loops"]=True; s.assertEqual((x.stay("house"),x.stay("clock")),(120,45)); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(8,400)]*8)
         for _ in range(200): now[0]+=1; s.assertFalse(x.show(c[1:],("house",1)))
-        code[0]=1
-        with s.assertRaises(RuntimeError): x.show(c,("sky",))
-        code[0]=0; s.assertTrue(x.show(c,("sky",))); now[0]+=9; x.cfg["pixoo"]="127.0.0.2"
-        with mock.patch.object(B,"fetch",side_effect=urllib.error.URLError(ConnectionRefusedError(111,"refused"))),s.assertRaises(urllib.error.URLError): x.show(c,("x",))
+        code[0]=1; got.clear()
+        with mock.patch.object(B.time,"sleep") as nap,s.assertRaises(RuntimeError): x.show(c,("sky",))
+        s.assertEqual((len(got),[k.args[0] for k in nap.call_args_list]),(3,[1,2])); got.clear()
+        with mock.patch.object(B.time,"sleep",lambda t:code.__setitem__(0,0)): s.assertTrue(x.show(c,("sky",)))  # refused once, then fine
+        s.assertEqual([k["Command"][5:] for k in got],["ResetHttpGifId","ResetHttpGifId","SendHttpGif"]); now[0]+=9; code[0]=1
+        with mock.patch.object(B.time,"sleep"),s.assertRaises(RuntimeError): x.show(c,("sky2",))
+        code[0]=0; s.assertTrue(x.show(c,("sky2",))); now[0]+=9; x.cfg["pixoo"]="127.0.0.2"
+        with mock.patch.object(B,"post_whole",side_effect=urllib.error.URLError(ConnectionRefusedError(111,"refused"))),s.assertRaises(urllib.error.URLError): x.show(c,("x",))
         s.assertTrue(x.slow)
         s.assertIsNone(x.door)
     def test_ip(s): s.assertEqual([B.home_ip(i) for i in("10.0.0.5 ","8.8.8.8","127.0.0.1","x/y")],["10.0.0.5",None,None,None])

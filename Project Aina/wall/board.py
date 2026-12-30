@@ -11,7 +11,7 @@ instead: 64*64*3 bytes, RGB, top-left first.
 Needs: sudo apt install python3-pil
 """
 import base64, calendar, copy, datetime, getpass, gzip, hashlib, hmac, io, ipaddress, json, math, os, random, re, secrets, shutil, socket, sys, tempfile, threading, time, unicodedata, zipfile, zoneinfo
-import urllib.error, urllib.parse, urllib.request
+import http.client, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
@@ -88,6 +88,23 @@ def fetch(url, data=None, headers=None, limit=5_000_000):
             return r.status, body, r.headers
     except urllib.error.HTTPError as e:
         return e.code, e.read(10_000), e.headers
+
+
+def post_whole(url, body):
+    """POST in one piece. Python normally sends the headers and the body apart, and the newer Pixoo now and then
+    reads a request before its second half is there, and refuses it."""
+    to = urllib.parse.urlsplit(url)
+    head = (f"POST {to.path} HTTP/1.1\r\nHost: {to.netloc}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
+    try:
+        line = socket.create_connection((to.hostname, to.port or 80), timeout=15)
+    except OSError as e:
+        raise urllib.error.URLError(e) from e
+    with line:
+        line.sendall(head + body)
+        answer = http.client.HTTPResponse(line, method="POST")
+        answer.begin()
+        return answer.status, answer.read(100_000)
 
 
 # ---------- settings ----------
@@ -5544,6 +5561,10 @@ def load_photo(name):
 
 
 # ---------- Pixoo 64 ----------
+class Refused(RuntimeError):
+    """The Pixoo answered, but said no."""
+
+
 class Pixoo:
     FIND = "https://app.divoom-gz.com/Device/ReturnSameLANDevice"
     # The first Pixoo 64 and the newer one (Pixoo 64 II) take the same commands at different addresses.
@@ -5567,12 +5588,21 @@ class Pixoo:
         return (120 if self.moving(kind) else 45) if self.slow else 0
 
     def command(self, **body):
+        """The newer model now and then refuses a command or hangs up for no reason, so ask it again calmly."""
+        for wait in (1, 2, None):
+            try:
+                return self.ask(**body)
+            except (Refused, ConnectionResetError, BrokenPipeError):
+                if not self.slow or wait is None:
+                    raise
+                time.sleep(wait)
+
+    def ask(self, **body):
         """Command has to come first in the message. Tries both doors until one answers, then stays with it."""
         refused = None
         for door in (self.door,) if self.door else self.DOORS:
             try:
-                code, raw, _ = fetch(f"http://{self.cfg['pixoo']}{door}", json.dumps(body).encode(),
-                                     {"Content-Type": "application/json"})
+                code, raw = post_whole(f"http://{self.cfg['pixoo']}{door}", json.dumps(body).encode())
                 reply = json.loads(raw) if code == 200 else {}
             except urllib.error.URLError as e:
                 self.door = None
@@ -5586,7 +5616,8 @@ class Pixoo:
             if result != 0:
                 if not self.door and door != self.DOORS[-1]:
                     continue  # something else may live behind this door
-                raise RuntimeError(f"The Pixoo refused {body['Command']} ({code}, {result})")
+                why = str(reply.get("ReturnMessage") or "")[:60] if isinstance(reply, dict) else ""
+                raise Refused(f"The Pixoo refused {body['Command']} ({code}, {result}{', ' + why if why else ''})")
             if not self.door:
                 print("pixoo: connected" + (" (the newer model)" if door == self.DOORS[1] else ""), flush=True)
             self.door, self.slow = door, door == self.DOORS[1]
@@ -7103,6 +7134,10 @@ class Server(ThreadingHTTPServer):
     """One small Pi can only talk to so many at once; the rest are turned away instead of piling up."""
     daemon_threads = True
     room = threading.BoundedSemaphore(64)
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            super().handle_error(request, client_address)  # a phone that left halfway is not worth a word
 
     def process_request(self, request, client_address):
         if not self.room.acquire(blocking=False):
