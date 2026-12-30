@@ -520,6 +520,12 @@ def draw_plane(d, x, y, tail, night):
                 d.point((x + i, y + j), fill=ink[c])
 
 
+def roll(im, layer, shift):
+    """Put a see-through layer on the picture, rolled to the left. What leaves on one side comes back on the other."""
+    layer = ImageChops.offset(layer, -round(shift), 0)
+    im.paste(layer, (0, 0), layer)
+
+
 def cloud(d, x, y, size, colour):
     for dx, dy, r in ((0, 0, 3), (4, -2, 4), (9, -1, 3), (13, 1, 2)):
         r = r * size
@@ -903,28 +909,45 @@ def fun_runner(w):
 
 
 def fun_sunset(w):
+    """A whole evening in a few seconds: the sun goes down, the stars come out, and round again."""
     def paint(im, d, i, turn):
-        d.ellipse((20, 14, 44, 38), fill=(255, 238, 150))
-        d.rectangle((0, 32, 63, 48), fill=(66, 120, 180))
-        for n in range(7):
-            w = 11 - n + round(2 * math.sin(turn * 2 + n * 1.7))
-            d.line((32 - w, 33 + n * 2, 32 + w, 33 + n * 2), fill=mix((255, 226, 130), (255, 130, 110), n / 7))
-        d.ellipse((-16, 44, 80, 90), fill=(74, 40, 92))
-        for x, y in ((8, 10), (14, 7), (52, 12)):
-            f = i // 5 % 2
-            sprite(d, ("#.#", ".#.") if f else ("...", "###"), x + round(2 * math.sin(turn)), y, {"#": PLUM})
-        ink = {"h": (40, 22, 40), "H": (190, 80, 50), "a": CORAL, "b": AQUA, "s": (255, 200, 160), "w": (190, 120, 70)}
-        sway = 1 if 8 < i < 24 else 0  # they lean in for a while
+        day = .5 + .5 * math.cos(turn)
+        sky = [mix(n, s, day) for n, s in (((12, 14, 52), (96, 120, 210)), ((40, 26, 90), (255, 130, 130)), ((96, 46, 110), (255, 200, 110)))]
+        im.paste(gradient(*sky, sky[-1]), (0, 0))
+        if day < .5:
+            stars(d, i, 32)
+        sun, moon = 12 + 34 * (1 - day), 12 + 34 * day
+        crescent = Image.new("L", (64, 64))
+        m = ImageDraw.Draw(crescent)
+        m.ellipse((10, moon - 7, 24, moon + 7), fill=255)
+        m.ellipse((6, moon - 9, 19, moon + 4), fill=0)
+        im.paste(CREAM, (0, 0), crescent)
+        d.ellipse((27, sun - 11, 49, sun + 11), fill=mix((255, 120, 70), (255, 238, 150), day))
+        d.rectangle((0, 34, 63, 63), fill=mix((22, 30, 84), (66, 130, 190), day))
+        for n in range(6):
+            wide = 10 - n + 3 * math.sin(turn * 3 + n * 1.7)
+            x = 38 if day > .4 else 17
+            d.line((x - wide, 35 + n * 2, x + wide, 35 + n * 2), fill=mix((200, 200, 240), (255, 200, 120), day))
+        sail = 64 - (i / FRAMES * 84)
+        d.polygon([(sail, 36), (sail + 12, 36), (sail + 9, 39), (sail + 3, 39)], fill=CREAM)
+        d.polygon([(sail + 6, 24), (sail + 6, 35), (sail + 13, 35)], fill=CORAL)
+        d.ellipse((-16, 44, 80, 90), fill=mix((30, 16, 50), (74, 40, 92), day))
+        for n in range(3):
+            x, y = (n * 11 + i * 64 // FRAMES) % 72 - 6, 8 + n * 5
+            if day > .35:
+                sprite(d, ("#...#", ".#.#.", "..#..") if (i // 3 + n) % 2 else (".....", ".###.", "#...#"), x, y, {"#": PLUM})
+        ink = {"h": (40, 22, 40), "H": (190, 80, 50), "a": CORAL, "b": AQUA, "s": (255, 200, 160)}
+        sway = 1 if 8 < i < 24 else 0  # they lean in once it gets dark
         sprite(d, (".hhh.", "hhhhh", ".hss.", ".aaa.", "aaaaa", "aaaaa"), 24 + sway, 40, ink)
         sprite(d, (".HHH.", "HHHHH", ".ssHH", ".bbbH", "bbbbb", "bbbbb"), 32 - sway, 40, ink)
-        d.rectangle((20, 46, 41, 47), fill=ink["w"])
-        d.line((20, 50, 41, 50), fill=ink["w"])
+        d.rectangle((20, 46, 41, 47), fill=(190, 120, 70))
+        d.line((20, 50, 41, 50), fill=(190, 120, 70))
         for x in (22, 39):
-            d.line((x, 46, x, 54), fill=ink["w"])
+            d.line((x, 46, x, 54), fill=(190, 120, 70))
         for k in range(3):
             t = (i / FRAMES + k / 3) % 1
-            heart(d, 29 + round(4 * math.sin(t * 6 + k * 2)), round(38 - t * 30), mix(BUBBLE, (255, 200, 170), t))
-    return animate(gradient((96, 70, 170), (255, 110, 130), (255, 190, 110), (255, 190, 110)), paint)
+            heart(d, 29 + round(6 * math.sin(t * 6 + k * 2)), round(38 - t * 32), mix(BUBBLE, (255, 200, 170), t))
+    return animate(blank()[0], paint)
 
 
 def fun_neon_drive(w):
@@ -1211,19 +1234,27 @@ def fun_window_cat(w):
             d.rectangle(box, fill=CREAM)
         d.rectangle((0, 48, 63, 63), fill=(150, 70, 110) if w["night"] else (214, 96, 96))
         fur, dark = (255, 170, 80), (226, 130, 50)
-        for k in range(12):
-            y = 45 - round(k * .4 * (1 + math.sin(turn)))
-            d.rectangle((25 + k, y, 27 + k, y + 1), fill=dark)
-        d.ellipse((13, 28, 27, 47), fill=fur)
-        d.ellipse((14, 18, 26, 29), fill=fur)
-        twitch = i in (8, 9, 12, 13)
-        d.polygon([(14, 21), (15 - twitch, 15), (19, 19)], fill=fur)
-        d.polygon([(26, 21), (25, 15), (21, 19)], fill=fur)
-        for y in (32, 36, 40):
-            d.line((17, y, 23, y), fill=dark)
+        # a butterfly on the other side of the glass, and a cat who really wants it
+        bx, by = 32 + 17 * math.cos(turn), 14 + 5 * math.sin(turn * 2)
+        flap = 1 + 2 * (i // 2 % 2)
+        d.ellipse((bx - 1 - flap, by - 3, bx - 1, by + 2), fill=BUBBLE)
+        d.ellipse((bx + 1, by - 3, bx + 1 + flap, by + 2), fill=BUBBLE)
+        d.line((bx, by - 2, bx, by + 2), fill=PLUM)
+        cx, up = round(10 * math.cos(turn)), round(7 * abs(math.sin(turn)))
+        for k in range(14):
+            y = 45 - up - k * .8 - 4 * math.sin(k / 3 + turn * 2)
+            d.rectangle((25 + cx + k * .7, y, 27 + cx + k * .7, y + 2), fill=dark)
+        d.ellipse((17 + cx, 28 - up, 31 + cx, 47 - up // 2), fill=fur)
+        d.ellipse((17 + cx, 17 - up, 31 + cx, 29 - up), fill=fur)
+        d.polygon([(17 + cx, 21 - up), (18 + cx, 13 - up), (23 + cx, 18 - up)], fill=fur)
+        d.polygon([(31 + cx, 21 - up), (30 + cx, 13 - up), (25 + cx, 18 - up)], fill=fur)
+        for side in (-1, 1):  # paws up
+            px = 24 + cx + side * 7
+            d.line((px, 34 - up, px + side * 2, 24 - up - (4 if (i * 4 // FRAMES + side) % 4 < 2 else 0)), fill=fur, width=3)
+        for y in (33, 37, 41):
+            d.line((21 + cx, y - up, 27 + cx, y - up), fill=dark)
         if w["sky"] == "snow":  # a scarf for the cold
-            d.rectangle((14, 28, 26, 30), fill=CORAL)
-            d.rectangle((23, 30, 25, 35), fill=CORAL)
+            d.rectangle((18 + cx, 28 - up, 30 + cx, 30 - up), fill=CORAL)
         d.ellipse((42, 38, 49, 45), fill=AQUA)
         d.rectangle((42, 38, 49, 40), fill=CREAM)
         d.rectangle((42, 39, 49, 41), fill=AQUA)
@@ -1262,33 +1293,51 @@ def fun_rainy_duck(w):
 
 
 def fun_snowman(w):
+    """A snowman on skis."""
     def paint(im, d, i, turn):
         if w["night"]:
             stars(d, i, 30)
-        for x, h in ((6, 20), (54, 24), (47, 15)):
-            for k in range(3):
-                d.polygon([(x, 48 - h + k * h // 4), (x - 5 - k * 2, 48 - h // 2 + k * h // 5), (x + 5 + k * 2, 48 - h // 2 + k * h // 5)], fill=(40, 130, 116))
-                d.line((x - 1, 49 - h + k * h // 4, x + 1, 49 - h + k * h // 4), fill=WHITE)
-        d.ellipse((-20, 44, 84, 90), fill=(240, 246, 255))
-        lean = round(math.sin(turn))
-        d.ellipse((19, 36, 43, 58), fill=WHITE, outline=(196, 212, 240))
-        d.ellipse((22 + lean, 19, 40 + lean, 37), fill=WHITE, outline=(196, 212, 240))
-        d.rectangle((23 + lean, 34, 39 + lean, 37), fill=CORAL)
-        d.rectangle((34 + lean, 37, 37 + lean, 44), fill=CORAL)
-        d.rectangle((21 + lean, 18, 41 + lean, 20), fill=PLUM)
-        d.rectangle((25 + lean, 9, 37 + lean, 18), fill=PLUM)
-        d.rectangle((25 + lean, 15, 37 + lean, 16), fill=AQUA)
-        if i not in (12, 13):
-            for x in (27, 34):
-                d.rectangle((x + lean, 25, x + 1 + lean, 26), fill=PLUM)
-        d.polygon([(31 + lean, 27), (31 + lean, 30), (40 + lean, 29)], fill=(255, 150, 50))
-        for y in (43, 48):
-            d.point((31, y), fill=PLUM)
-        wave = round(4 * math.sin(turn * 3))
-        d.line((42, 43, 50, 34 + wave), fill=(130, 80, 60))
-        d.line((20, 43, 12, 39), fill=(130, 80, 60))
+        go = i / FRAMES * 64
+        slope = lambda x: 44 + x * .22
+        for x in (-64, 0, 64):
+            for off, h in ((4, 26), (26, 18), (46, 30)):
+                tx = x + off + 64 - go
+                y = slope(tx) + 2
+                for k in range(3):
+                    top, half = y - h + k * h // 4, 4 + k * 2
+                    d.polygon([(tx, top), (tx - half, top + h // 2), (tx + half, top + h // 2)], fill=(40, 130, 116))
+                    d.line((tx - 1, top + 1, tx + 1, top + 1), fill=WHITE)
+        d.polygon([(0, slope(0)), (63, slope(63)), (63, 63), (0, 63)], fill=(240, 246, 255))
+        for n in range(6):
+            x = (n * 23 - go * 2) % 76 - 10
+            y = slope(x) + 4 + n % 3 * 4
+            d.line((x, y, x + 8, y + 2), fill=(170, 194, 236), width=2)
+        hop = round(9 * max(0, math.sin(turn)))  # over a bump
+        y, lean = 1 - hop, round(2 * math.sin(turn + 1))
+        d.line((14, 52 + y, 48, 59 + y), fill=CORAL, width=2)
+        d.line((48, 59 + y, 51, 57 + y), fill=CORAL, width=2)
+        d.ellipse((19, 33 + y, 41, 55 + y), fill=WHITE, outline=(196, 212, 240))
+        x = lean + 2
+        for k in range(12):  # the scarf streams out behind
+            sy = 33 + y + 3 * math.sin(k / 2.5 - turn * 3)
+            d.rectangle((23 + x - k * 1.6, sy, 25 + x - k * 1.6, sy + 2), fill=CORAL)
+        d.ellipse((21 + x, 17 + y, 39 + x, 35 + y), fill=WHITE, outline=(196, 212, 240))
+        d.rectangle((23 + x, 32 + y, 38 + x, 35 + y), fill=CORAL)
+        d.rectangle((20 + x, 16 + y, 40 + x, 18 + y), fill=PLUM)
+        d.rectangle((24 + x, 7 + y, 36 + x, 16 + y), fill=PLUM)
+        d.rectangle((24 + x, 13 + y, 36 + x, 14 + y), fill=AQUA)
+        for e in (29, 35):
+            d.rectangle((e + x, 23 + y, e + 1 + x, 24 + y), fill=PLUM)
+        d.polygon([(33 + x, 25 + y), (33 + x, 28 + y), (42 + x, 27 + y)], fill=(255, 150, 50))
+        reach = round(8 * math.sin(turn * 2))
+        d.line((39, 41 + y, 50, 36 + y - reach), fill=(130, 80, 60), width=2)
+        d.line((21, 41 + y, 10, 38 + y + reach), fill=(130, 80, 60), width=2)
+        if not hop:
+            for n in range(7):  # powder
+                q = (i / 7 + n / 7) % 1
+                d.ellipse((14 - q * 14, 52 - q * 9 + n % 3 * 2, 16 - q * 14, 54 - q * 9 + n % 3 * 2), fill=WHITE)
         fall(d, i, {"sky": "snow"}, (0, 0, 63, 63))
-    return animate(gradient((60, 60, 130), (150, 150, 210)) if w["night"] else gradient((130, 190, 240), (214, 236, 255)), paint)
+    return animate(gradient((60, 60, 130), (150, 150, 210)) if w["night"] else gradient((110, 176, 236), (190, 222, 250)), paint)
 
 
 def fun_cozy_storm(w):
@@ -1320,38 +1369,51 @@ def fun_cozy_storm(w):
 
 
 def fun_beach_dog(w):
+    """Surf's up, and the dog is good at it."""
     def paint(im, d, i, turn):
+        go = i / FRAMES
         for k in range(10):
-            a = TURN * (k + i / FRAMES) / 10
-            d.line((52 + 9 * math.cos(a), 11 + 9 * math.sin(a), 52 + 12 * math.cos(a), 11 + 12 * math.sin(a)), fill=SUN)
+            a = TURN * (k + go) / 10
+            d.line((52 + 9 * math.cos(a), 11 + 9 * math.sin(a), 52 + 13 * math.cos(a), 11 + 13 * math.sin(a)), fill=SUN, width=2)
         d.ellipse((45, 4, 59, 18), fill=SUN)
-        d.rectangle((0, 28, 63, 40), fill=(30, 170, 210))
-        for n in range(3):
-            for x in range(-12, 76, 12):
-                d.line((x + i * 12 // FRAMES + n * 5, 30 + n * 3, x + 4 + i * 12 // FRAMES + n * 5, 30 + n * 3), fill=(170, 236, 246))
-        edge = round(2 * math.sin(turn))
-        d.rectangle((0, 40 + edge, 63, 63), fill=(255, 222, 150))
-        d.line((0, 40 + edge, 63, 40 + edge), fill=WHITE)
-        d.line((13, 14, 13, 52), fill=CREAM)
-        for n, c in enumerate((CORAL, CREAM, CORAL, CREAM)):
-            d.pieslice((-6, 6, 32, 34), 180 + n * 45, 225 + n * 45, fill=c)
-        d.polygon([(18, 58), (58, 58), (54, 52), (22, 52)], fill=BUBBLE)
+        for x in (0, 64):
+            cloud(d, x + 10 - go * 64, 9, 1, WHITE)
+            ix = x + 34 - go * 64  # an island with a palm tree
+            d.ellipse((ix - 12, 28, ix + 12, 42), fill=(255, 222, 150))
+            d.line((ix, 29, ix + 2, 17), fill=(150, 100, 70), width=2)
+            for px, py in ((-7, 17), (-4, 12), (7, 12), (10, 18)):
+                d.line((ix + 2, 16, ix + px, py), fill=(50, 170, 100), width=2)
+        sea = lambda x, k: 42 + k * 9 + (6 - k) * math.sin(x / 64 * TURN * (1 if k == 0 else 2) + turn * (1 + k) + k * 2)
+        d.polygon([(x, sea(x, 0)) for x in range(64)] + [(63, 63), (0, 63)], fill=(30, 170, 210))
+        d.line([(x, sea(x, 0)) for x in range(64)], fill=WHITE, width=2)
+        y = round(sea(32, 0)) - 6
+        tilt = round((sea(44, 0) - sea(20, 0)) * .5)
         fur, ear = (236, 176, 106), (180, 112, 60)
-        d.rounded_rectangle((26, 42, 50, 54), 5, fill=fur)
-        wag = round(3 * math.sin(turn * 4))
-        d.line((26, 45, 21, 40 + wag), fill=fur, width=2)
-        d.ellipse((40, 28, 56, 44), fill=fur)
-        d.rounded_rectangle((39, 30, 43, 41), 2, fill=ear)
-        d.rounded_rectangle((52, 30, 56, 41), 2, fill=ear)
-        d.rectangle((42, 33, 54, 35), fill=PLUM)
-        d.rectangle((43, 34, 46, 37), fill=PLUM)
-        d.rectangle((50, 34, 53, 37), fill=PLUM)
-        d.point((44, 34), fill=WHITE)
-        d.point((51, 34), fill=WHITE)
-        d.rectangle((47, 38, 49, 39), fill=PLUM)
-        d.rectangle((47, 41, 49, 43 + (i // 4) % 2), fill=(255, 120, 140))
-        for x in (30, 46):
-            d.rounded_rectangle((x, 51, x + 5, 55), 2, fill=mix(fur, WHITE, .3))
+        d.line((11, y + 7 - tilt, 53, y + 7 + tilt), fill=BUBBLE, width=5)
+        d.line((14, y + 7 - tilt, 50, y + 7 + tilt), fill=CREAM)
+        for x, t in ((21, -tilt // 2), (36, tilt // 2)):
+            d.line((x, y - 4, x, y + 4 + t), fill=mix(fur, WHITE, .3), width=4)
+        d.rounded_rectangle((18, y - 12, 41, y - 1), 5, fill=fur)
+        wag = 6 if i * 4 // FRAMES % 2 else -4
+        d.line((19, y - 9, 12, y - 13 - wag), fill=fur, width=3)
+        hy = y - 27 + round(math.sin(turn * 2))
+        d.ellipse((32, hy, 48, hy + 16), fill=fur)
+        fly = 4 if i * 4 // FRAMES % 2 else 0  # ears in the wind
+        d.polygon([(33, hy + 2), (37, hy + 4), (31 - fly, hy + 14 - fly), (27 - fly, hy + 11 - fly)], fill=ear)
+        d.rounded_rectangle((44, hy + 2, 48, hy + 12), 2, fill=ear)
+        d.rectangle((34, hy + 5, 46, hy + 7), fill=PLUM)
+        for x in (35, 42):
+            d.rectangle((x, hy + 6, x + 3, hy + 9), fill=PLUM)
+            d.point((x + 1, hy + 6), fill=WHITE)
+        d.rectangle((39, hy + 10, 41, hy + 11), fill=PLUM)
+        d.rectangle((39, hy + 13, 41, hy + 16), fill=(255, 120, 140))
+        for k, c in ((1, (24, 140, 196)), (2, (20, 112, 172))):
+            d.polygon([(x, sea(x, k)) for x in range(64)] + [(63, 63), (0, 63)], fill=c)
+            d.line([(x, sea(x, k)) for x in range(64)], fill=(170, 236, 246))
+        for n in range(8):  # spray
+            q = (go * 3 + n / 8) % 1
+            sx, sy = 12 - q * 12, y + 6 - 12 * math.sin(q * math.pi) + n % 3
+            d.rectangle((sx, sy, sx + 1, sy + 1), fill=WHITE)
     return animate(gradient((60, 190, 246), (180, 238, 255)), paint)
 
 
@@ -1404,30 +1466,32 @@ def fun_kite(w):
 
 
 def fun_coffee(w):
+    """A mug that is far more awake than you are."""
     def paint(im, d, i, turn):
         for k in range(12):
-            a = math.pi * (1 + (k + i / FRAMES * 2) / 12 * 2)
-            d.polygon([(32, 44)] + [(32 + 70 * math.cos(a + e), 44 + 70 * math.sin(a + e)) for e in (0, .26)], fill=(255, 214, 110))
-        d.rectangle((0, 50, 63, 63), fill=(196, 110, 86))
-        d.line((0, 50, 63, 50), fill=(226, 146, 116))
-        d.ellipse((9, 48, 49, 55), fill=CREAM)
-        d.arc((38, 30, 54, 44), -100, 100, fill=CORAL, width=3)
-        d.rounded_rectangle((14, 26, 44, 53), 6, fill=CORAL)
-        d.ellipse((14, 22, 44, 31), fill=(255, 140, 120))
-        d.ellipse((16, 24, 42, 30), fill=(110, 62, 50))
-        d.arc((22, 25, 36, 29), 0, 360, fill=(170, 110, 84))
-        blink = i in (14, 15)
-        for x in (22, 34):
-            d.rectangle((x, 38 + blink, x + 2, 38 if not blink else 39) if blink else (x, 37, x + 2, 40), fill=PLUM)
-        d.arc((25, 39, 33, 46), 10, 170, fill=PLUM)
-        for x in (18, 37):
-            d.line((x, 43, x + 2, 43), fill=(255, 170, 170))
-        for s in range(3):
-            for k in range(14):
-                y = 21 - k
-                d.point((21 + s * 8 + round(2 * math.sin(turn - k * .5 + s)), y), fill=mix(WHITE, (255, 214, 110), k / 14))
-        centre(d, "GOOD MORNING", 58, WHITE)
-    return animate(gradient((255, 170, 110), (255, 226, 140)), paint)
+            a = TURN * (k + i / FRAMES) / 12
+            d.polygon([(32, 40)] + [(32 + 70 * math.cos(a + e), 40 + 70 * math.sin(a + e)) for e in (0, .26)], fill=(255, 226, 120))
+        d.rectangle((0, 52, 63, 63), fill=(170, 84, 70))
+        x, y = round(6 * math.sin(turn)), -round(9 * abs(math.sin(turn * 2)))
+        d.ellipse((12, 48, 52, 55), fill=CREAM)
+        d.arc((38 + x, 30 + y, 54 + x, 44 + y), -100, 100, fill=CORAL, width=3)
+        d.rounded_rectangle((14 + x, 26 + y, 44 + x, 52 + y), 6, fill=CORAL)
+        d.ellipse((14 + x, 22 + y, 44 + x, 31 + y), fill=(255, 140, 120))
+        d.ellipse((16 + x, 24 + y, 42 + x, 30 + y), fill=(110, 62, 50))
+        for n in range(3):  # a splash when it lands
+            q = (i / FRAMES * 2 + n * .1) % 1
+            d.ellipse((22 + x + n * 7, 21 + y - 12 * math.sin(q * math.pi), 24 + x + n * 7, 23 + y - 12 * math.sin(q * math.pi)), fill=(130, 74, 56))
+        for e in (22, 34):
+            d.rectangle((e + x, 36 + y, e + 2 + x, 40 + y), fill=PLUM)
+            d.point((e + x, 36 + y), fill=WHITE)
+        d.chord((24 + x, 39 + y, 34 + x, 48 + y), 0, 180, fill=PLUM)
+        for e in (18, 37):
+            d.line((e + x, 43 + y, e + 2 + x, 43 + y), fill=(255, 170, 170))
+        for side in (0, 1):  # jazz hands
+            ax, up = (14, 44)[side] + x, (i * 4 // FRAMES + side) % 2
+            d.line((ax, 40 + y, ax + (9 if side else -9), (28 if up else 46) + y), fill=PLUM, width=2)
+        centre(d, "GOOD MORNING", 57, WHITE)
+    return animate(gradient((255, 140, 90), (255, 176, 90)), paint)
 
 
 def fun_fireworks(w):
@@ -1436,18 +1500,20 @@ def fun_fireworks(w):
 
     def paint(im, d, i, turn):
         stars(d, i, 40)
-        for n, (x, y, at) in enumerate(((16, 18, 0), (46, 13, 10), (32, 28, 20))):
+        for n, (x, y, at) in enumerate(((16, 19, 0), (48, 16, 8), (32, 26, 15), (10, 30, 23))):
             t = ((i - at) % FRAMES) / FRAMES
-            if t > .8:
-                k = (t - .8) / .2
-                d.line((x, 60 - (60 - y) * k, x, 63 - (60 - y) * k), fill=SUN)
-            elif t < .6:
-                r = 15 * (1 - (1 - t / .6) ** 2)
-                for a in range(14):
-                    for back in (0, 2, 4):
-                        q = max(0, r - back)
-                        px, py = x + q * math.cos(TURN * a / 14), y + q * math.sin(TURN * a / 14) + t * t * 14
-                        d.rectangle((px, py, px + (back == 0), py), fill=mix(mix(POP[(n * 2 + a % 2) % 5], WHITE, .3), (30, 20, 74), max(0, min(1, (t / .6 - .45) * 1.7 + back * .08))))
+            if t > .75:  # going up
+                k = (t - .75) / .25
+                d.line((x, 56 - (56 - y) * k, x, 62 - (56 - y) * k), fill=SUN, width=2)
+            elif t < .55:
+                k = t / .55
+                r, fade = 25 * (1 - (1 - k) ** 2), max(0, (k - .5) * 1.7)
+                one, two = (mix(mix(POP[(n * 2 + q) % 5], WHITE, .25), (30, 20, 74), fade) for q in (0, 1))
+                for a in range(16):
+                    c, s = math.cos(TURN * a / 16), math.sin(TURN * a / 16)
+                    out = r * (1 if a % 2 else .7)
+                    d.line((x + c * out * k * .8, y + s * out * k * .8 + t * t * 14, x + c * out, y + s * out + t * t * 14), fill=(one, two)[a % 2], width=2)
+                    d.rectangle((x + c * out, y + s * out + t * t * 14, x + c * out + 1, y + s * out + t * t * 14 + 1), fill=mix(WHITE, (30, 20, 74), fade))
         for x, h in ((0, 10), (9, 16), (17, 8), (25, 13), (35, 9), (43, 18), (52, 12)):
             d.rectangle((x, 53 - h, x + 8, 53), fill=(18, 12, 44))
             for y in range(56 - h, 52, 3):
@@ -1458,46 +1524,65 @@ def fun_fireworks(w):
 
 
 def fun_tree(w):
+    """The tree has a dance, and the presents hop along."""
     def paint(im, d, i, turn):
-        d.rectangle((0, 50, 63, 63), fill=(150, 80, 80))
-        d.rectangle((29, 48, 35, 54), fill=(120, 70, 50))
+        for k in range(8):
+            a = TURN * (k + i / FRAMES) / 8
+            d.polygon([(32, 34)] + [(32 + 70 * math.cos(a + e), 34 + 70 * math.sin(a + e)) for e in (0, .4)], fill=(136, 78, 150))
+        d.rectangle((0, 52, 63, 63), fill=(150, 80, 80))
+        sway = lambda y: (52 - y) / 42 * 9 * math.sin(turn)
+        d.rectangle((29, 48, 35, 56), fill=(120, 70, 50))
         for k, (y, half) in enumerate(((10, 10), (20, 16), (31, 22))):
-            d.polygon([(32, y), (32 - half, y + 18), (32 + half, y + 18)], fill=mix((30, 140, 96), (50, 170, 110), k / 3))
-        for n in range(17):
-            y = 18 + n * 29 // 16
-            half = (y - 8) * .42
-            x = 32 + math.sin(n * 2.4) * half
-            on = .5 + .5 * math.sin(turn * 2 + n * 2.1)
-            d.rectangle((x, y, x + 1, y + 1), fill=mix((40, 110, 90), POP[n % 5], .35 + .65 * on))
-        sprite(d, ("..y..", ".yyy.", "yyyyy", ".yyy.", ".y.y."), 30, 5, {"y": mix(SUN, WHITE, .5 + .5 * math.sin(turn * 2))})
-        for x, wide, c, r in ((6, 11, CORAL, SUN), (45, 13, AQUA, CREAM), (15, 8, BUBBLE, PLUM)):
-            d.rectangle((x, 60 - wide, x + wide, 60), fill=c)
-            d.line((x + wide // 2, 60 - wide, x + wide // 2, 60), fill=r)
-            d.line((x, 60 - wide // 2, x + wide, 60 - wide // 2), fill=r)
-    return animate(gradient((60, 44, 100), (120, 70, 120)), paint)
+            top, low = 32 + sway(y), 32 + sway(y + 18)
+            d.polygon([(top, y), (low - half, y + 18), (low + half, y + 18)], fill=mix((30, 140, 96), (50, 170, 110), k / 3))
+        for n in range(15):
+            y = 19 + n * 28 // 15
+            x = 32 + sway(y) + math.sin(n * 2.4) * (y - 8) * .4
+            on = (n + i * 6 // FRAMES) % 3 == 0
+            d.ellipse((x - 1, y - 1, x + 1, y + 1), fill=mix(POP[n % 5], WHITE, .5) if on else mix((40, 110, 90), POP[n % 5], .55))
+        star = ("..y..", ".yyy.", "yyyyy", ".yyy.", ".y.y.") if i * 4 // FRAMES % 2 else ("y...y", ".yyy.", ".yyy.", ".yyy.", "y...y")
+        sprite(d, star, round(30 + sway(8)), 5, {"y": SUN})
+        for n, (x, wide, c, r) in enumerate(((3, 12, CORAL, SUN), (47, 13, AQUA, CREAM), (17, 9, BUBBLE, PLUM))):
+            y = 61 - round(7 * abs(math.sin(turn + n * 1.1)))
+            d.rectangle((x, y - wide, x + wide, y), fill=c)
+            d.line((x + wide // 2, y - wide, x + wide // 2, y), fill=r)
+            d.line((x, y - wide // 2, x + wide, y - wide // 2), fill=r)
+    return animate(gradient((60, 44, 100), (110, 60, 120)), paint)
 
 
 def fun_pumpkin(w):
+    """Boing, says the pumpkin, and the bats fly up."""
+    bat = [Image.new("L", (7, 4)), Image.new("L", (7, 4))]
+    for m, rows in zip(bat, (("#.....#", "##.#.##", ".#####.", "...#..."), ("..#.#..", ".#####.", "#######", "#..#..#"))):
+        sprite(ImageDraw.Draw(m), rows, 0, 0, {"#": 255})
+    big = [m.resize((21, 12), Image.NEAREST) for m in bat]
+    small = [m.resize((14, 8), Image.NEAREST) for m in bat]
+
     def paint(im, d, i, turn):
         stars(d, i, 34)
-        d.ellipse((38, 4, 58, 24), fill=(255, 232, 160))
-        d.ellipse((-20, 48, 84, 90), fill=(46, 34, 70))
-        for n in range(3):
-            x = (n * 26 + i * 90 // FRAMES) % 90 - 12
-            y = 10 + n * 8 + round(2 * math.sin(turn * 2 + n))
-            up = (i // 3 + n) % 2
-            sprite(d, ("#.....#", "##.#.##", ".#####.", "...#...") if up else (".......", "..#.#..", "#######", "#..#..#"), x, y, {"#": (30, 16, 46)})
-        glow = mix((255, 200, 60), (255, 240, 140), .5 + .5 * math.sin(turn * 3))
-        d.rectangle((30, 23, 34, 31), fill=(80, 140, 70))
+        d.ellipse((38, 2, 60, 24), fill=(255, 232, 160))
+        d.ellipse((-20, 50, 84, 90), fill=(46, 34, 70))
+        jump = abs(math.sin(turn))
+        x, y = round(5 * math.sin(turn)), 2 - round(16 * jump)
+        flat = round(3 * (1 - min(1, jump * 2.5)))  # a squash on landing
+        shade = 14 - 6 * jump
+        d.ellipse((32 + x - shade, 57, 32 + x + shade, 61), fill=(30, 20, 50))
+        glow = (255, 240, 140)
+        d.rectangle((30 + x, 23 + y + flat, 34 + x, 32 + y), fill=(80, 140, 70))
         for x0, x1, c in ((9, 31, (226, 104, 30)), (33, 55, (226, 104, 30)), (17, 47, (255, 134, 44))):
-            d.ellipse((x0, 28, x1, 58), fill=c)
-        for x in (22, 36):
-            d.polygon([(x, 42), (x + 3, 36), (x + 6, 42)], fill=glow)
-        d.polygon([(19, 46), (45, 46), (39, 53), (25, 53)], fill=glow)
-        for x in (24, 36):
-            d.rectangle((x, 46, x + 3, 48), fill=(255, 134, 44))
-        d.rectangle((30, 51, 33, 53), fill=(255, 134, 44))
-    return animate(gradient((40, 20, 80), (150, 60, 110)), paint)
+            d.ellipse((x0 + x - (flat if x0 < 30 else 0), 28 + y + flat * 2, x1 + x + (flat if x1 > 32 else 0), 57 + y), fill=c)
+        for e in (22, 36):
+            d.polygon([(e + x, 42 + y + flat), (e + 3 + x, 35 + y + flat), (e + 6 + x, 42 + y + flat)], fill=glow)
+        wide = round(4 * jump)
+        d.polygon([(19 + x, 45 + y), (45 + x, 45 + y), (39 + x, 50 + wide + y), (25 + x, 50 + wide + y)], fill=glow)
+        for e in (24, 36):
+            d.rectangle((e + x, 45 + y, e + 3 + x, 47 + y), fill=(255, 134, 44))
+        flap = i * 4 // FRAMES % 2
+        for n, (kind, start, high) in enumerate(((big, 0, 4), (small, 34, 20), (small, 60, 10))):
+            bx = (start + i * 86 // FRAMES) % 86 - 21
+            m = kind[(flap + n) % 2]
+            im.paste((26, 12, 40), (bx, high + round(4 * math.sin(turn * 2 + n))), m)
+    return animate(gradient((60, 34, 110), (190, 80, 120)), paint)
 
 
 def scene_aquarium(seed, night):
@@ -1703,67 +1788,89 @@ def fun_astronaut(w):
 
 
 def fun_ramen(w):
+    """The longest noodles in town."""
     def paint(im, d, i, turn):
-        for k in range(5):
-            d.rectangle((k * 14 - 2, 0, k * 14 + 9, 9), fill=(CORAL, CREAM)[k % 2])
-            d.ellipse((k * 14 - 2, 5, k * 14 + 9, 13), fill=(CORAL, CREAM)[k % 2])
+        go = i / FRAMES
+        for x in range(-28, 72, 14):  # the lights of the street go by
+            lx = x + go * 28
+            d.ellipse((lx, 17, lx + 7, 26), fill=(255, 120, 90) if x // 14 % 2 else (255, 200, 90))
+            d.line((lx + 3, 9, lx + 3, 17), fill=PLUM)
+        for k in range(-2, 5):
+            x = k * 14 + round(go * 28)
+            c = (CORAL, CREAM)[k % 2]
+            d.rectangle((x - 2, 0, x + 11, 8), fill=c)
+            d.ellipse((x - 2, 4, x + 11, 13), fill=c)
         d.rectangle((0, 54, 63, 63), fill=(150, 84, 70))
-        lift = round(5 + 5 * math.sin(turn))
-        for n in range(5):
-            for y in range(24 - lift, 36):
-                d.point((36 + n * 2 + round(math.sin(y / 2 + turn * 2)), y), fill=(255, 226, 140))
-        for x in (0, 4):
-            d.line((63, 9 - lift + x, 34, 25 - lift + x // 2), fill=(170, 90, 60), width=2)
-        d.pieslice((7, 14, 57, 60), 0, 180, fill=CORAL)
-        d.rectangle((7, 36, 57, 38), fill=(255, 130, 110))
-        d.ellipse((9, 31, 55, 41), fill=(240, 160, 70))
+        b = round(3 * math.sin(turn * 2))
+        lift = 9 + 9 * math.sin(turn)
+        side = 5 * math.sin(turn * 2)
         for n in range(6):
-            x = 14 + n * 6
-            d.arc((x, 33 + n % 2, x + 7, 39 + n % 2), 180, 360, fill=(255, 226, 140))
-        d.ellipse((13, 31, 22, 38), fill=WHITE)
-        d.ellipse((15, 33, 20, 37), fill=(255, 170, 40))
-        d.ellipse((24, 31, 31, 37), fill=WHITE)
-        d.arc((25, 32, 30, 36), 0, 300, fill=BUBBLE)
-        d.rectangle((10, 24, 13, 33), fill=(30, 80, 70))
-        for x in (24, 38):
-            d.rectangle((x, 45, x + 1, 47), fill=PLUM)
-        d.arc((28, 45, 36, 51), 10, 170, fill=PLUM)
-        for s in range(2):
-            for k in range(12):
-                d.point((18 + s * 9 + round(2 * math.sin(turn * 2 - k * .5 + s)), 28 - k), fill=mix(WHITE, (90, 60, 120), k / 12))
+            points = [(35 + n * 2 + side * (36 + b - y) / 18 + 1.5 * math.sin(y / 2.5 + turn * 3), y) for y in range(round(28 - lift), 37 + b, 2)]
+            if len(points) > 1:
+                d.line(points, fill=((255, 226, 140), (250, 206, 110))[n % 2])
+        for x in (0, 4):
+            d.line((66, 14 - lift + x, 33 + side, 29 - lift + x // 2), fill=(200, 110, 70), width=2)
+        d.pieslice((7, 14 + b, 57, 60), 0, 180, fill=CORAL)
+        d.rectangle((7, 36 + b, 57, 38 + b), fill=(255, 130, 110))
+        d.ellipse((9, 31 + b, 55, 41 + b), fill=(240, 160, 70))
+        for n in range(6):
+            x = 14 + n * 6 + round(2 * math.sin(turn * 2 + n))
+            d.arc((x, 33 + n % 2 + b, x + 7, 39 + n % 2 + b), 180, 360, fill=(255, 226, 140))
+        e = round(3 * math.sin(turn * 2 + 1))  # the toppings go for a swim
+        d.ellipse((13 + e, 30 + b, 22 + e, 38 + b), fill=WHITE)
+        d.ellipse((15 + e, 32 + b, 20 + e, 37 + b), fill=(255, 170, 40))
+        d.ellipse((25 - e, 31 + b, 32 - e, 37 + b), fill=WHITE)
+        d.arc((26 - e, 32 + b, 31 - e, 36 + b), 0, 300, fill=BUBBLE)
+        for x in (23, 38):
+            d.rectangle((x, 44 + b // 2, x + 2, 47 + b // 2), fill=PLUM)
+        d.chord((27, 43, 37, 46 + round(3 + 3 * math.sin(turn))), 0, 180, fill=PLUM)
+        for n in range(6):  # steam in big soft puffs
+            q = (go * 2 + n / 6) % 1
+            r = 1 + 3 * q
+            x, y = 14 + n % 3 * 6 + 3 * math.sin(q * 5 + n), 28 - q * 22
+            d.ellipse((x - r, y - r, x + r, y + r), fill=mix(WHITE, (110, 70, 130), q))
     return animate(gradient((70, 44, 106), (150, 84, 130)), paint)
 
 
 def fun_campfire(w):
+    """Two bears dancing around a proper fire."""
     def paint(im, d, i, turn):
         stars(d, i, 34)
+        t = i / FRAMES * 2.2
+        if t < 1:  # a shooting star
+            d.line((60 - t * 60, 3 + t * 16, 70 - t * 60, 3 + t * 13), fill=CREAM)
         for x, h in ((4, 26), (14, 20), (50, 22), (60, 28)):
             d.polygon([(x, 46 - h), (x - 8, 47), (x + 8, 47)], fill=(18, 58, 66))
         d.ellipse((-20, 43, 84, 90), fill=(36, 84, 70))
-        warm = Image.new("L", (64, 64))
-        ImageDraw.Draw(warm).ellipse((12, 36, 52, 64), fill=70 + round(16 * math.sin(turn * 3)))
-        im.paste((255, 170, 70), (0, 0), warm)
-        d.line((25, 55, 39, 51), fill=(130, 74, 50), width=3)
-        d.line((25, 51, 39, 55), fill=(160, 94, 60), width=3)
-        for size, c, k in ((9, CORAL, 0), (6, (255, 160, 50), 1), (3, SUN, 2)):
-            tip = 2 * math.sin(turn * 3 + k)
-            d.polygon([(32 - size, 51), (32 - size * .7, 44 - size * .5), (32 + tip, 44 - size * 2 - math.sin(turn * 4 + k) * 2), (32 + size * .7, 44 - size * .5), (32 + size, 51)], fill=c)
-        bear = (150, 96, 60)
-        for x, c, s in ((7, bear, 1), (47, (240, 240, 250), -1)):
-            d.ellipse((x, 38, x + 10, 54), fill=c)
-            d.ellipse((x, 29, x + 10, 39), fill=c)
-            d.ellipse((x - 1, 27, x + 2, 30), fill=c)
-            d.ellipse((x + 8, 27, x + 11, 30), fill=c)
+        beat = math.sin(turn * 2)
+        glow = 22 + 7 * beat
+        d.ellipse((32 - glow, 53 - glow * .4, 32 + glow, 53 + glow * .4), fill=(150, 130, 70))
+        d.line((23, 57, 41, 52), fill=(130, 74, 50), width=3)
+        d.line((23, 52, 41, 57), fill=(160, 94, 60), width=3)
+        for size, c, k in ((11, CORAL, 0), (8, (255, 160, 50), .5), (4, SUN, 1)):
+            tall = size * 2.4 + 7 * math.sin(turn * 2 + k)
+            tip = 8 * math.sin(turn + k)
+            d.polygon([(32 - size, 53), (32 - size * .9 + tip * .2, 46 - size * .4), (32 - size * .3 + tip * .4, 46 - tall * .5), (32 + tip, 47 - tall),
+                       (32 + size * .5 + tip * .4, 46 - tall * .4), (32 + size * .9 + tip * .2, 46 - size * .4), (32 + size, 53)], fill=c)
+        for n, (x, c, s) in enumerate(((5, (150, 96, 60), 1), (49, (240, 240, 250), -1))):
+            x += round(4 * math.sin(turn + n * math.pi))
+            y = -round(8 * abs(math.sin(turn + n * math.pi / 2)))
+            for side in (0, 1):  # arms in the air
+                ax = x + side * 10
+                d.line((ax, 43 + y, ax + (4 if side else -4), 33 + y + (6 if (i * 4 // FRAMES + side) % 2 else 0)), fill=c, width=3)
+            for leg in (2, 8):
+                d.line((x + leg, 53 + y, x + leg, 57 + y // 2), fill=c, width=3)
+            d.ellipse((x, 38 + y, x + 10, 55 + y), fill=c)
+            d.ellipse((x, 28 + y, x + 10, 39 + y), fill=c)
+            for e in (-1, 8):
+                d.ellipse((x + e, 26 + y, x + e + 3, 29 + y), fill=c)
             for e in (3, 7):
-                d.point((x + e, 33), fill=PLUM)
-            d.point((x + 5, 35), fill=PLUM)
-            hand = (x + (10 if s > 0 else 0), 44)
-            end = (25 if s > 0 else 39, 37 + round(math.sin(turn * 2 + s)))
-            d.line((hand, end), fill=(190, 140, 90))
-            d.rectangle((end[0] - 1, end[1] - 2, end[0] + 1, end[1]), fill=WHITE)
-        for n in range(6):
-            t = (i / FRAMES + n / 6) % 1
-            d.point((32 + round(7 * math.sin(n * 2 + t * 4)), round(30 - t * 28)), fill=mix(SUN, (60, 30, 80), t))
+                d.point((x + e, 33 + y), fill=PLUM)
+            d.line((x + 4, 36 + y, x + 6, 36 + y), fill=PLUM)
+        for n in range(9):
+            t = (i / FRAMES + n / 9) % 1
+            x, y = 32 + 14 * math.sin(n * 2 + t * 4), 30 - t * 28
+            d.rectangle((x, y, x + (t < .5), y + (t < .5)), fill=mix(SUN, (60, 30, 80), t))
     return animate(gradient((16, 18, 56), (54, 44, 110)), paint)
 
 
@@ -2128,38 +2235,48 @@ def fun_lava_lamp(w):
 
 
 def fun_frog(w):
+    """From pad to pad to pad."""
     def paint(im, d, i, turn):
         d.ellipse((42, 5, 56, 19), fill=(255, 240, 180))
         stars(d, i, 26)
+        go = i / FRAMES * 64
+        for x in (0, 64):
+            for off, h in ((8, 24), (14, 17), (44, 21)):
+                rx = x + off - go
+                d.line((rx, 42, rx, 42 - h), fill=(50, 150, 100), width=2)
+                d.rectangle((rx - 1, 42 - h, rx + 2, 49 - h), fill=(170, 104, 70))
         d.rectangle((0, 38, 63, 63), fill=(30, 90, 130))
-        for n in range(5):
-            wx = round(3 * math.sin(turn + n))
-            d.line((42 + wx, 41 + n * 4, 56 + wx, 41 + n * 4), fill=mix((255, 240, 180), (30, 90, 130), .3 + n * .12))
-        for x, h in ((3, 26), (8, 18), (59, 22)):
-            lean = round(1.5 * math.sin(turn + x))
-            d.line((x, 48, x + lean, 48 - h), fill=(50, 150, 100))
-            d.rectangle((x + lean - 1, 48 - h, x + lean + 1, 54 - h), fill=(150, 90, 60))
-        d.ellipse((9, 48, 47, 59), fill=(60, 180, 110))
-        d.polygon([(28, 53), (46, 47), (47, 53)], fill=(30, 90, 130))
-        green = (120, 220, 100)
-        breathe = round(math.sin(turn * 2))
-        d.ellipse((15, 36 - breathe, 39, 53), fill=green)
-        d.ellipse((19, 42 - breathe, 35, 53), fill=(220, 250, 170))
-        for x in (16, 30):
-            d.ellipse((x, 30 - breathe, x + 8, 38 - breathe), fill=green)
-            d.ellipse((x + 1, 31 - breathe, x + 6, 36 - breathe), fill=WHITE)
-            d.rectangle((x + 3, 33 - breathe, x + 4, 35 - breathe), fill=PLUM)
-        d.arc((19, 34 - breathe, 35, 44 - breathe), 15, 165, fill=PLUM)
-        d.ellipse((11, 48, 21, 54), fill=green)
-        d.ellipse((33, 48, 43, 54), fill=green)
-        fx, fy = 48 + 5 * math.sin(turn * 2), 26 + 4 * math.cos(turn * 3)
-        if 13 <= i <= 17:  # got it (almost)
-            reach = 1 - abs(i - 15) / 3
-            d.line((28, 41 - breathe, 28 + (fx - 31) * reach, 41 + (fy - 41) * reach), fill=(255, 110, 130), width=2)
-        d.point((fx, fy), fill=(20, 20, 40))
-        d.point((fx + 1, fy), fill=(20, 20, 40))
-        d.point((fx - i % 2, fy - 1), fill=WHITE)
-        d.ellipse((50, 54, 53, 57), fill=BUBBLE)
+        for n in range(7):
+            x = (n * 19 - go * 2) % 76 - 10
+            d.line((x, 40 + n * 3, x + 9, 40 + n * 3), fill=(90, 160, 200))
+        t = i / FRAMES * 2 % 1  # two leaps in a loop
+        for x in range(-32, 128, 32):
+            px = x + 28 - go
+            d.ellipse((px - 14, 50, px + 14, 59), fill=(60, 180, 110))
+            d.polygon([(px, 54), (px + 13, 49), (px + 14, 55)], fill=(30, 90, 130))
+            d.ellipse((px - 9, 50, px - 6, 53), fill=BUBBLE)
+        high = math.sin(math.pi * t)
+        y, long = -round(20 * high), round(6 * high)
+        green, dark = (120, 220, 100), (80, 180, 80)
+        air = high > .35
+        if air:  # legs stretched out behind
+            d.line([(18, 48 + y), (9, 52 + y), (3, 58 + y)], fill=dark, width=4)
+            d.line([(37, 46 + y), (44, 43 + y), (49, 45 + y)], fill=dark, width=3)
+        d.ellipse((15 - long // 2, 36 + y + long // 3, 40 + long // 2, 54 + y - long // 3), fill=green)
+        d.ellipse((20, 43 + y, 36, 54 + y - long // 3), fill=(220, 250, 170))
+        for x in (17, 31):
+            d.ellipse((x, 30 + y, x + 8, 38 + y), fill=green)
+            d.ellipse((x + 1, 31 + y, x + 6, 36 + y), fill=WHITE)
+            d.rectangle((x + 4, 32 + y, x + 5, 34 + y), fill=PLUM)
+        if air:
+            d.chord((23, 37 + y, 34, 46 + y), 0, 180, fill=(200, 70, 90))
+        else:
+            d.arc((20, 34 + y, 36, 44 + y), 15, 165, fill=PLUM)
+            d.ellipse((11, 48, 21, 54), fill=dark)
+            d.ellipse((34, 48, 44, 54), fill=dark)
+        fx, fy = 54 + 5 * math.sin(turn * 2), 26 + 7 * math.cos(turn)
+        d.line((fx - 3, fy, fx + 2, fy), fill=CORAL)
+        d.rectangle((fx - 1, fy - (3 if i // 2 % 2 else -1), fx, fy + (0 if i // 2 % 2 else 3)), fill=WHITE)
     return animate(gradient((30, 30, 90), (80, 80, 160)), paint)
 
 
@@ -2202,43 +2319,50 @@ def fun_train(w):
 
 
 def fun_dragon(w):
+    """Out for a flight over the kingdom, with a burst of fire on the way."""
     def paint(im, d, i, turn):
-        d.rectangle((0, 54, 63, 63), fill=(110, 90, 150))
-        for x in (44, 51, 58):
-            d.rectangle((x, 20, x + 3, 24), fill=(150, 130, 190))
-        d.rectangle((44, 24, 63, 54), fill=(150, 130, 190))
-        d.rounded_rectangle((51, 32, 57, 42), 3, fill=SUN)
-        d.line((54, 20, 54, 9), fill=PLUM)
-        d.polygon([(54, 9), (45 - round(math.sin(turn * 2)), 12), (54, 15)], fill=CORAL)
+        go = i / FRAMES * 64
+        for x in (0, 64):
+            cloud(d, x + 6 - go, 10, 1, CREAM)
+            cloud(d, x + 40 - go, 22, .8, (255, 220, 235))
+        far, near = Image.new("RGBA", (64, 64)), Image.new("RGBA", (64, 64))
+        f, n = ImageDraw.Draw(far), ImageDraw.Draw(near)
+        f.rectangle((34, 38, 56, 63), fill=(150, 130, 190))
+        for x, top in ((32, 32), (42, 26), (53, 32)):
+            f.rectangle((x, top, x + 6, 63), fill=(170, 150, 210))
+            f.polygon([(x - 1, top), (x + 3, top - 8), (x + 7, top)], fill=CORAL)
+            f.rectangle((x + 2, top + 5, x + 4, top + 8), fill=SUN)
+        for x in (4, 14, 24, 60):
+            n.polygon([(x, 44), (x - 6, 60), (x + 6, 60)], fill=(40, 120, 110))
+        n.rectangle((0, 58, 63, 63), fill=(60, 150, 120))
+        roll(im, far, go)
+        roll(im, near, go)
         g, belly = (110, 210, 130), (250, 240, 170)
-        bob = round(math.sin(turn))
-        flap = round(5 * math.sin(turn * 2))
-        d.polygon([(15, 36 + bob), (3, 22 - flap), (9, 36 + bob)], fill=(255, 150, 90))
-        d.line([(9, 52), (3, 50), (1, 43 + bob)], fill=g, width=3)
-        d.ellipse((6, 32 + bob, 26, 56), fill=g)
-        d.ellipse((13, 38 + bob, 25, 56), fill=belly)
-        d.ellipse((12, 19 + bob, 31, 35 + bob), fill=g)
-        d.ellipse((23, 25 + bob, 34, 34 + bob), fill=g)
-        for x in (14, 20):
-            d.polygon([(x, 21 + bob), (x + 1, 15 + bob), (x + 4, 20 + bob)], fill=SUN)
-        d.rectangle((23, 23 + bob, 25, 26 + bob), fill=WHITE)
-        d.point((25, 25 + bob), fill=PLUM)
-        d.point((32, 27 + bob), fill=PLUM)
-        d.line((27, 32 + bob, 33, 32 + bob), fill=PLUM)
-        d.ellipse((10, 53, 18, 57), fill=g)
-        d.ellipse((20, 53, 28, 57), fill=g)
-        d.line((63, 38, 46, 31), fill=(150, 100, 70))  # someone in the tower wants a toasted marshmallow
-        toast = max(0, min(1, (i - 12) / 10))
-        d.rounded_rectangle((42, 27, 47, 32), 1, fill=mix(WHITE, (200, 130, 70), toast if i < 27 else 0))
-        if 10 <= i < 23:
-            size = math.sin((i - 10) / 13 * math.pi)
-            for n in range(7):
-                q = ((i / 6 + n / 7) % 1)
-                r = (1 + q * 3) * size
-                fx, fy = 35 + q * 9, 30 + bob * (1 - q) + math.sin(n * 2 + i) * q * 2
+        y = 32 + round(5 * math.sin(turn))
+        beat = math.sin(turn * 2 + .8)
+        wing = lambda x, c: d.polygon([(x, y - 2), (x - 10, y - 2 - 20 * beat), (x - 16, y - 15 * beat), (x - 13, y - 5 * beat), (x - 11, y + 1)], fill=c)
+        wing(27, (220, 110, 70))
+        d.line([(12, y + 2), (6, y + 3 * math.sin(turn * 2)), (1, y + 6 * math.sin(turn * 2 + 1))], fill=g, width=3)
+        d.ellipse((9, y - 5, 31, y + 8), fill=g)
+        d.ellipse((14, y + 1, 29, y + 8), fill=belly)
+        for x in (15, 24):
+            d.line((x, y + 7, x - 3, y + 10), fill=g, width=2)
+        d.line((28, y, 35, y - 6), fill=g, width=6)
+        d.ellipse((30, y - 14, 43, y - 3), fill=g)
+        d.ellipse((37, y - 10, 47, y - 3), fill=g)
+        for x in (31, 35):
+            d.polygon([(x, y - 12), (x - 2, y - 18), (x + 3, y - 13)], fill=SUN)
+        d.rectangle((38, y - 12, 40, y - 9), fill=WHITE)
+        d.point((40, y - 10), fill=PLUM)
+        d.point((45, y - 8), fill=PLUM)
+        wing(24, (255, 150, 90))
+        if 9 <= i < 24:
+            size = math.sin((i - 8) / 16 * math.pi)
+            for n in range(8):
+                q = (i / 6 + n / 8) % 1
+                r = (1 + q * 6) * size
+                fx, fy = 48 + q * 12, y - 5 + math.sin(n * 2 + i) * q * 3
                 d.ellipse((fx - r, fy - r, fx + r, fy + r), fill=(SUN, (255, 160, 60), CORAL)[n % 3])
-        elif i >= 23:
-            heart(d, 36, 22 - (i - 23), CORAL)
     return animate(gradient((140, 110, 230), (255, 170, 190)), paint)
 
 
@@ -2361,49 +2485,58 @@ def fun_barcelona_city(w):
         d.point((x - 1, top - 1), fill=tip)
         d.point((x + 1, top - 1), fill=tip)
 
+    skyline = Image.new("RGBA", (64, 64))
+    s = ImageDraw.Draw(skyline)
+    for x, h, c in ((0, 9, (190, 90, 120)), (36, 7, (170, 80, 120)), (43, 11, (200, 100, 120)), (52, 8, (180, 84, 124))):
+        s.rectangle((x, 46 - h, x + 8, 46), fill=c)
+        for y in range(48 - h, 45, 3):
+            s.point((x + 2, y), fill=SUN)
+            s.point((x + 5, y), fill=SUN)
+    stone = (196, 132, 108)
+    for x, top, wide, k in ((11, 18, 3, 0), (31, 18, 3, 0), (16, 12, 3, .12), (26, 12, 3, .12), (21, 5, 4, .24)):
+        spire(s, x, top, wide, mix(stone, WHITE, k), GOLD)
+    s.pieslice((17, 37, 25, 53), 180, 360, fill=PLUM)
+    s.ellipse((20, 33, 22, 35), fill=AQUA)
+    s.line((60, 30, 60, 46), fill=PLUM)
+
     def paint(im, d, i, turn):
-        d.ellipse((40, 14, 60, 34), fill=(255, 236, 150))
-        for x in (-60, 0, 60):
-            cloud(d, x + i * 2 + 8, 9, .8, (255, 190, 170))
+        go = i / FRAMES
+        d.ellipse((38, 12, 58, 32), fill=(255, 236, 150))
+        for x in (0, 64):
+            cloud(d, x + 14 - go * 64, 9, .9, (255, 200, 180))
         d.rectangle((0, 38, 63, 46), fill=(60, 120, 190))
-        for n in range(4):
-            wx = round(2 * math.sin(turn + n * 2))
-            d.line((46 + wx, 39 + n * 2, 54 + wx, 39 + n * 2), fill=(255, 214, 140))
-        for x, h, c in ((0, 9, (190, 90, 120)), (36, 7, (170, 80, 120)), (43, 11, (200, 100, 120)), (52, 8, (180, 84, 124))):
-            d.rectangle((x, 46 - h, x + 8, 46), fill=c)
-            for y in range(48 - h, 45, 3):
-                d.point((x + 2, y), fill=SUN)
-                d.point((x + 5, y), fill=SUN)
-        stone = (196, 132, 108)
-        for x, top, wide, k in ((11, 18, 3, 0), (31, 18, 3, 0), (16, 12, 3, .12), (26, 12, 3, .12), (21, 5, 4, .24)):
-            spire(d, x, top, wide, mix(stone, WHITE, k), GOLD)
-        d.pieslice((17, 37, 25, 53), 180, 360, fill=PLUM)
-        d.ellipse((20, 33, 22, 35), fill=mix(AQUA, SUN, .5 + .5 * math.sin(turn)))
+        roll(im, skyline, go * 64)
+        for q in range(8):  # club colours on the terrace
+            y = 30 + round(math.sin(turn * 2 + q * .7))
+            x = (59 - q - round(go * 64)) % 64
+            d.line((x, y, x, y + 5), fill=(BLAU, GRANA)[q // 2 % 2])
         d.rectangle((0, 46, 63, 63), fill=(240, 226, 210))
-        for x in range(0, 64, 4):  # broken-tile bench
-            d.rectangle((x, 47 + (x // 4) % 2, x + 2, 49), fill=POP[(x * 3 // 4) % 5])
-        # The lizard
-        sway = math.sin(turn)
+        for n in range(17):  # broken-tile bench
+            x = n * 4 - round(go * 80) % 20 % 4
+            tile = n + round(go * 80) // 4
+            d.rectangle((x, 46, x + 2, 50), fill=POP[tile * 3 % 5])
+        for n in range(4):
+            x = (n * 16 - round(go * 64)) % 64
+            d.line((x, 51, x - 6, 63), fill=(206, 184, 168))
+        # The lizard, late for something
+        sway = 1.5 * math.sin(turn * 2)
         for q in range(16):
-            y = 57 + 2.4 * math.sin(q / 3 + turn)
+            y = 57 + 4 * math.sin(q / 3 + turn * 2)
             half = .4 + q * .13
-            d.line((6 + q, y - half, 6 + q, y + half), fill=(AQUA, SUN, BLAU)[q // 2 % 3])
-        d.ellipse((20, 52, 44, 62), fill=AQUA)
+            d.line((3 + q, y - half, 3 + q, y + half), fill=(AQUA, SUN, BLAU)[q // 2 % 3])
+        step = 1 if i * 4 // FRAMES % 2 else -1
+        for x, way in ((22, step), (37, -step)):
+            d.line((x, 59, x + 5 * way, 63), fill=(30, 140, 170), width=3)
+            d.line((x + 4, 59, x + 4 - 5 * way, 63), fill=(50, 180, 200), width=3)
+        d.ellipse((17, 51, 43, 61), fill=AQUA)
         for n in range(16):
-            x, y = 23 + (n * 7) % 19, 53 + (n * 5) % 7
-            d.point((x, y), fill=(SUN, CORAL, BLAU, WHITE)[(n + i // 8) % 4])
-        d.ellipse((41, 50 + sway, 54, 59 + sway), fill=(50, 180, 200))
-        d.rectangle((49, 52 + sway, 50, 53 + sway), fill=WHITE)
-        d.point((50, 53 + sway), fill=PLUM)
-        d.arc((44, 52 + sway, 53, 58 + sway), 20, 90, fill=PLUM)
-        for x in (24, 38):
-            d.line((x, 60, x - 2, 63), fill=(50, 180, 200), width=2)
-        if i % 15 in (6, 7, 8):
-            d.line((54, 56 + sway, 58, 55 + sway), fill=CORAL)
-        d.line((60, 36, 60, 47), fill=PLUM)  # club colours on the terrace
-        for q in range(8):
-            y = 36 + round(math.sin(turn * 2 + q * .7))
-            d.line((59 - q, y, 59 - q, y + 5), fill=(BLAU, GRANA)[q // 2 % 2])
+            d.rectangle((20 + (n * 7) % 19, 53 + (n * 5) % 7, 21 + (n * 7) % 19, 53 + (n * 5) % 7), fill=(SUN, CORAL, BLAU, WHITE)[(n + i * 4 // FRAMES) % 4])
+        d.ellipse((40, 48 + sway, 54, 58 + sway), fill=(50, 180, 200))
+        d.rectangle((48, 50 + sway, 50, 52 + sway), fill=WHITE)
+        d.point((50, 52 + sway), fill=PLUM)
+        d.arc((43, 50 + sway, 53, 57 + sway), 20, 90, fill=PLUM)
+        if i * 4 // FRAMES % 2:
+            d.line((54, 55 + sway, 60, 53 + sway), fill=CORAL, width=2)
     return animate(gradient((90, 80, 190), (255, 130, 130), (255, 200, 130)), paint)
 
 
@@ -2433,37 +2566,44 @@ def swing_at(i, hit):
 
 
 def fun_tennis(w):
+    """The camera follows the ball."""
+    rnd = random.Random(8)
+    faces = [rnd.choice(((255, 214, 176), (198, 134, 92), (140, 88, 60), (240, 186, 140))) for _ in range(200)]
+    shirts = [rnd.choice((CORAL, SUN, AQUA, BUBBLE, CREAM)) for _ in range(200)]
+    sky = gradient((90, 190, 250), (200, 238, 255)).resize((104, 64))
+
     def paint(im, d, i, turn):
-        rnd = random.Random(8)
-        d.rectangle((0, 12, 63, 27), fill=(40, 90, 80))
-        for y in range(13, 26, 3):
-            for x in range(1, 64, 3):
-                turnhead = 1 if (i % 30) < 15 else 0  # the crowd follows the ball
-                d.rectangle((x, y, x + 1, y + 1), fill=rnd.choice(((255, 214, 176), (198, 134, 92), (140, 88, 60), (240, 186, 140))))
-                d.point((x + turnhead, y), fill=PLUM)
-        d.rectangle((0, 27, 63, 33), fill=(26, 70, 70))
-        write(d, "40", 5, 28, SUN)
-        write(d, "LOVE", 44, 28, SUN)
-        d.rectangle((0, 34, 63, 63), fill=(214, 108, 66))
-        d.polygon([(6, 40), (57, 40), (63, 60), (0, 60)], fill=(232, 128, 80))
-        d.line((6, 40, 57, 40), fill=WHITE)
-        d.line((0, 60, 63, 60), fill=WHITE)
-        d.line((6, 40, 0, 60), fill=WHITE)
-        d.line((57, 40, 63, 60), fill=WHITE)
-        step = round(math.sin(turn * 2))
-        racket_player(d, 9 + step, 55, 1, AQUA, (226, 160, 116), swing_at(i, 0), (70, 40, 40))
-        racket_player(d, 53 - step, 55, -1, BUBBLE, (140, 88, 60), swing_at(i, 15), (40, 26, 40))
-        for y in range(43, 57):
-            for x in (31, 32):
-                d.point((x, y), fill=WHITE if y < 45 else (90, 80, 100) if (x + y) % 2 else (200, 190, 200))
+        wide = sky.copy()
+        c = ImageDraw.Draw(wide)
         t = (i % 15) / 15
         out = i < 15
-        x = 17 + 29 * t if out else 46 - 29 * t
-        y = 43 - 15 * math.sin(math.pi * min(1, t / .72)) + 13 * min(1, t / .72) if t < .72 else 56 - 13 * math.sin((t - .72) / .28 * math.pi / 2)
-        d.line((x - 1, 57, x + 1, 57), fill=(170, 80, 50))
-        d.rectangle((x - 1, y - 1, x + 1, y + 1), fill=(220, 255, 70))
-        d.point((x - (2 if out else -2), y), fill=(240, 250, 170))
-    return animate(gradient((90, 190, 250), (200, 238, 255)), paint)
+        x = 24 + 55 * t if out else 80 - 55 * t
+        look = max(0, min(40, x - 32))
+        c.rectangle((0, 10, 103, 27), fill=(40, 90, 80))
+        for n in range(78):  # the crowd does the wave
+            fx, row = n % 26 * 4, n // 26
+            up = 3 if (fx / 104 - i / FRAMES) % 1 < .25 else 0
+            c.rectangle((fx, 16 + row * 5 - up, fx + 2, 19 + row * 5 - up), fill=shirts[n])
+            c.rectangle((fx, 13 + row * 5 - up, fx + 2, 15 + row * 5 - up), fill=faces[n])
+        c.rectangle((0, 27, 103, 34), fill=(26, 70, 70))
+        c.rectangle((0, 35, 103, 63), fill=(214, 108, 66))
+        c.polygon([(12, 40), (91, 40), (100, 60), (3, 60)], fill=(240, 140, 90), outline=WHITE)
+        c.line((30, 40, 24, 60), fill=WHITE)
+        c.line((73, 40, 79, 60), fill=WHITE)
+        run = round(6 * math.sin(turn))
+        racket_player(c, 18 + run, 56, 1, AQUA, (226, 160, 116), swing_at(i, 0), (70, 40, 40))
+        racket_player(c, 85 + run, 56, -1, BUBBLE, (140, 88, 60), swing_at(i, 15), (40, 26, 40))
+        for y in range(42, 60):
+            for nx in range(51, 54):
+                c.point((nx, y), fill=WHITE if y < 44 else (90, 80, 100) if (nx + y) % 2 else (200, 190, 200))
+        y = 43 - 17 * math.sin(math.pi * min(1, t / .72)) + 13 * min(1, t / .72) if t < .72 else 56 - 13 * math.sin((t - .72) / .28 * math.pi / 2)
+        c.line((x - 1, 58, x + 2, 58), fill=(170, 80, 50))
+        c.line((x - (7 if out else -7), y + 1, x, y), fill=(250, 220, 150))
+        c.ellipse((x - 2, y - 2, x + 2, y + 2), fill=(220, 255, 70))
+        im.paste(wide.crop((round(look), 0, round(look) + 64, 64)), (0, 0))
+        write(d, "40", 5, 29, SUN)
+        write(d, "LOVE", 44, 29, SUN)
+    return animate(blank()[0], paint)
 
 
 def fun_badminton(w):
@@ -3809,39 +3949,36 @@ def fun_make_bed(w):
 
 
 def fun_breakfast_pets(w):
+    """Two very hungry friends and a bag that is raining breakfast."""
     def paint(im, d, i, turn):
         for y in range(0, 44, 8):
             d.rectangle((0, y, 63, y + 6), fill=(170, 230, 200))
         d.rectangle((0, 44, 63, 54), fill=(250, 214, 160))
         for x in range(0, 64, 8):
             d.rectangle((x, 44 + x // 8 % 2 * 5, x + 7, 48 + x // 8 % 2 * 5), fill=(240, 196, 140))
-        eating = i >= 12
-        nod = i // 2 % 2 if eating else 0
-        dog(d, 24, 53, i)
-        d.rectangle((40, 47, 50, 52), fill=CORAL)
-        d.polygon([(38, 53), (52, 53), (50, 46), (40, 46)], fill=CORAL)
-        heart(d, 44, 48, WHITE)
-        for n in range(4 - (i // 8)):
-            d.ellipse((40 + n * 3, 44, 42 + n * 3, 46), fill=(150, 90, 60))
-        fur = (255, 170, 80)
-        d.ellipse((53, 36, 63, 53), fill=fur)
-        d.ellipse((50, 29 + nod * 2, 61, 39 + nod * 2), fill=fur)
-        for x in (51, 57):
-            d.polygon([(x, 31 + nod * 2), (x + 1, 26 + nod * 2), (x + 4, 30 + nod * 2)], fill=fur)
-        for x in (52, 56):
-            d.point((x, 34 + nod * 2), fill=PLUM)
-        if not eating:  # breakfast arrives
-            d.polygon([(38, 4), (54, 8), (50, 19), (36, 14)], fill=AQUA)
-            d.rectangle((41, 8, 48, 12), fill=WHITE)
-            for n in range(8):
-                y = 18 + (n * 9 + i * 4) % 27
-                d.rectangle((41 + n % 4 * 2, y, 42 + n % 4 * 2, y + 1), fill=(150, 90, 60))
-        else:
-            for k in range(2):
-                t = (i / 12 + k / 2) % 1
-                heart(d, (28, 52)[k], round(24 - t * 16), CORAL)
+        up = round(14 * abs(math.sin(turn)))
+        cat = round(14 * abs(math.cos(turn)))
+        dog(d, 22, 54 - up, i)
+        fur, y = (255, 170, 80), -cat
+        d.line([(62, 50 + y), (63, 42 + y)], fill=(226, 130, 50), width=2)
+        d.ellipse((52, 37 + y, 63, 54 + y), fill=fur)
+        d.ellipse((48, 28 + y, 61, 40 + y), fill=fur)
+        for x in (49, 56):
+            d.polygon([(x, 31 + y), (x + 1, 24 + y), (x + 5, 29 + y)], fill=fur)
+        for x in (51, 56):
+            d.rectangle((x, 33 + y, x + 1, 34 + y), fill=PLUM)
+        d.chord((52, 34 + y, 56, 39 + y), 0, 180, fill=CORAL)
+        shake = round(3 * math.sin(turn * 2))
+        d.polygon([(28 + shake, 0), (48 + shake, 0), (45 + shake, 12), (31 + shake, 12)], fill=AQUA)
+        d.rectangle((33 + shake, 3, 43 + shake, 8), fill=WHITE)
+        for n in range(11):
+            y = 12 + (n * 13 + i * 36 // FRAMES * 1) % 36
+            x = 31 + (n * 7) % 15
+            d.rectangle((x, y, x + 2, y + 2), fill=(150, 90, 60))
+        d.polygon([(28, 54), (50, 54), (47, 46), (31, 46)], fill=CORAL)
+        heart(d, 38, 49, WHITE)
         d.rectangle((0, 55, 63, 63), fill=PLUM)
-        centre(d, "BREAKFAST!" if not eating else "NOM NOM NOM", 57, SUN)
+        centre(d, "BREAKFAST!" if i < FRAMES // 2 else "NOM NOM NOM", 57, SUN)
     return animate(blank((150, 214, 184))[0], paint)
 
 
@@ -5884,9 +6021,11 @@ class Pixoo:
     # restarts itself when it is rushed. So it gets stills, with a rest after each. Long loops
     # made it restart, so there are only short ones, and only if the host asks.
     # Every restart makes the wall more careful for the next two hours: longer rests and less light, as light is power.
+    # Moving scenes take a break as well: 20 minutes after one restart, the whole two hours after more.
     LOOP, NEXT, CAREFUL, LISTEN = 4, 20, 7200, 5
     REST, EVERY, LIGHT = (4, 8, 15, 30), (15, 20, 30, 60), (0.45, 0.30, 0.22, 0.16)
     # While loops are allowed, everything goes slowly: a loop stays five minutes, a still one minute, and neither is sent again meanwhile.
+    BREAK = 1200
     HOLD, PAUSE, SETTLE, QUIET = 300, 60, 10, .035
     MOVING = ("house", "trippy", "fun", "dates", "photos", "art")
     BREATH = 2  # seconds between two commands in a row
@@ -5920,7 +6059,7 @@ class Pixoo:
 
     def health(self):
         return {"up": self.since and time.time() - self.since, "falls": len([1 for at, _ in self.falls if time.time() - at < 86400]),
-                "last": self.falls[-1] if self.falls else None, "care": self.care}
+                "last": self.falls[-1] if self.falls else None, "care": self.care, "still_until": self.resting() if self.cfg["moves"] else 0}
 
     def dim(self, frames, kind):
         """Very bright pictures draw a lot of power, and a weak charger then lets the Pixoo restart."""
@@ -5930,11 +6069,18 @@ class Pixoo:
         self.was = f"{kind} ({len(frames)} pictures, {min(load, most):.0%} light)"
         return frames if load <= most else [f.point(lambda v: round(v * most / load)) for f in frames]
 
+    def resting(self):
+        """When the moving scenes come back after a restart, or 0 if they are not on a break."""
+        if not self.care:
+            return 0
+        back = self.falls[-1][0] + (self.BREAK if self.care == 1 else self.CAREFUL)
+        return back if back > time.time() else 0
+
     def moving(self, kind):
-        return self.cfg["moves"] and kind in self.MOVING and not self.care
+        return self.cfg["moves"] and kind in self.MOVING and not self.resting()
 
     def calm(self):
-        return self.slow and self.cfg["moves"] and not self.care
+        return self.slow and self.cfg["moves"]
 
     def stay(self, kind):
         """The least time a scene needs on the newer model, in seconds."""
@@ -7536,7 +7682,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <div id=app hidden><h1>On the wall now</h1><p id=now role=status></p><img id=im alt="Live board view"><div class=row id=top><button id=skip>Next scene</button><button class=q id=pow1>Turn off</button></div>
 <p id=stay hidden><span id=stayt></span> <button id=back>Back to the mix</button></p>
 <section class=c id=ask hidden><h2>Guests are asking</h2><div id=pend></div></section>
-<div class=pane id=p-scenes><section><h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button><label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label><div id=lp hidden><label class=s><input type=checkbox id=moves>Moving scenes</label><p class=n>Some scenes move, after an hourglass of about 6 seconds. To go easy on the Pixoo, those stay up for 5 minutes and the others for 1 minute. If it restarts, everything stays still for two hours.</p></div></section>
+<div class=pane id=p-scenes><section><h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button><label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label><div id=lp hidden><label class=s><input type=checkbox id=moves>Moving scenes</label><p class=n>Some scenes move, after an hourglass of about 6 seconds. To go easy on the Pixoo, those stay up for 5 minutes and the others for 1 minute. If it restarts, everything stays still for 20 minutes, or for two hours if it happens again.</p><p class=n id=rest hidden></p></div></section>
 <p class=n>Tap <b>Show</b> to keep one scene up. The switch decides if it joins the auto mix.</p><div id=groups></div></div>
 <div class=pane id=p-party hidden><details open><summary>QR codes for guests</summary><p>Tap one to make it bigger or print it.</p><div class=codes><a href="/qr#guest"><img src="/qr/guest.png" alt="Guest page QR code">Guest</a><a href="/qr#host"><img src="/qr/host.png" alt="Host page QR code">Host</a></div><div class=row style="margin-top:14px"><button id=scanb>Show guest code on the wall</button><button id=wfb>Show Wi-Fi code on the wall</button><a class=file id=wfc href="/qr#both">Guest + Wi-Fi card</a></div><p id=wfm role=status style="margin:12px 0 0"></p></details>
 <details><summary>Vote or draw together</summary><p id=gs role=status></p><div class=row id=gb style="margin-bottom:12px"><button id=ge></button><button class=q id=gc>Clear drawing</button><button class=q id=gk>Keep drawing</button></div>
@@ -7575,7 +7721,7 @@ const el=(t,o,...k)=>{const e=Object.assign(document.createElement(t),o);e.appen
 const show=()=>{$('now').textContent=[N[S.view]||'Guest request',S.song&&'Playing '+S.song,...S.errors].filter(Boolean).join('. ');$('im').src='/frame.gif?'+Date.now();
 $('auto').setAttribute('aria-pressed',S.mode==='auto');$('stay').hidden=S.mode==='auto';$('stayt').textContent='Staying on '+N[S.mode];if(![...$('every').options].some(o=>+o.value===S.every))$('every').append(el('option',{value:S.every,textContent:S.every+' seconds'}));if(document.activeElement!==$('every'))$('every').value=S.every;
 for(const d of $('groups').children){let on=0,all=0;for(const w of d.querySelectorAll('.sc')){const k=w.dataset.k,b=w.querySelector('button'),here=S.mode===k;all++;on+=!S.off.includes(k);b.setAttribute('aria-pressed',here);b.textContent=here?'On':'Show';w.querySelector('small').textContent=S.ready.includes(k)||S.off.includes(k)?'':k==='trains'&&!S.can_train?'Needs a free 511 key':WHY[k]||'Nothing to show right now';w.querySelector('input').checked=!S.off.includes(k)}d.querySelector('i').textContent=on+' of '+all+' in the mix'}
-const H=S.health,dur=t=>t<90?'a minute':t<5400?Math.round(t/60)+' minutes':Math.round(t/3600)+' hours';const fam=JSON.stringify([S.family,S.phones]);if($('who').dataset.v!==fam){$('who').dataset.v=fam;$('who').replaceChildren(...S.family.length?S.family.map(n=>{const has=n in S.phones,b=el('button',{textContent:has?'Remove':'This is my phone',ariaLabel:(has?'Remove the phone of ':'This is the phone of ')+n});b.dataset.n=n;b.dataset.on=has?0:1;if(has)b.className='q';return el('div',{className:'sc'},el('div',{},el('b',{textContent:n}),el('small',{textContent:has?S.phones[n]?'Home':'Out':'No phone added'})),b)}):[el('p',{textContent:'First save your names under People and birthdays.'})])}$('px').textContent=!H.up&&!H.falls?'Not connected yet.':(H.up?'Connected for '+dur(H.up)+'. ':'Not answering right now. ')+(H.falls?'It went away '+H.falls+(H.falls>1?' times':' time')+' in the last day. The last time, at '+new Date(H.last[0]*1000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})+', it '+H.last[1]+'.':'No restarts in the last day.')+(H.care?' The wall is taking it slower and dimmer for a while.':'');$('addr').textContent=S.address;$('inside').textContent=S.inside.join(', ')||'nobody yet';
+const H=S.health,dur=t=>t<90?'a minute':t<5400?Math.round(t/60)+' minutes':Math.round(t/3600)+' hours';const fam=JSON.stringify([S.family,S.phones]);if($('who').dataset.v!==fam){$('who').dataset.v=fam;$('who').replaceChildren(...S.family.length?S.family.map(n=>{const has=n in S.phones,b=el('button',{textContent:has?'Remove':'This is my phone',ariaLabel:(has?'Remove the phone of ':'This is the phone of ')+n});b.dataset.n=n;b.dataset.on=has?0:1;if(has)b.className='q';return el('div',{className:'sc'},el('div',{},el('b',{textContent:n}),el('small',{textContent:has?S.phones[n]?'Home':'Out':'No phone added'})),b)}):[el('p',{textContent:'First save your names under People and birthdays.'})])}$('rest').hidden=!H.still_until;$('rest').textContent='The Pixoo restarted or lost Wi-Fi, so everything is still for now. Moving scenes come back at '+new Date(H.still_until*1000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})+'.';$('px').textContent=!H.up&&!H.falls?'Not connected yet.':(H.up?'Connected for '+dur(H.up)+'. ':'Not answering right now. ')+(H.falls?'It went away '+H.falls+(H.falls>1?' times':' time')+' in the last day. The last time, at '+new Date(H.last[0]*1000).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})+', it '+H.last[1]+'.':'No restarts in the last day.')+(H.care?' The wall is taking it slower and dimmer for a while.':'');$('addr').textContent=S.address;$('inside').textContent=S.inside.join(', ')||'nobody yet';
 const ids=S.pending.map(p=>p.id).join();if(ids!==had){had=ids;$('ask').hidden=!ids;$('pend').replaceChildren(...S.pending.map(p=>{const box=el('div',{style:'margin-bottom:16px'},el('p',{textContent:p.text?p.name+': '+p.text:'From '+p.name}));
 if(p.image){const c=el('canvas',{width:96,height:96,style:'width:192px;margin-bottom:10px'}),g=c.getContext('2d'),d=g.createImageData(96,96),b=atob(p.image);for(let i=0,j=0;i<b.length;i+=3){d.data[j++]=b.charCodeAt(i);d.data[j++]=b.charCodeAt(i+1);d.data[j++]=b.charCodeAt(i+2);d.data[j++]=255}g.putImageData(d,0,0);box.append(c)}
 const ok=v=>()=>call('/review',{id:p.id,ok:v}).then(tick);box.append(el('div',{className:'row'},el('button',{textContent:'Put it up',onclick:ok(true)}),el('button',{textContent:'No thanks',className:'q',onclick:ok(false)})));return box}))}

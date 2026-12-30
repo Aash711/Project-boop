@@ -508,7 +508,7 @@ class T(unittest.TestCase):
     def test_slow_stay(s):
         b=s.b; b.cfg["every"]=20; b.start("trippy"); s.assertLess(b.until-time.time(),21); s.assertFalse(b.status()["slow"]); b.pixoo.slow=True; b.cfg["every"]=15; b.start("trippy"); s.assertTrue(14<b.until-time.time()<16)
         s.assertFalse(b.status()["moves"]); b.change({"moves":True}); s.assertTrue(b.status()["moves"] and b.status()["slow"]); b.start("trippy"); s.assertGreater(b.until-time.time(),298); b.start("clock"); s.assertTrue(58<b.until-time.time()<61); b.change({"every":3}); s.assertEqual(b.cfg["every"],15); b.change({"every":120}); s.assertEqual(b.status()["every"],120)
-        b.pixoo.falls=[(time.time(),"restarted")]*2; b.cfg["every"]=15; b.start("trippy"); s.assertTrue(29<b.until-time.time()<31)  # calmer for a while after restarts, and no loops
+        b.pixoo.falls=[(time.time(),"restarted")]*2; b.cfg["every"]=15; b.start("trippy"); s.assertTrue(59<b.until-time.time()<61)  # stills for a while after restarts
     def test_one_scene(s):
         """A scene picked by hand stays, and is not sent over and over."""
         b=s.b; now=[time.time()]; p=b.pixoo; p.slow=True; n=[]
@@ -566,7 +566,7 @@ class T(unittest.TestCase):
         with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch("builtins.print") as said:
             s.assertTrue(x.show([white],("a",))); s.assertAlmostEqual(shine(),.45,2); now[0]+=30; x.show([dark],("b",)); s.assertEqual(base64.b64decode(sent[-1]["PicData"]),dark.tobytes())
             x.since=now[0]-600; x.fell(ConnectionResetError()); s.assertEqual((x.care,x.health()["falls"],x.health()["last"][1]),(1,1,"restarted")); s.assertFalse(x.moving("house")); s.assertIn("after 10 min and",said.call_args[0][0]); s.assertIn("after b (1 pictures",said.call_args[0][0])
-            now[0]+=9; x.show([white],("c",)); s.assertAlmostEqual(shine(),.30,2)
+            now[0]+=11; x.show([white],("c",)); s.assertAlmostEqual(shine(),.30,2)
             for e in (urllib.error.URLError(ConnectionRefusedError()),urllib.error.URLError(OSError(113,"No route")),TimeoutError()): x.since=now[0]; x.fell(e)
             s.assertEqual([w for _,w in x.falls],["restarted","restarted","dropped off the Wi-Fi","dropped off the Wi-Fi"]); s.assertEqual((x.care,x.stay("clock")),(3,60)); json.dumps(x.health())
             now[0]+=7300; s.assertEqual((x.care,x.health()["falls"]),(0,4)); now[0]+=86400; s.assertEqual(x.health()["falls"],0)
@@ -598,6 +598,17 @@ class T(unittest.TestCase):
         with s.assertRaises(ValueError): b.show_wifi()
         c=lambda n,p:B.wifi_text({"wifi_name":n,"wifi_password":p}); s.assertEqual(c("Home","a;b\\c:d,e\"f"),'WIFI:T:WPA;S:Home;P:a\\;b\\\\c\\:d\\,e\\"f;;'); s.assertEqual((c("Open",""),c("","x")),("WIFI:T:nopass;S:Open;;",""))
         b.cfg.update(wifi_name="Home Net",wifi_password="sup3r-secret"); b.until=0; b.show_wifi(); s.assertEqual(b.view(),"wifi"); s.assertEqual(len(b.frames()),1); s.assertNotIn("sup3r",json.dumps(b.status())); B.scene_wifi(c("x"*20,"y"*50))
+    def test_break(s):
+        """One restart stops the moving scenes for 20 minutes, a second one for two hours, and the page can say until when."""
+        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); x.slow=True; now=[1e9]
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.LOG,"say"):
+            s.assertEqual((x.moving("fun"),x.health()["still_until"]),(True,0)); x.fell(ConnectionResetError()); s.assertEqual((x.moving("trippy"),x.health()["still_until"]),(False,1e9+1200)); s.assertEqual(x.stay("fun"),60)
+            now[0]+=1201; s.assertTrue(x.moving("trippy")); s.assertEqual((x.care,x.stay("fun")),(1,300)); x.fell(ConnectionResetError())
+            now[0]=1e9+1300; s.assertFalse(x.moving("fun")); s.assertEqual(x.resting(),1e9+1201+7200); x.cfg["moves"]=False; s.assertEqual(x.health()["still_until"],0)
+    def test_new_scenes(s):
+        """Every fun scene draws in all weathers, by day and by night."""
+        for f in B.FUN:
+            for sky,night in (("snow",True),("clear",False)): s.assertEqual({i.size for i in f({**B.Weather({**B.SETTINGS}).now(),"sky":sky,"night":night})},{(64,64)},f)
     def test_no_rush(s):
         """No command right after a picture, and no picture at all when the wall is switched on at night."""
         x=B.Pixoo({"animate":True,"moves":False,"pixoo":"h"}); x.slow,x.lit,x.level=True,True,80; now=[1e9]; sent=[]; x.command=lambda **k:sent.append(k["Command"])
