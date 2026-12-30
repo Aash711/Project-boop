@@ -487,7 +487,7 @@ class T(unittest.TestCase):
         t=[threading.Thread(target=look) for _ in range(8)]; [x.start() for x in t]; [x.join() for x in t]; s.assertEqual(bad,[])
     def test_slow_stay(s):
         b=s.b; b.cfg["every"]=20; b.start("trippy"); s.assertLess(b.until-time.time(),21); s.assertFalse(b.status()["slow"]); b.pixoo.slow=True; b.cfg["every"]=15; b.start("trippy"); s.assertTrue(14<b.until-time.time()<16)
-        s.assertFalse(b.status()["moves"]); b.change({"moves":True}); s.assertTrue(b.status()["moves"] and b.status()["slow"]); b.start("trippy"); s.assertGreater(b.until-time.time(),58); b.change({"every":3}); s.assertEqual(b.cfg["every"],15); b.change({"every":120}); s.assertEqual(b.status()["every"],120)
+        s.assertFalse(b.status()["moves"]); b.change({"moves":True}); s.assertTrue(b.status()["moves"] and b.status()["slow"]); b.start("trippy"); s.assertGreater(b.until-time.time(),298); b.start("clock"); s.assertTrue(58<b.until-time.time()<61); b.change({"every":3}); s.assertEqual(b.cfg["every"],15); b.change({"every":120}); s.assertEqual(b.status()["every"],120)
         b.pixoo.falls=[(time.time(),"restarted")]*2; b.cfg["every"]=15; b.start("trippy"); s.assertTrue(29<b.until-time.time()<31)  # calmer for a while after restarts, and no loops
     def test_one_scene(s):
         """A scene picked by hand stays, and is not sent over and over."""
@@ -732,15 +732,16 @@ class P(unittest.TestCase):
         for _ in range(90): now[0]+=1; s.assertFalse(x.show(same,("qr",)))
         x.show(c,("spin",1)); s.assertEqual(sent()[-1][2],29); got.clear(); now[0]+=20
         x.cfg["loops"]=True; s.assertFalse(x.moving("house"))  # an older setting does not switch it on
-        x.cfg["moves"]=True; s.assertEqual((x.stay("house"),x.stay("clock")),(60,15)); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(4,750)]*4)
+        x.cfg["moves"]=True; s.assertEqual((x.stay("house"),x.stay("clock")),(300,60)); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(4,750)]*4)
         now[0]+=200
         code[0]=1; got.clear()
         with mock.patch.object(B.time,"sleep") as nap,s.assertRaises(RuntimeError): x.show(c,("sky",))
         s.assertEqual((len(got),[k.args[0] for k in nap.call_args_list]),(3,[1,2])); got.clear()
         with mock.patch.object(B.time,"sleep",lambda t:code.__setitem__(0,0)): s.assertTrue(x.show(c,("sky",)))  # refused once, then fine
         s.assertEqual([k["Command"][5:] for k in got],["ResetHttpGifId","ResetHttpGifId","SendHttpGif"]); now[0]+=9; code[0]=1
+        now[0]+=20
         with mock.patch.object(B.time,"sleep"),s.assertRaises(RuntimeError): x.show(c[4:],("sky2",))
-        code[0]=0; s.assertTrue(x.show(c[4:],("sky2",))); now[0]+=9; x.cfg["pixoo"]="127.0.0.2"
+        code[0]=0; s.assertTrue(x.show(c[4:],("sky2",))); now[0]+=20; x.cfg["pixoo"]="127.0.0.2"
         with mock.patch.object(B,"post_whole",side_effect=urllib.error.URLError(ConnectionRefusedError(111,"refused"))),s.assertRaises(urllib.error.URLError): x.show(c[8:],("x",))
         s.assertTrue(x.slow)
         s.assertIsNone(x.door)

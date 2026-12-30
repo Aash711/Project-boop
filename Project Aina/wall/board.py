@@ -5663,6 +5663,8 @@ class Pixoo:
     # Every restart makes the wall more careful for the next two hours: longer rests and less light, as light is power.
     LOOP, NEXT, CAREFUL, LISTEN = 4, 20, 7200, 5
     REST, EVERY, LIGHT = (4, 8, 15, 30), (15, 20, 30, 60), (0.45, 0.30, 0.22, 0.16)
+    # While loops are allowed, everything goes slowly: a loop stays five minutes, a still one minute, and neither is sent again meanwhile.
+    HOLD, PAUSE, SETTLE = 300, 60, 10
     MOVING = ("house", "trippy", "fun", "dates", "photos", "art")
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
@@ -5705,9 +5707,14 @@ class Pixoo:
     def moving(self, kind):
         return self.cfg["moves"] and kind in self.MOVING and not self.care
 
+    def calm(self):
+        return self.slow and self.cfg["moves"] and not self.care
+
     def stay(self, kind):
         """The least time a scene needs on the newer model, in seconds."""
-        return (60 if self.moving(kind) else self.EVERY[self.care]) if self.slow else 0
+        if not self.slow:
+            return 0
+        return self.HOLD if self.moving(kind) else max(self.PAUSE if self.calm() else 0, self.EVERY[self.care])
 
     def command(self, **body):
         """The newer model now and then refuses a command or hangs up for no reason, so ask it again calmly."""
@@ -5785,14 +5792,14 @@ class Pixoo:
         """For the newer model: one still, then another moment of the same scene now and then."""
         now, fresh = time.time(), scene != self.scene
         age = now - self.sent_at
-        if age < self.REST[self.care]:
+        if age < max(self.REST[self.care], self.SETTLE if self.calm() else 0):
             return False
         if self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"]:
             raw = hashlib.sha256(b"".join(f.tobytes() for f in frames)).digest()
             if fresh and raw == self.sent and age < 900:
                 self.scene = scene
                 return False
-            if not (fresh or (raw != self.sent and age >= (120 if scene[0] == "art" else 240)) or age >= 900):
+            if not (fresh or (raw != self.sent and age >= self.HOLD) or age >= 900):
                 return False
             count = min(self.LOOP, len(frames))
             some = [frames[n * len(frames) // count] for n in range(count)]
@@ -5802,7 +5809,7 @@ class Pixoo:
             at = 1 if scene[0] == "spin" else self.MOMENTS[turn % len(self.MOMENTS)]  # a wheel has to end on the winner
             still = frames[min(len(frames) - 1, int(len(frames) * at))]
             raw = hashlib.sha256(still.tobytes()).digest()
-            pause, same = max(10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care]), raw == self.sent
+            pause, same = max(self.PAUSE if self.calm() else 10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care]), raw == self.sent
             if fresh and same and age < 180:  # it is up already
                 self.scene, self.turn = scene, 0
                 return False
@@ -6209,7 +6216,7 @@ class Board:
             if song and song != self.song and "art" not in self.cfg["off"]:
                 self.song = song
                 self.tally("artists", plain(self.spotify.track["artist"]))
-                return self.start("art", max(30, self.cfg["every"]))
+                return self.start("art", max(30, self.cfg["every"], self.pixoo.stay("art")))
             self.song = song
             near = self.flights.near[0] if self.flights.near and now - self.flights.near_at < 60 else None
             if near and near["d"] < 6 and now - self.overhead_at > 900 and "sky" not in self.cfg["off"]:
@@ -7278,7 +7285,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <div id=app hidden><h1>On the wall now</h1><p id=now role=status></p><img id=im alt="Live board view"><div class=row id=top><button id=skip>Next scene</button><button class=q id=pow1>Turn off</button></div>
 <p id=stay hidden><span id=stayt></span> <button id=back>Back to the mix</button></p>
 <section class=c id=ask hidden><h2>Guests are asking</h2><div id=pend></div></section>
-<div class=pane id=p-scenes><section><h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button><label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label><div id=lp hidden><label class=s><input type=checkbox id=moves>Moving scenes</label><p class=n>Some scenes move, after an hourglass of about 6 seconds. If the Pixoo restarts, they stay still for two hours.</p></div></section>
+<div class=pane id=p-scenes><section><h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button><label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label><div id=lp hidden><label class=s><input type=checkbox id=moves>Moving scenes</label><p class=n>Some scenes move, after an hourglass of about 6 seconds. To go easy on the Pixoo, those stay up for 5 minutes and the others for 1 minute. If it restarts, everything stays still for two hours.</p></div></section>
 <p class=n>Tap <b>Show</b> to keep one scene up. The switch decides if it joins the auto mix.</p><div id=groups></div></div>
 <div class=pane id=p-party hidden><details open><summary>QR codes for guests</summary><p>Tap one to make it bigger or print it.</p><div class=codes><a href="/qr#guest"><img src="/qr/guest.png" alt="Guest page QR code">Guest</a><a href="/qr#host"><img src="/qr/host.png" alt="Host page QR code">Host</a></div><div class=row style="margin-top:14px"><button id=scanb>Show guest code on the wall</button><button id=wfb>Show Wi-Fi code on the wall</button><a class=file id=wfc href="/qr#both">Guest + Wi-Fi card</a></div><p id=wfm role=status style="margin:12px 0 0"></p></details>
 <details><summary>Vote or draw together</summary><p id=gs role=status></p><div class=row id=gb style="margin-bottom:12px"><button id=ge></button><button class=q id=gc>Clear drawing</button><button class=q id=gk>Keep drawing</button></div>
