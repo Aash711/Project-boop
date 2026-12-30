@@ -1356,32 +1356,50 @@ def fun_beach_dog(w):
 
 
 def fun_kite(w):
+    """Running with a kite: legs going, hills rolling by, and the kite looping all over the sky."""
     def paint(im, d, i, turn):
-        for x in (-60, 0, 60):
-            cloud(d, x + i * 2 + 8, 12, 1, WHITE)
-            cloud(d, x + i * 2 + 40, 27, .7, (226, 246, 255))
-        d.ellipse((-24, 46, 60, 90), fill=(110, 214, 130))
-        d.ellipse((20, 50, 90, 90), fill=(80, 190, 116))
-        for n in range(7):
-            x = (n * 23 + i * 128 // FRAMES) % 64
-            y = 22 + n * 5 + round(3 * math.sin(turn * 2 + n))
-            d.rectangle((x, y, x + 1, y), fill=(CORAL, SUN)[n % 2])
-        x, y = 45 + 5 * math.sin(turn), 14 + 4 * math.sin(turn * 2)
-        points = [(18 + (x - 18) * t, 44 + (y - 44) * t + 5 * math.sin(math.pi * t)) for t in (0, .25, .5, .75, 1)]
-        d.line(points, fill=PLUM)
-        d.polygon([(x, y - 10), (x + 7, y), (x, y + 10), (x - 7, y)], fill=CORAL)
-        d.polygon([(x, y - 10), (x + 7, y), (x, y)], fill=SUN)
-        d.polygon([(x, y + 10), (x - 7, y), (x, y)], fill=AQUA)
-        for k in range(4):
-            heart(d, round(x + 2 + k * 3 + math.sin(turn * 2 + k)), round(y + 11 + k * 3), POP[k])
-        d.ellipse((10, 36, 17, 43), fill=(255, 206, 160))
-        d.pieslice((9, 34, 18, 43), 180, 360, fill=(120, 60, 60))
-        d.rectangle((11, 43, 16, 50), fill=BUBBLE)
-        d.line((16, 45, 18, 44), fill=(255, 206, 160))
-        for k in range(8):
-            d.point((9 - k, 43 + round(math.sin(turn * 3 - k * .8))), fill=SUN)  # scarf
-        d.line((12, 51, 12, 54), fill=PLUM)
-        d.line((15, 51, 15, 54), fill=PLUM)
+        go = i / FRAMES
+        for x in (0, 64):
+            cloud(d, x + 14 - go * 64, 9, 1, WHITE)
+            cloud(d, x + 46 - go * 64, 25, .7, (226, 246, 255))
+        for x in (0, 64, 128):  # the hills and a tree run past the other way
+            d.ellipse((x - 20 - go * 64, 45, x + 30 - go * 64, 80), fill=(110, 214, 130))
+        d.rectangle((0, 54, 63, 63), fill=(80, 190, 116))
+        for x in (0, 64):
+            tx = round(x + 40 - go * 64)
+            d.rectangle((tx - 1, 47, tx + 1, 56), fill=(130, 84, 60))
+            d.ellipse((tx - 7, 34, tx + 7, 49), fill=(52, 156, 98))
+            d.ellipse((tx - 5, 36, tx, 41), fill=(110, 200, 130))
+        for n in range(6):
+            x = round(n * 11 - go * 128) % 66 - 1
+            d.line((x, 58 + n % 3 * 2, x + 2, 58 + n % 3 * 2), fill=(CREAM, SUN, BUBBLE)[n % 3])
+        # the kite flies a lying eight, and leans into every turn
+        x, y = 42 + 14 * math.cos(turn), 16 + 7 * math.sin(turn * 2)
+        lean = .75 * math.cos(turn + .6)
+        spin = lambda px, py: (x + px * math.cos(lean) - py * math.sin(lean), y + px * math.sin(lean) + py * math.cos(lean))
+        up, right, down, left, mid = spin(0, -10), spin(7, 0), spin(0, 10), spin(-7, 0), spin(0, 0)
+        hop = i * 4 // FRAMES % 2
+        hand = (20, 41 - hop)
+        d.line([(hand[0] + (mid[0] - hand[0]) * t, hand[1] + (mid[1] - hand[1]) * t + 5 * math.sin(math.pi * t)) for t in (0, .25, .5, .75, 1)], fill=PLUM)
+        d.polygon([up, right, down, left], fill=CORAL)
+        d.polygon([up, right, mid], fill=SUN)
+        d.polygon([down, left, mid], fill=AQUA)
+        for k in range(4):  # the tail trails behind
+            tx, ty = spin(-lean * k * 3, 13 + k * 4)
+            heart(d, round(tx + 2 * math.sin(turn * 2 - k)), round(ty), POP[k])
+        # the kid
+        y = 40 - hop
+        for k in range(8):  # scarf
+            d.point((9 - k, y + 2 + round(1.5 * math.sin(turn * 4 - k * .8))), fill=SUN)
+        for leg, colour in ((0, (70, 40, 110)), (1, PLUM)):
+            step = 4 if (leg + hop) % 2 else -4
+            d.line((13, y + 10, 13 + step, y + 14), fill=colour, width=2)
+            d.line((13 + step, y + 15, 14 + step, y + 15), fill=CORAL)
+        d.rectangle((10, y + 2, 16, y + 10), fill=BUBBLE)
+        d.line((15, y + 4, hand[0], hand[1]), fill=(255, 206, 160), width=2)
+        d.ellipse((9, y - 6, 17, y + 2), fill=(255, 206, 160))
+        d.pieslice((8, y - 8, 18, y + 2), 180, 360, fill=(120, 60, 60))
+        d.point((15, y - 2), fill=PLUM)
     return animate(gradient((90, 200, 250), (206, 244, 255)), paint)
 
 
