@@ -2750,6 +2750,11 @@ def fun_dog_fetch(w):
 
 
 # ---------- match day ----------
+def short_minute(text):
+    """90'+4' becomes 90+4."""
+    return text.replace("'", "").strip()
+
+
 class Football:
     """Barcelona's matches: a look ahead every few hours, then every half minute once one is on."""
     HOME = "https://site.api.espn.com/apis/site/v2/sports/soccer/"
@@ -2759,6 +2764,67 @@ class Football:
 
     def __init__(self):
         self.match, self.looked_at, self.ended_at, self.error = None, 0, 0, ""
+        self.heard, self.news, self.said = (None, set()), [], {}  # what the commentary has told us, and what is worth showing
+
+    @staticmethod
+    def surname(name):
+        words = plain(name.split(". ")[-1]).split()
+        return " ".join(words[-2:] if len(words) > 1 and words[-2] in ("DE", "VAN", "TER", "TEN", "DI", "DA", "EL", "LE", "LO", "LA") else words[-1:])
+
+    def moments(self, commentary):
+        """Cards, penalties and VAR from the written commentary, and the kicks of a shootout as (ours, scored)."""
+        out, kicks = [], []
+        for c in commentary:
+            try:
+                text, play = c.get("text") or "", c.get("play") or {}
+                kind = (play.get("type") or {}).get("text") or ""
+                minute = short_minute((c.get("time") or {}).get("displayValue") or "")
+                who = re.search(r"(?:^|conceded by |card to |upgraded |VAR: |[.!0-9] |by )([^.!:()]+?) \(([^()]+)\)", text)
+                name, ours = (self.surname(who[1]), who[2] == "Barcelona") if who else ("", None)
+                if kind.startswith("Penalty - ") and ((play.get("period") or {}).get("number") == 5 or play["type"].get("id") in ("104", "115")):
+                    kicks.append((ours, kind.endswith("Scored")))
+                    continue
+                told = None
+                if kind in ("Yellow Card", "Red Card"):
+                    told = "yellow" if kind[0] == "Y" else "red", "2ND YELLOW" if text.startswith("Second yellow") else kind.upper()
+                elif text.startswith("Penalty conceded"):
+                    told, name, ours = ("penalty", "PENALTY!"), "", None if ours is None else not ours
+                elif kind in ("Penalty - Saved", "Penalty - Missed"):
+                    told = "missed", "PEN SAVED!" if kind.endswith("Saved") else "PEN MISSED!"
+                elif text.startswith("GOAL OVERTURNED"):
+                    told = "var", "NO GOAL!"
+                elif text.startswith("VAR Decision:"):
+                    verdict = text[13:].strip(" .")
+                    told = "var", next((say for start, say in (("No Goal", "NO GOAL!"), ("Goal", "GOAL STANDS"), ("No Penalty", "NO PENALTY"), ("Penalty", "PENALTY!"), ("Card upgraded", "RED CARD?")) if verdict.startswith(start)), "DECISION IN")
+                    if told[1] == "RED CARD?":
+                        told = "var", "CARD UPGRADE"
+                    if told[1] in ("NO GOAL!", "GOAL STANDS"):  # "Goal Home 1-0 Away (Scorer)"
+                        scorer = re.search(r"\(([^()]+)\)$", verdict)
+                        name, ours = self.surname(scorer[1]) if scorer else "", None
+                    if "PENALTY" in told[1]:
+                        ours = verdict.endswith("Barcelona")
+                elif "VAR checking" in text:
+                    told, name, ours = ("var", "CHECKING..."), "", None
+                if told:
+                    out.append({"id": str(play.get("id") or minute + text[:90]), "kind": told[0], "big": told[1], "who": name[:15], "ours": ours, "minute": minute})
+            except (KeyError, TypeError, AttributeError, IndexError):
+                continue
+        return out, kicks
+
+    def listen(self, m):
+        """Read the commentary of a live match. New moments go into self.news."""
+        code, body, _ = fetch(self.HOME + f"{m['league']}/summary?event={m['id']}")
+        if code != 200:
+            return
+        found, m["kicks"] = self.moments(json.loads(body).get("commentary") or [])
+        known = self.heard[1] if self.heard[0] == m["id"] else None  # just joined: what happened before is old news
+        now = time.time()
+        for f in found:
+            if known is not None and f["id"] not in known and now - self.said.get((f["kind"], f["big"], f["who"] if f["kind"] != "var" else ""), 0) > 150:
+                self.said[f["kind"], f["big"], f["who"] if f["kind"] != "var" else ""] = now  # the feed often tells the same decision twice
+                self.news.append(f)
+        self.heard = m["id"], {f["id"] for f in found} | (known or set())
+        self.news = self.news[-4:]
 
     def read(self, event, league):
         """One match from the feed, or None if it is not ours."""
@@ -2771,8 +2837,17 @@ class Football:
         side = lambda c: {"name": plain(c["team"].get("abbreviation") or c["team"]["displayName"])[:3],
                           "score": int(float(c["score"])) if isinstance(c.get("score"), (str, int, float)) else 0, "colour": c["team"].get("color") or ""}
         theirs = "away" if ours == "home" else "home"
-        goals = []
+        goals, every, reds = [], [], {"home": 0, "away": 0}
         for g in game.get("details") or []:
+            if g.get("shootout"):
+                continue
+            at = "home" if str((g.get("team") or {}).get("id")) == str(sides["home"]["team"].get("id")) else "away"
+            if g.get("redCard"):
+                reds[at] += 1
+            if g.get("scoringPlay"):
+                who = (g.get("athletesInvolved") or [{}])[0]
+                every.append((at, self.surname(who.get("shortName") or who.get("displayName") or ""), short_minute((g.get("clock") or {}).get("displayValue", "")),
+                              "OG" if g.get("ownGoal") else "P" if g.get("penaltyKick") else ""))
             if g.get("scoringPlay") and str((g.get("team") or {}).get("id")) == self.TEAM and not g.get("shootout"):
                 who = (g.get("athletesInvolved") or [{}])[0]
                 goals.append((plain(who.get("shortName") or who.get("displayName") or "").split(".")[-1].strip(),
@@ -2782,7 +2857,9 @@ class Football:
         off = kind.get("name", "") in ("STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_ABANDONED")
         return {"id": event["id"], "league": league, "cup": self.LEAGUES.get(league, "FOOTBALL"), "kick": kick, "state": "off" if off else kind["state"],
                 "clock": kind.get("shortDetail") if kind.get("shortDetail") in ("HT", "FT", "AET") else status.get("displayClock", ""),
-                "home": side(sides["home"]), "away": side(sides["away"]), "ours": ours, "theirs": theirs, "goals": goals}
+                "home": side(sides["home"]), "away": side(sides["away"]), "ours": ours, "theirs": theirs, "goals": goals,
+                "every": every, "reds": reds, "period": status.get("period") or 0, "kicks": [],
+                "pens": tuple(int(sides[k]["shootoutScore"]) for k in ("home", "away")) if all(sides[k].get("shootoutScore") is not None for k in sides) else None}
 
     def matches(self, path, league=""):
         code, body, _ = fetch(self.HOME + path)
@@ -2812,6 +2889,11 @@ class Football:
                 goal = fresh
             if fresh["state"] == "post":
                 self.ended_at = now
+            if fresh["state"] == "in":
+                try:
+                    self.listen(fresh)
+                except Exception as e:  # the score matters more than the story
+                    LOG.say("commentary", type(e).__name__)
             self.match = fresh
             return 30, goal
         if now - self.looked_at > 4 * 3600 or not self.looked_at:
@@ -3074,17 +3156,115 @@ def shield(d, x, y, side, ours, i=0):
                 d.point((x + q, y + r), fill=WHITE)
 
 
+def scene_live(m):
+    """The whole match at a glance: time, score, scorers, red cards, and the kicks of a shootout."""
+    period, half = m.get("period", 0), m["clock"] == "HT"
+    minute = short_minute(m["clock"])
+    top = "PENALTIES" if period == 5 else "EXTRA TIME HT" if half and period > 2 else "HALF TIME" if half else f"EXTRA TIME {minute}" if period > 2 else f"LIVE {minute}'" if minute else "LIVE"
+    goals = m.get("every") or []
+    newest = goals[::-1]
+    pages = [newest[n:n + 4] for n in range(0, len(goals), 4)][:3] or [[]]
+    colour = {}
+    for k in ("home", "away"):
+        c = m[k]["colour"]
+        colour[k] = (110, 150, 255) if k == m["ours"] else mix(tuple(int(c[n:n + 2], 16) for n in (0, 2, 4)), WHITE, .55) if re.fullmatch("[0-9a-fA-F]{6}", c) else (255, 190, 150)
+
+    def paint(im, d, i, turn):
+        for k in range(5):
+            d.rectangle((0, 33 + k * 7, 63, 39 + k * 7), fill=((20, 66, 44), (24, 76, 50))[k % 2])
+        d.rectangle((0, 0, 63, 6), fill=PLUM)
+        centre(d, top, 1, SUN)
+        shield(d, 9, 8, m["home"], m["ours"] == "home", i)
+        shield(d, 54, 8, m["away"], m["ours"] == "away", i)
+        text = f"{m['home']['score']}-{m['away']['score']}"
+        k = 2 if len(text) < 4 else 1
+        pop(d, text, 32 - (len(text) * 4 - 1) * k // 2, 11 if k == 2 else 14, WHITE, k, PLUM)
+        if not half:
+            d.rectangle((31, 24, 32, 25), fill=mix((90, 20, 50), CORAL, .5 + .5 * math.sin(turn * 2)))
+        for k, x in (("home", 4), ("away", 49)):
+            write(d, m[k]["name"], x, 27, WHITE)
+            for n in range(min(3, m.get("reds", {}).get(k, 0))):  # one little card for each player sent off
+                cx = x + 13 + n * 4 if k == "home" else x - 4 - n * 4
+                d.rectangle((cx, 27, cx + 2, 31), fill=(240, 40, 50))
+        if period == 5:
+            if m.get("pens"):
+                centre(d, f"{m['pens'][0]}-{m['pens'][1]} ON PENS", 35, SUN)
+            for row, k in enumerate(("home", "away")):
+                write(d, m[k]["name"], 2, 44 + row * 9, colour[k])
+                took = [ok for ours, ok in m.get("kicks", ()) if ours == (k == m["ours"])][-7:]
+                for n, ok in enumerate(took):
+                    d.rectangle((17 + n * 6, 44 + row * 9, 21 + n * 6, 48 + row * 9), fill=(90, 230, 120) if ok else (240, 60, 70))
+            return
+        page = pages[(i * 3 // FRAMES - 1) % len(pages)]  # the middle of the loop is what a Pixoo with stills shows first
+        for n, (k, name, at, tag) in enumerate(page):
+            y = 35 + n * 7
+            d.rectangle((0, y, 1, y + 4), fill=colour[k])
+            room = (59 - len(at) * 4) // 4
+            write(d, (name[:room - 3].strip() + f" {tag}" if tag else name[:room]).strip(), 4, y, WHITE)
+            write(d, at, 64 - len(at) * 4, y, colour[k])
+        if not goals:
+            centre(d, m["cup"], 40, WHITE)
+            centre(d, "NO GOALS YET", 49, SUN)
+    out = animate(gradient((14, 18, 60), (40, 50, 120)), paint)
+    out.ms = 130
+    return out
+
+
+def scene_moment(m, e):
+    """A card, a penalty or a word from the VAR."""
+    kind, good = e["kind"], e["ours"]
+    back = {"yellow": ((120, 84, 8), (60, 40, 10)), "red": ((120, 14, 30), (50, 8, 24)), "var": ((16, 30, 84), (10, 12, 40))}.get(kind, ((20, 90, 60), (10, 50, 40)))
+    team = m[m["ours"] if good else m["theirs"]]["name"] if good is not None else ""
+    foot = f"{team} {e['minute']}'".strip() if e["minute"] else team
+
+    def paint(im, d, i, turn):
+        lift = round(math.sin(turn * 2))
+        if kind in ("yellow", "red"):
+            d.polygon([(24, 6 + lift), (41, 4 + lift), (43, 28 + lift), (26, 30 + lift)], fill=(60, 10, 20) if kind == "red" else (70, 50, 10))
+            d.polygon([(23, 4 + lift), (40, 2 + lift), (42, 26 + lift), (25, 28 + lift)], fill=(250, 40, 56) if kind == "red" else (255, 220, 50))
+            if e["big"] == "2ND YELLOW":
+                d.polygon([(14, 8 + lift), (22, 7 + lift), (24, 25 + lift), (16, 26 + lift)], fill=(255, 220, 50))
+        elif kind == "var":
+            d.rounded_rectangle((13, 3, 50, 27), 2, fill=(200, 210, 230))
+            d.rectangle((15, 5, 48, 25), fill=(14, 20, 50))
+            pop_centre(d, "VAR", 10, mix((120, 220, 255), WHITE, .5 + .5 * math.sin(turn * 2)), 2, (10, 60, 110))
+            d.rectangle((28, 28, 35, 30), fill=(200, 210, 230))
+        else:
+            d.rectangle((12, 4, 13, 26), fill=WHITE)
+            d.rectangle((50, 4, 51, 26), fill=WHITE)
+            d.rectangle((12, 4, 51, 5), fill=WHITE)
+            for q in range(17, 50, 5):
+                d.line((q, 6, q, 25), fill=(90, 140, 120))
+            for q in range(9, 26, 5):
+                d.line((14, q, 49, q), fill=(90, 140, 120))
+            bx, by = (56, 10) if kind == "missed" and "MISS" in e["big"] else (32, 21 + lift)
+            d.ellipse((bx - 3, by - 3, bx + 3, by + 3), fill=WHITE)
+            d.point((bx, by), fill=PLUM)
+            if "SAVED" in e["big"]:  # a pair of gloves on the ball
+                d.rectangle((bx - 7, by - 3, bx - 4, by + 3), fill=SUN)
+                d.rectangle((bx + 4, by - 3, bx + 7, by + 3), fill=SUN)
+        d.rectangle((0, 33, 63, 63), fill=PLUM)
+        pop_centre(d, e["big"], 36, SUN, 1, (0, 0, 0))
+        if e["who"]:
+            centre(d, e["who"], 45, WHITE)
+        centre(d, foot, 55 if e["who"] else 50, (110, 150, 255) if good else (255, 190, 150))
+    out = animate(gradient(*back), paint)
+    out.ms = 100
+    return out
+
+
 def scene_match(m, phase):
+    if phase == "live":
+        return scene_live(m)
     home, away, ours, theirs = m["home"], m["away"], m[m["ours"]], m[m["theirs"]]
     won, lost = ours["score"] > theirs["score"], ours["score"] < theirs["score"]
-    if phase == "live":
-        notes = ["HALF TIME" if m["clock"] == "HT" else f"LIVE {m['clock']}".strip()]
-        if m["goals"]:
-            name, minute = m["goals"][-1]
-            notes.append(f"{name[:10]} {minute}".strip())
-        notes.append(m["cup"])
-    elif phase == "over":
+    if m.get("pens") and not won and not lost:
+        us, them = m["pens"] if m["ours"] == "home" else m["pens"][::-1]
+        won, lost = us > them, us < them
+    if phase == "over":
         notes = ["FULL TIME", "VISCA BARCA!" if won else "NEXT TIME..." if lost else "A POINT EACH"]
+        if m.get("pens"):
+            notes.insert(1, f"{m['pens'][0]}-{m['pens'][1]} ON PENS")
     else:
         left = max(0, m["kick"] - time.time())
         local = time.localtime(m["kick"])
@@ -3116,8 +3296,6 @@ def scene_match(m, phase):
             k = 3 if len(text) <= 5 else 2
             x = (64 - (len(text) * 4 - 1) * k) // 2
             pop(d, text, x, 37, WHITE, k, PLUM)
-            if phase == "live":
-                d.ellipse((30, 12, 33, 15), fill=mix((90, 20, 50), CORAL, .5 + .5 * math.sin(turn * 2)))
         if phase == "over" and won:
             for n in range(26):
                 x, y = (n * 29 + 7) % 64, (n * 17 + i * 64 * (1 + n % 2) // FRAMES) % 64
@@ -6351,6 +6529,8 @@ class Board:
             return scene_f1_live(self.racing.show)
         if k == "tennis" and self.tennis.shows:
             return scene_tennis_score(self.tennis.shows[0 if self.tennis.big() else seed % len(self.tennis.shows)])
+        if k == "moment":
+            return scene_moment(*self.extra)
         if k == "goal":
             return scene_goal(self.extra)
         if k == "house":
@@ -6390,7 +6570,7 @@ class Board:
 
     def score_line(self):
         m = self.football.match
-        return (m["home"]["score"], m["away"]["score"], m["state"], m["clock"] == "HT") if m else ()
+        return (m["home"]["score"], m["away"]["score"], m["state"], m["clock"] == "HT", m.get("period"), len(m.get("every", ())), str(m.get("reds")), str(m.get("pens")), len(m.get("kicks", ()))) if m else ()
 
     def home(self):
         """Guests who have arrived. They slip out after ten hours."""
@@ -7098,9 +7278,14 @@ class Board:
             try:
                 if "match" not in self.cfg["off"] or self.cfg["mode"] == "match":
                     wait, goal = self.football.poll()
-                    if goal:
-                        with self.lock:
-                            self.queue.insert(0, ("goal", 20, goal))
+                    with self.lock:
+                        news, self.football.news = self.football.news, []
+                        show = [("moment", 12, (self.football.match, e)) for e in news]
+                        if goal:
+                            show.insert(0, ("goal", 20, goal))
+                        if show and not self.cfg["dark"] and self.kind not in ("off", "goodnight"):
+                            self.queue[:0] = show
+                    if show:
                         self.direct()
             except Exception as e:
                 self.football.error = str(e)
@@ -7315,7 +7500,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <details><summary>Backup</summary><p id=bks></p><div class=row><button id=bkd>Save a backup</button><label class=file>Bring one back<input type=file id=bku accept=".zip,application/zip"></label></div><p id=bkm role=status style="margin:12px 0 0"></p><p style="margin:12px 0 0">It holds your photos, names, dates and settings, so keep it private. Your PIN, passwords and keys are left out.</p></details>
 <details id=pxd><summary>Pixoo health</summary><p id=px role=status></p><button id=csv>Download the log (CSV)</button></details></div>
 <nav id=tabs><button data-t=scenes>Scenes</button><button data-t=party>Party</button><button data-t=plans>Plans</button><button data-t=photos>Photos</button><button data-t=setup>Setup</button></nav></div></main><script>
-const $=i=>document.getElementById(i),N={auto:'Auto mix',dates:'Special days',countdown:'Countdowns',trash:'Trash day',package:'Packages',memory:'On this day',recap:'Year in review',note:'Love notes',cricket:'Cricket',trains:'Caltrain',wifi:'Wi-Fi code',party:'Party game',storm:'Emoji storm',spin:'Spinning wheel',picked:'Spinning wheel',leave:'Time to leave',focus:'Focus timer',focusdone:'Focus timer',art:'Album art',match:'Barca match',f1:'F1 weekend',tennis:'Tennis scores',house:'Living house',sky:'Planes overhead',flight:'My flight',fun:'Random scenes',cities:'Mumbai and London',game:'Mini game',message:'My message',trippy:'Trippy art',facts:'Fun facts',photos:'Camera roll',guests:'Guest wall',clock:'Clock',scan:'Guest QR code',morning:'Morning show',goodnight:'Good night',off:'Asleep'};
+const $=i=>document.getElementById(i),N={auto:'Auto mix',dates:'Special days',countdown:'Countdowns',trash:'Trash day',package:'Packages',memory:'On this day',recap:'Year in review',note:'Love notes',cricket:'Cricket',trains:'Caltrain',wifi:'Wi-Fi code',party:'Party game',storm:'Emoji storm',spin:'Spinning wheel',picked:'Spinning wheel',leave:'Time to leave',focus:'Focus timer',focusdone:'Focus timer',art:'Album art',match:'Barca match',f1:'F1 weekend',tennis:'Tennis scores',house:'Living house',sky:'Planes overhead',flight:'My flight',fun:'Random scenes',cities:'Mumbai and London',game:'Mini game',message:'My message',trippy:'Trippy art',facts:'Fun facts',photos:'Camera roll',guests:'Guest wall',clock:'Clock',scan:'Guest QR code',morning:'Morning show',goodnight:'Good night',off:'Asleep',goal:'Goal!',moment:'Match moment'};
 const G=[['Fun and art',['fun','trippy','house','facts','game']],['Music and photos',['art','photos','memory','guests']],['Today at home',['morning','clock','dates','countdown','trash','package','recap']],['Sports',['match','cricket','f1','tennis']],['Out and about',['sky','flight','trains','cities']],['Messages',['message','note','scan']]],
 WHY={art:'Plays when Spotify does',photos:'Add photos first',memory:'No photos from this day',guests:'No guest pictures yet',dates:'Not today',countdown:'Nothing to count down to',trash:'Not tonight',package:'Nothing on the way',recap:"Comes on New Year's Eve",match:'No match today',cricket:'No match today',f1:'No race this weekend',tennis:'No matches today',sky:'No planes nearby',flight:'Not in the air',trains:'Weekday mornings',message:'Write one under Party',note:'No notes today',morning:'After you wake up'};
 const pics={};let gsay='',shad='-';let all=0;let why='',pin='',S,had='',shots='',fhad='-',first=1;try{pin=localStorage.pin||''}catch{}

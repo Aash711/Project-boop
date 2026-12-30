@@ -115,6 +115,26 @@ class T(unittest.TestCase):
             for h,a in ((1,2),(2,1),(1,1),(10,11)): B.scene_match({**f.match,"home":{**f.match["home"],"score":h},"away":{**f.match["away"],"score":a}},"over")
             feed[0]=ev("post",1,3,"90'","FT"); f.poll(); s.assertEqual(f.phase(),"over"); s.b.until=0; s.b.direct(); s.assertNotEqual(s.b.view(),""); now[0]+=2800; f.poll(); s.assertEqual(f.phase(),"")
             feed[0]=ev("pre",0,0); feed[0]["status"]["type"]["name"]="STATUS_POSTPONED"; f.looked_at=0; f.match=None; f.poll(); s.assertIsNone(f.match)
+    def test_match_story(s):
+        """Cards, penalties and VAR show up once each, for the right team, and a shootout is counted kick by kick."""
+        f=s.b.football; now=[2e9]; P=lambda text,kind="",i=None,per=2,t="50'":{"text":text,"time":{"displayValue":t},**({"play":{"id":i or text,"type":{"id":"1","text":kind},"period":{"number":per}}} if kind else {})}
+        said=[P("Old News (Barcelona) is shown the yellow card.","Yellow Card")]; m={"league":"esp.1","id":"7"}
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B,"fetch",lambda u,*a,**k:(200,json.dumps({"commentary":said}).encode(),{})):
+            f.listen(m); s.assertEqual(f.news,[])  # it happened before we looked
+            new=[P("Frenkie de Jong (Barcelona) is shown the yellow card for a bad foul.","Yellow Card"),P("Second yellow card to Seb Bosell\u00ed (Getafe) for a bad foul.","Red Card"),P("Penalty conceded by Job Ochieng (Real Sociedad) with a handball in the penalty area.","Foul"),
+                P("Penalty saved. Lamine Yamal (Barcelona) left footed shot saved in the corner by Julen A (Racing).","Penalty - Saved"),P("GOAL OVERTURNED BY VAR: Lamine Yamal (Barcelona) scores but the goal is ruled out after a VAR review.","Deleted After Review"),P("VAR Decision: No Goal Valencia 0-1 Barcelona.","VAR - Referee decision cancelled"),
+                P("VAR Decision: Goal Valencia 0-5 Barcelona (Lamine Yamal).","VAR"),P("VAR Decision: No Penalty Barcelona.","VAR"),P("Delay in match (Elche). VAR checking."),P("VAR Decision: Card upgraded Aur\u00e9lien Tchouam\u00e9ni (Real Madrid).","VAR"),P("Attempt missed. Pedri (Barcelona) header.","Shot Off Target"),{"text":None},{"play":5}]
+            got=[]
+            for x in new: said.append(x); now[0]+=30; f.listen(m); got+=[(e["kind"],e["big"],e["who"],e["ours"]) for e in f.news]; f.news=[]
+            s.assertEqual(got,[("yellow","YELLOW CARD","DE JONG",True),("red","2ND YELLOW","BOSELLI",False),("penalty","PENALTY!","",True),("missed","PEN SAVED!","YAMAL",True),("var","NO GOAL!","YAMAL",True),("var","GOAL STANDS","YAMAL",None),("var","NO PENALTY","",True),("var","CHECKING...","",None),("var","CARD UPGRADE","TCHOUAMENI",False)])
+            f.listen(m); s.assertEqual(f.news,[]); said+=[P("Goal! A B (Barcelona) converts the penalty.","Penalty - Scored",str(n),5) for n in range(2)]+[P("Penalty missed. C D (Getafe) is too high.","Penalty - Missed","z",5)]; f.listen(m); s.assertEqual((f.news,m["kicks"]),([],[(True,True),(True,True),(False,False)]))
+        side=lambda n,g,c="":{"name":n,"score":g,"colour":c}; m={"home":side("BAR",2),"away":side("RMA",12,"ffffff"),"ours":"home","theirs":"away","clock":"90'+4'","cup":"LA LIGA","goals":[],"period":2,"reds":{"home":5,"away":1},"every":[("home","LEWANDOWSKI","90+4","OG")]*14,"kicks":[(True,True)]*12,"pens":(4,3)}
+        for x in (m,{**m,"every":[]},{**m,"period":5},{**m,"period":4},{**m,"clock":"HT"},{**m,"away":side("X",0,"zz")}): s.assertEqual(len(B.scene_live(x)),30)
+        for e in [e for e in ("yellow","red","var","penalty","missed")]:
+            for ours in (True,False,None): s.assertEqual(len(B.scene_moment(m,{"kind":e,"big":"2ND YELLOW","who":"A"*15,"ours":ours,"minute":""})),30)
+        level={**m,"home":side("BAR",1),"away":side("RMA",1)}; s.assertNotEqual(B.scene_match(level,"over")[3].tobytes(),B.scene_match({**level,"pens":(3,4)},"over")[3].tobytes())
+        s.b.football.match={**m,"state":"in","kick":now[0]}; s.b.queue=[("moment",12,(m,{"kind":"red","big":"RED CARD","who":"X","ours":False,"minute":"9"}))]; s.b.direct(); s.assertEqual(s.b.view(),"moment"); s.assertEqual(len(s.b.frames()),30)
+        s.b.until=0; s.b.direct(); s.assertEqual(s.b.view(),"match"); s.b.scene(); s.b.frames()
     def test_f1(s):
         t0=1804000020; now=[t0-3*3600]
         def feed(state,lap=0): return {"events":[{"circuit":{"address":{"city":"Monaco"}},"competitions":[{"date":time.strftime("%Y-%m-%dT%H:%MZ",time.gmtime(t0)),"type":{"abbreviation":k},"status":{"period":lap,"type":{"state":state}},
