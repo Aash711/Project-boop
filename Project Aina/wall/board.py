@@ -6351,9 +6351,10 @@ class Pixoo:
     # in the time that a new connection keeps trying, so nothing fails, and the restart would go unseen.
     AWAY = 7
     # The faster pictures came, the sooner it restarted: after 4 minutes at 57 in ten minutes, after 17 minutes at 27.
-    # So pictures are paid for from a purse. It fills up by PACE in ten minutes and holds no more than PURSE, so there are
-    # never more than PACE + PURSE pictures in any ten minutes. A loop has to leave SPARE behind, for goals and guests.
-    PACE, PURSE, SPARE, START = (15, 12, 10, 10), 7, 2, 4
+    # So pictures are paid for from a purse. It fills up by PACE in ten minutes and holds no more than PURSE. A loop goes up as
+    # soon as there is enough for its four pictures. Goals and guests may borrow a little, so they never wait for the purse.
+    # That makes PACE + PURSE + BORROW the most for any ten minutes.
+    PACE, PURSE, BORROW, START = (15, 12, 10, 10), 7, 2, 5
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
     def __init__(self, cfg):
@@ -6363,7 +6364,7 @@ class Pixoo:
         self.falls, self.since, self.sent_count, self.was, self.now, self.noted = [], None, 0, "", {}, time.time()
         self.busy = threading.Lock()  # held while a picture is on its way
         self.brief = False  # a guest or a goal is up for a moment: a still is there at once
-        self.looped, self.loop_at = None, 0
+        self.looped, self.loop_at, self.loops = None, 0, 0
         self.credit, self.counted_at = self.START, time.time()  # what is in the purse, and when that was
         self.quiet = None  # a scene that hardly moves goes up as a still
         self.heard_at, self.channel, self.put_back = 0, None, 0
@@ -6380,7 +6381,7 @@ class Pixoo:
         up = f"{(now - self.since) / 60:.0f} min" if self.since else "no time"
         LOG.say("pixoo", f"{why} after {up} and {self.sent_count} pictures, {now - self.sent_at:.0f}s after {self.was or 'nothing'}. Careful level {self.care}", **self.facts())
         self.since, self.sent_count = None, 0
-        self.credit = min(self.purse(), self.SPARE)  # it just woke up: no rush of pictures
+        self.credit, self.counted_at = min(self.purse(), 2), now  # it just woke up: no rush of pictures
 
     def facts(self):
         """The columns of the log that are about the Pixoo."""
@@ -6420,19 +6421,32 @@ class Pixoo:
         return self.slow and self.looped and self.looped == self.scene and self.looped[:2] == scene[:2] and 0 <= time.time() - self.sent_at < self.HOLD
 
     def purse(self):
-        """How many pictures it can take now."""
-        now = time.time()
-        self.credit = min(self.PURSE, self.credit + max(0, now - self.counted_at) * self.PACE[self.care] / 600)
-        self.counted_at = now
-        return self.credit
+        """How many pictures it can take now. Below zero after borrowing."""
+        return min(self.PURSE, self.credit + max(0, time.time() - self.counted_at) * self.PACE[self.care] / 600)
+
+    def wait_for(self, count):
+        """Seconds until the purse holds enough for this many pictures."""
+        return max(0, count - self.purse()) * 600 / self.PACE[self.care]
+
+    def motion(self, scene):
+        """In words for the host page: does this scene move, and if not, why not?"""
+        if not self.slow or not self.cfg["moves"] or scene[0] == "off":
+            return ""
+        if scene[0] not in self.MOVING or self.brief or self.quiet == scene:
+            return "This one is a still picture"
+        if self.resting():
+            return "Still for now, because the Pixoo restarted"
+        if self.loop_up(scene):
+            return "Moving"
+        wait = max(self.wait_for(self.LOOP), self.APART - (time.time() - self.loop_at), self.due())
+        return "Starts moving in " + ("a moment" if wait < 20 else "about a minute" if wait < 90 else f"about {wait / 60:.0f} minutes")
 
     def due(self):
         """Seconds until it can take the next picture."""
         if not self.slow:
             return 0
         rest = max(self.REST[self.care], self.SETTLE if self.calm() else 0)
-        short = max(0, 1 - self.purse()) * 600 / self.PACE[self.care]
-        return max(short, min(rest, rest - (time.time() - self.sent_at)), 0)
+        return max(self.wait_for(1 - self.BORROW if self.brief else 1), min(rest, rest - (time.time() - self.sent_at)), 0)
 
     def stay(self, kind):
         """The least time a scene needs on the newer model, in seconds."""
@@ -6533,7 +6547,7 @@ class Pixoo:
                 self.command(Command="Draw/SendHttpGif", PicNum=len(frames), PicWidth=64, PicOffset=n, PicID=1,
                              PicSpeed=ms, PicData=base64.b64encode(im.tobytes()).decode())
                 self.sent_count += 1
-                self.credit -= 1
+                self.credit, self.counted_at = self.purse() - 1, time.time()
 
     def show_gently(self, frames, scene):
         """For the newer model: a loop now and then, or one still after another. True if something was sent."""
@@ -6544,7 +6558,7 @@ class Pixoo:
         now, fresh = time.time(), scene != self.scene
         age = now - self.sent_at
         moves = self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"] and scene != self.quiet
-        if moves and now - self.loop_at >= self.APART and self.purse() >= self.LOOP + self.SPARE:
+        if moves and now - self.loop_at >= self.APART and not self.wait_for(self.LOOP):
             return self.send_loop(frames, scene, fresh, age)
         if moves and not fresh:
             return False  # its first picture is up, and another still would only put off the loop
@@ -6562,7 +6576,7 @@ class Pixoo:
             self.quiet = scene
             return self.send_still(frames, scene, fresh, age)
         self.upload(self.dim(some, scene[0]), round(getattr(frames, "ms", STEP_MS) * len(frames) / count))
-        self.looped, self.loop_at = scene, time.time()
+        self.looped, self.loop_at, self.loops = scene, time.time(), self.loops + 1
         return self.arrived(raw, scene)
 
     def send_still(self, frames, scene, fresh, age):
@@ -7999,7 +8013,7 @@ class Board:
                 # now
                 "view": self.kind, "scenes": SCENES, "ready": self.ready(), "today": today().isoformat(), "address": self.address,
                 "song": f"{track['title']} by {track['artist']}" if track and track["artist"] else track["title"] if track else "",
-                "slow": self.pixoo.slow, "health": self.pixoo.health(), "errors": [s.error for s in services if s.error],
+                "slow": self.pixoo.slow, "motion": self.pixoo.motion(self.scene()), "health": self.pixoo.health(), "errors": [s.error for s in services if s.error],
                 # plans
                 "counting": self.counting(), "trash": self.trash.status(), "alert": alert and {"id": alert[0]["id"], "left": alert[1]}, "focus": self.timing(),
                 "passed": [found[0] for found in map(read_countdown, c["countdowns"]) if found and found[1] < 0],
@@ -8095,7 +8109,8 @@ class Board:
         p.listen()
         if time.time() - p.noted > 3600:  # quiet hours count too
             p.noted = time.time()
-            LOG.say("pixoo", f"fine at {time.strftime('%H:%M')}", **p.facts())
+            LOG.say("pixoo", f"fine at {time.strftime('%H:%M')}, {p.loops} moving scenes since the last hour", **p.facts())
+            p.loops = 0
         if scene[0] == "off":
             p.error = ""
             return 2
@@ -8802,7 +8817,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label>
 <div id=lp hidden>
 <label class=s><input type=checkbox id=moves>Moving scenes</label>
-<p class=n>Some scenes move, after an hourglass of about 6 seconds. Album covers stay still. To go easy on the Pixoo, those stay up for 5 minutes and the others for 1 minute. If it restarts, everything stays still for 20 minutes, or for two hours if it happens again.</p>
+<p class=n>Some scenes move, after an hourglass of about 6 seconds. Album covers stay still. To go easy on the Pixoo, those stay up for 5 minutes and the others for 1 minute, even if you picked a shorter time above. Every tap on Next makes the next movement wait a little longer. If it restarts, everything stays still for 20 minutes, or for two hours if it happens again.</p>
 <p class=n id=rest hidden></p></div>
 </section>
 <p class=n>Tap <b>Show</b> to keep one scene up. The switch decides if it joins the auto mix.</p>
@@ -9061,7 +9076,7 @@ const el = (t, o, ...k) => {
   set = (o) => call('/settings', o).then(tick);
 // put the state S of the wall on the page
 const show = () => {
-  $('now').textContent = [N[S.view] || 'Guest request', S.song && 'Playing ' + S.song, ...S.errors].filter(Boolean).join('. ');
+  $('now').textContent = [N[S.view] || 'Guest request', S.motion, S.song && 'Playing ' + S.song, ...S.errors].filter(Boolean).join('. ');
   $('im').src = '/frame.gif?' + Date.now();
   $('auto').setAttribute('aria-pressed', S.mode === 'auto');
   $('stay').hidden = S.mode === 'auto';
