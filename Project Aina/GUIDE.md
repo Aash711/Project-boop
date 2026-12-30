@@ -135,7 +135,7 @@ Weather, planes and scores need no key.
 - **At 60%:** it can't join your Wi-Fi. It needs 2.4 GHz, and a name and password with only letters and numbers. If you give 2.4 GHz its own name, teach the Pi the new network *before* you change the router.
 - **At 80%:** it's on your Wi-Fi but can't reach Divoom. Restart it, and check that your router hasn't blocked it. Leave the firewall on.
 
-**The newer model is slower.** It takes about 1.5 seconds to receive each picture, shows an hourglass until a loop is complete, and can restart itself when it is rushed. So the wall sends it single still pictures, with a rest after each. Long loops made it restart. **Moving scenes** on the host page tries loops of four pictures, and is off to begin with. While it is on, those scenes stay for five minutes and the others for one, so the Pixoo gets far fewer pictures. In any ten minutes the Pixoo never gets more than about two dozen pictures, whatever songs, goals and guests ask for, because it restarted sooner the faster they came. The wall also says hello every five seconds, so a quick restart between two pictures is noticed too.
+**The newer model is slower.** It takes about 1.5 seconds to receive each picture, and shows an hourglass until they have all arrived. It also has a weak spot: **a single picture sent on top of a moving loop makes it restart**, 5 times out of 5 in our tests. A loop on top of a loop went well every time. So the wall never sends it a single picture. Every scene goes up as one loop of three or four pictures, and a still is a loop of the same picture three times. **Moving scenes** on the host page is off to begin with. After each scene the Pixoo gets a rest of 12 seconds. The wall also says hello every ten seconds, and a number in the Pixoo's answer shows whether it restarted since the last one.
 
 ## 7. Bring in your guests
 
@@ -195,7 +195,7 @@ echo "AddressFamily inet" | sudo tee /etc/ssh/sshd_config.d/10-home-only.conf &&
 
 | Problem | Try this |
 |---|---|
-| The Pixoo restarts or shows its own clock | Use the power adapter it came with. Look at **Setup**, then **Pixoo health** on the host page. After a restart, the wall sends less and dims bright scenes for two hours. `journalctl -u matrix-board` says what was showing each time. The same lines are in `wall-log.csv` next to `board.py`, which **Download the log (CSV)** fetches. |
+| The Pixoo restarts or shows its own clock | Use the power adapter it came with. Look at **Setup**, then **Pixoo health** on the host page. After a restart, the wall gives it more rest for two hours. `journalctl -u matrix-board` says what was showing each time. The same lines are in `wall-log.csv` next to `board.py`, which **Download the log (CSV)** fetches. |
 | Can't log in to the Pi | Give the first start 5 to 10 minutes. Check that the Wi-Fi is 2.4 GHz. If the password fails, write the card again. |
 | `scp` says "No such file" | Go to the folder with the files first. Downloads can also get renamed, like `board (1).py`. |
 | The page won't load | `sudo systemctl status matrix-board`, then `journalctl -u matrix-board -n 20 --no-pager` |
@@ -227,7 +227,7 @@ This was built in conversation with Claude Code: ideas and choices from us, code
 
 ## 13. What isn't tested yet
 
-- **The newer Pixoo 64 II over a long time.** It shows the wall's scenes, but it restarted itself when we sent too much. The gentler version is still being tried out.
+- **The newer Pixoo 64 II over a long time.** The cause of its restarts is found and avoided, and tests of ten minutes went well. A whole evening still has to prove it.
 - **Real Caltrain times.** They need a 511 key.
 - **A room full of guests.** Tested with pretend phones only.
 
