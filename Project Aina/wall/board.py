@@ -1073,95 +1073,75 @@ def fun_ufo(w):
 
 
 def scene_sky(fl, w, turn_no=0):
-    """The house from the street, and a plane going by with its banner."""
+    """A plane that is nearby right now. It stays in the middle, where it can be read, and the world rushes by."""
     if fl.cfg["lat"] is None:
         return scene_message("Set your location")
     back, night = sky_at(w["hour"], 64)
     grey = w["sky"] in ("rain", "storm", "snow", "fog", "cloud")
     if grey:
         back = gradient(*weather_sky({**w, "night": night}))
-    d = ImageDraw.Draw(back)
-    if night and not grey:
-        d.ellipse((52, 3, 60, 11), fill=CREAM)
-        d.ellipse((49, 1, 57, 9), fill=back.getpixel((40, 5)))
     planes = fl.near[:3] if time.time() - fl.near_at < 120 else []
     p = planes[turn_no % len(planes)] if planes else None
-    low = back.getpixel((0, 40))
-    puff = mix(low, WHITE, .16 if night else .6)
-    train, west = None, False
+    puff = mix(back.getpixel((0, 40)), WHITE, .22 if night else .7)
+    west, plane, code, strip = False, None, "", "CLEAR SKIES"
     if p:
         code = plain(p.get("code") or p["name"])[:8] or "HELLO!"
         west = (p.get("track") or 0) % 360 >= 180
-        goal = f"TO {p['to']}" if p.get("to") else "GOING " + ("W" if west else "E")
-        wide = max(len(code), len(goal)) * 4 + 3
-        # Drawn flying east; for a westbound plane the picture is mirrored, then the words added.
-        train = Image.new("RGBA", (wide + 32, 17))
-        t = ImageDraw.Draw(train)
+        city = plain(p.get("city") or "")
+        way = "GOING WEST" if west else "GOING EAST"
+        strip = next((t for t in (f"TO {city}", city) if city and len(t) <= 15), f"TO {p['to']}" if p.get("to") else way)
         tail = (CORAL, (40, 120, 230), (255, 150, 40), (30, 170, 150), (200, 70, 190))[sum(map(ord, code[:2])) % 5]
-        draw_plane(t, wide + 4, 1, tail, night)
-        t.line((wide, 5, wide + 4, 6), fill=PLUM)
-        t.line((wide, 13, wide + 4, 7), fill=PLUM)
-        t.rectangle((0, 1, wide - 1, 16), fill=SUN)
+        plane = Image.new("RGBA", (max(map(len, PLANE)), len(PLANE)))
+        draw_plane(ImageDraw.Draw(plane), 0, 0, tail, night)
+        plane = plane.resize((plane.width * 2, plane.height * 2), Image.NEAREST)
         if west:
-            train = train.transpose(Image.FLIP_LEFT_RIGHT)
-            t = ImageDraw.Draw(train)
-        left = train.width - wide if west else 0
-        for text, y, ink in ((code, 3, PLUM), (goal, 10, (206, 40, 60))):
-            write(t, text, left + (wide - len(text) * 4 + 1) // 2, y, ink)
-    city = plain((p or {}).get("city") or "")[:15] if p else "CLEAR SKIES"
+            plane = plane.transpose(Image.FLIP_LEFT_RIGHT)
+
+    # The street below: one piece that comes round again, with home in the middle of it.
+    street = Image.new("RGBA", (64, 64))
+    d = ImageDraw.Draw(street)
+    grass, leaf = ((34, 92, 84), (30, 110, 92)) if night else ((104, 206, 120), (52, 172, 104))
+    d.rectangle((0, 50, 63, 63), fill=grass)
+    for x, r in ((8, 6), (55, 7)):
+        d.rectangle((x - 1, 45, x, 52), fill=(110, 70, 60))
+        d.ellipse((x - r, 36, x + r, 48), fill=leaf)
+        d.ellipse((x - r + 2, 37, x, 42), fill=mix(leaf, WHITE, .22))
+    d.rectangle((39, 34, 42, 42), fill=(170, 74, 84))
+    d.rectangle((21, 44, 43, 54), fill=(206, 186, 206) if night else CREAM)
+    d.polygon([(17, 45), (32, 35), (47, 45)], fill=(190, 66, 84) if night else CORAL)
+    for x in (23, 36):
+        d.rectangle((x, 46, x + 5, 51), fill=PLUM)
+        d.rectangle((x + 1, 47, x + 4, 50), fill=mix(SUN, WHITE, .25) if night else (130, 210, 240))
+    d.rectangle((30, 47, 34, 54), fill=AQUA)
+    fur = (255, 170, 80)  # the cat on the roof, watching it go by
+    d.rectangle((23, 35, 26, 39), fill=fur)
+    d.rectangle((22, 32, 27, 35), fill=fur)
+    d.point([(22, 31), (27, 31)], fill=fur)
 
     def paint(im, d, i, turn):
+        go = i / FRAMES * 64 * (-1 if west else 1)
         if night and not grey:
             stars(d, i, 34)
-        for x in (-60, 0, 60):
-            cloud(d, x + i * 2 + 6, 6, .7, puff)
-            cloud(d, x + i * 2 + 36, 31, .8, puff)
+        for x in (-64, 0, 64):  # far clouds, then near ones
+            cloud(d, x + 40 - go, 15, .7, mix(puff, back.getpixel((0, 15)), .4))
+            cloud(d, x + 8 - go, 30, 1, puff)
         fall(d, i, w, (0, 0, 63, 54))
-        s = 2 * i / FRAMES - 1  # glide in, linger where it can be read, glide out
-        if train:
-            shift = 64 * (.1 * s + .9 * s ** 5) * (-1 if west else 1)
-            y = 8 + round(math.sin(turn * 2))
-            im.paste(train, (round(32 - train.width / 2 + shift), y), train)
-            if i % 10 < 2:
-                nose = round(32 + (-1 if west else 1) * (train.width / 2 - 26) + shift)
-                d.point((nose, y + 1), fill=(255, 50, 60))
-        # The garden
-        d.ellipse((-24, 47, 88, 90), fill=(34, 92, 84) if night else (104, 206, 120))
-        for x, r in ((6, 6), (57, 7)):
-            sway = round(math.sin(turn + x))
-            d.rectangle((x - 1, 44, x, 53), fill=(110, 70, 60))
-            leaf = (30, 110, 92) if night else (52, 172, 104)
-            d.ellipse((x - r + sway, 34, x + r + sway, 47), fill=leaf)
-            d.ellipse((x - r + 2 + sway, 35, x + sway, 40), fill=mix(leaf, WHITE, .22))
-        # Home
-        d.rectangle((41, 31, 44, 38), fill=(170, 74, 84))
-        for k in range(3):
-            q = (i / FRAMES + k / 3) % 1
-            px, py = 42 + 3 * math.sin(q * 5), 30 - q * 9
-            if abs(s) > .55 or not train:
-                d.ellipse((px - 1 - q, py - 1 - q, px + 1 + q, py + 1 + q), fill=mix(puff, WHITE, .3))
-        d.rectangle((19, 42, 45, 54), fill=CREAM if not night else (206, 186, 206))
-        d.polygon([(15, 43), (32, 31), (49, 43)], fill=CORAL if not night else (190, 66, 84))
-        heart(d, 31, 37, SUN)
-        glow = mix(SUN, WHITE, .25 + .15 * math.sin(turn)) if night else (130, 210, 240)
-        for x in (21, 38):
-            d.rectangle((x, 45, x + 5, 50), fill=PLUM)
-            d.rectangle((x + 1, 46, x + 4, 49), fill=glow)
-        d.rectangle((30, 46, 34, 54), fill=AQUA)
-        d.point((33, 50), fill=SUN)
-        # The cat on the roof watches it go by
-        look = 0 if not train else (1 if s > 0 else -1) * (-1 if west else 1)
-        fur = (255, 170, 80)
-        d.rectangle((22, 34, 25, 37), fill=fur)
-        d.rectangle((22 + look, 30, 26 + look, 33), fill=fur)
-        d.point((22 + look, 29), fill=fur)
-        d.point((26 + look, 29), fill=fur)
-        d.point((21, 36 + round(math.sin(turn * 3))), fill=fur)
+        roll(im, street, go)
+        if plane:
+            bob = round(2 * math.sin(turn))
+            x, y = (64 - plane.width) // 2, 14 + bob
+            for n in range(5):  # wind
+                q = (n * 29 - go * 2) % 84 - 14
+                d.line((q, 13 + n * 5, q + 7, 13 + n * 5), fill=mix(puff, WHITE, .4))
+            im.paste(plane, (x, y), plane)
+            if i % 15 < 8:
+                lamp = x + (plane.width - 10 if west else 8)
+                d.rectangle((lamp, y - 1, lamp + 1, y), fill=(255, 50, 60))
+            k = 2 if len(code) <= 7 else 1
+            pop_centre(d, code, 1 if k == 2 else 4, SUN, k)
         d.rectangle((0, 55, 63, 63), fill=PLUM)
-        centre(d, city or ("PASSING BY" if p else "CLEAR SKIES"), 57, SUN)
-    out = animate(back, paint)
-    out.ms = 160
-    return out
+        centre(d, strip, 57, SUN)
+    return animate(back, paint)
 
 
 def weather_sky(w):
@@ -6027,7 +6007,7 @@ class Pixoo:
     # While loops are allowed, everything goes slowly: a loop stays five minutes, a still one minute, and neither is sent again meanwhile.
     BREAK = 1200
     HOLD, PAUSE, SETTLE, QUIET = 300, 60, 10, .035
-    MOVING = ("house", "trippy", "fun", "dates", "photos", "art")
+    MOVING = ("house", "trippy", "fun", "dates", "photos", "art", "sky")
     BREATH = 2  # seconds between two commands in a row
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
@@ -6439,6 +6419,7 @@ class Board:
         self.inside, self.caper = [], "roof"  # guests in the house, newest last
         self.cache, self.cached_at, self.cache_key = None, 0, None
         self.kind, self.seed, self.until, self.extra = "clock", 0, 0, None
+        self.started_at = time.time()
         self.bag, self.queue, self.pending, self.guests = [], [], [], []
         self.song, self.overhead_at, self.address = None, 0, ""
         self.dice = random.Random()
@@ -6491,6 +6472,7 @@ class Board:
         if kind == "house":
             dark = self.weather.now()["night"]
             self.caper = self.dice.choices(CAPERS, (4, 0 if dark else 3, 2 if dark else .4, 1, 2, 3))[0]
+        self.started_at = time.time()
         self.until = time.time() + (seconds or max(self.cfg["every"], self.pixoo.stay(kind)))
         self.wake.set()
 
@@ -6751,7 +6733,8 @@ class Board:
             return scene_house(self.weather.now(), family, names, accent_of(cover) if music else None,
                                self.spotify.track["title"] if music else "", self.extra, self.birthday(), self.caper)
         if k == "sky":
-            return scene_sky(self.flights, self.weather.now(), self.seed + int(time.time() // 15))
+            # the nearest plane first, then the next ones
+            return scene_sky(self.flights, self.weather.now(), int((time.time() - self.started_at) // (self.pixoo.stay("sky") or 15)))
         if k == "message":
             return scene_message(self.cfg["message"] or "Hello!", seed=seed)
         if k == "facts":

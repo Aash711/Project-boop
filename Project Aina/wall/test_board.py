@@ -49,6 +49,9 @@ class T(unittest.TestCase):
         s.b.flights.routes.clear(); s.route=404; s.b.flights.poll_near(); s.assertNotIn("to",next(q for q in s.b.flights.near if q["name"]=="DAL1"))
         for tr in (None,10,270):
             for n in range(3): s.b.flights.near[0]["track"]=tr; s.assertEqual(len(B.scene_sky(s.b.flights,s.b.weather.now(),n)),30)
+        s.b.flights.near=[dict(d=n,x=1,y=2,name=c,track=t,to="LHR",city=y) for n,(c,t,y) in enumerate((("A1",90,"Oslo"),("LONGNAME9",300,"Thiruvananthapuram"),("",None,"")))]; s.b.flights.near_at=time.time()
+        for n in range(3): s.assertGreater(B.liveliest(B.scene_sky(s.b.flights,s.b.weather.now(),n),4)[1],.12)
+        s.b.pixoo.slow=s.b.cfg["moves"]=True; s.assertTrue(s.b.pixoo.moving("sky")); s.b.start("sky"); one=s.b.draw()[0].tobytes(); s.b.started_at-=290; s.assertEqual(s.b.draw()[0].tobytes(),one); s.b.started_at-=20; s.assertNotEqual(s.b.draw()[0].tobytes(),one)  # one plane per visit
         s.b.flights.near=[]; B.scene_sky(s.b.flights,s.b.weather.now())
     def test_http(s):
         v=ThreadingHTTPServer(("127.0.0.1",0),B.handler(s.b)); threading.Thread(target=v.serve_forever,daemon=True).start(); s.addCleanup(v.server_close); s.addCleanup(v.shutdown)
