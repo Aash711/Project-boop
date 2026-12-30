@@ -579,6 +579,25 @@ class T(unittest.TestCase):
         for day,t,want in ((0,8,1),(5,8,0),(0,14,0)):
             with mock.patch.object(B.time,"localtime",lambda *a,d=day,h=t:time.struct_time((2027,5,10,h,0,0,d,130,1))): s.assertEqual(b.train_time(),bool(want))
         old={**B.SETTINGS,"lively":True,"off":["facts","scan"]}; s.assertTrue(B.liven(old)); s.assertEqual(old["off"],["scan"]); old["off"].append("facts"); s.assertFalse(B.liven(old))
+    def test_log(s):
+        """Troubles also land in a small CSV file, without keys, and only the host can fetch it."""
+        import csv,tempfile
+        now=[time.time()]
+        with tempfile.TemporaryDirectory() as d,mock.patch("builtins.print"),mock.patch.object(B.time,"time",lambda:now[0]):
+            l=B.Log(); l.say("pixoo","before there is a file"); l.path,l.cfg=d+"/wall-log.csv",{"transit_key":"se cret/1","pin":"123456","phones":{}}
+            rows=lambda:list(csv.DictReader(open(l.path,newline="")))
+            l.say("trains","bad se cret/1 and se+cret%2F1, 123456"); s.assertEqual(rows()[0]["event"],"bad *** and ***, ***"); s.assertEqual(stat.S_IMODE(os.stat(l.path).st_mode),0o600)
+            for _ in range(20): l.say("flights",'no, "luck"\nat all'); now[0]+=60
+            s.assertEqual([r["event"] for r in rows() if r["part"]=="flights"],['no, "luck" at all']*2)
+            x=B.Pixoo({"moves":True,"pixoo":"h"}); x.slow=True; x.dim([Image.new("RGB",(64,64),(9,9,9))]*4,"trippy"); x.since=now[0]-600; x.sent_count=31
+            with mock.patch.object(B,"LOG",l): x.fell(ConnectionResetError())
+            r=rows()[-1]; s.assertEqual([r[k] for k in ("part","showing","pictures","minutes_up","pictures_sent","careful_level","moving_scenes")],["pixoo","trippy","4","10.0","31","1","on"]); s.assertTrue(r["event"].startswith("restarted after 10 min"))
+            l.FULL=10; l.say("wall","started"); s.assertTrue(os.path.exists(l.path+".old")); s.assertEqual(len(rows()),1)
+            l.path="/nowhere/x.csv"; l.say("wall","still runs")
+            with mock.patch.object(B.LOG,"path",d+"/wall-log.csv"):
+                v=B.Server(("127.0.0.1",0),B.handler(s.b)); threading.Thread(target=v.serve_forever,daemon=True).start(); s.addCleanup(v.server_close); s.addCleanup(v.shutdown); s.b.cfg["pin"]="4321"; u=f"http://127.0.0.1:{v.server_port}/log.csv"
+                with s.assertRaises(urllib.error.HTTPError) as e: urllib.request.urlopen(u)
+                s.assertEqual(e.exception.code,403); got=urllib.request.urlopen(urllib.request.Request(u,headers={"X-Pin":"4321"})).read().decode(); s.assertEqual(got.count("careful_level"),1); s.assertIn("restarted after",got); s.assertIn("started",got)
     def test_phones(s):
         """Who is home, by phones their owners added."""
         b=s.b; p=b.phones; p.WAIT=0; now=[time.time()]; A,C,R,X="aa:00:00:00:00:01","aa:00:00:00:00:02","aa:00:00:00:00:99","aa:00:00:00:00:41"; net={"192.168.1.1":R,"192.168.1.5":A,"192.168.1.6":C,"192.168.1.41":X}; asked=[]

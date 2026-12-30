@@ -193,7 +193,7 @@ echo "AddressFamily inet" | sudo tee /etc/ssh/sshd_config.d/10-home-only.conf &&
 
 | Problem | Try this |
 |---|---|
-| The Pixoo restarts or shows its own clock | Use the power adapter it came with. Look at **Setup**, then **Pixoo health** on the host page. After a restart, the wall sends less and dims bright scenes for two hours. `journalctl -u matrix-board` says what was showing each time. |
+| The Pixoo restarts or shows its own clock | Use the power adapter it came with. Look at **Setup**, then **Pixoo health** on the host page. After a restart, the wall sends less and dims bright scenes for two hours. `journalctl -u matrix-board` says what was showing each time. The same lines are in `wall-log.csv` next to `board.py`, which **Download the log (CSV)** fetches. |
 | Can't log in to the Pi | Give the first start 5 to 10 minutes. Check that the Wi-Fi is 2.4 GHz. If the password fails, write the card again. |
 | `scp` says "No such file" | Go to the folder with the files first. Downloads can also get renamed, like `board (1).py`. |
 | The page won't load | `sudo systemctl status matrix-board`, then `journalctl -u matrix-board -n 20 --no-pager` |

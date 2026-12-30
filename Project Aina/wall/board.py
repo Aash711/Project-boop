@@ -10,7 +10,7 @@ Images are sent to the Pixoo over Wi-Fi. A home-made board can fetch /frame.rgb
 instead: 64*64*3 bytes, RGB, top-left first.
 Needs: sudo apt install python3-pil
 """
-import base64, calendar, copy, datetime, getpass, gzip, hashlib, hmac, io, ipaddress, json, math, os, random, re, secrets, shutil, socket, sys, tempfile, threading, time, unicodedata, zipfile, zoneinfo
+import base64, calendar, copy, csv, datetime, getpass, gzip, hashlib, hmac, io, ipaddress, json, math, os, random, re, secrets, shutil, socket, sys, tempfile, threading, time, unicodedata, zipfile, zoneinfo
 import http.client, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageStat
@@ -76,6 +76,42 @@ WHITE, BLUE, ORANGE, GREEN, YELLOW, PINK = (
 
 
 # ---------- network ----------
+class Log:
+    """What went wrong and when, for the service's own log and as a small CSV file that opens in any spreadsheet."""
+    COLUMNS = ("time", "part", "event", "showing", "pictures", "light_percent", "minutes_up", "pictures_sent", "careful_level", "moving_scenes")
+    FULL = 1_000_000
+
+    def __init__(self):
+        self.path, self.cfg, self.lock, self.last = None, {}, threading.Lock(), {}
+
+    def say(self, part, event, **more):
+        event = " ".join(str(event).split())[:300]
+        for k in PRIVATE:  # an error message must never carry a key out
+            v = self.cfg.get(k)
+            if isinstance(v, str) and len(v) >= 6 and k != "pixoo" and k != "backed_up":
+                event = event.replace(v, "***").replace(urllib.parse.quote_plus(v), "***")
+        print(f"{part}: {event}", flush=True)
+        now = time.time()
+        with self.lock:
+            if not self.path or self.last.get(part, ("", 0))[0] == event and now - self.last[part][1] < 600:
+                return  # the same trouble again: one line every ten minutes will do
+            self.last[part] = (event, now)
+            try:
+                if os.path.exists(self.path) and os.path.getsize(self.path) > self.FULL:
+                    os.replace(self.path, self.path + ".old")
+                new = not os.path.exists(self.path)
+                with open(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", newline="") as f:
+                    w = csv.writer(f)
+                    if new:
+                        w.writerow(self.COLUMNS)
+                    w.writerow([time.strftime("%Y-%m-%d %H:%M:%S"), part, event] + [more.get(c, "") for c in self.COLUMNS[3:]])
+            except OSError as e:
+                print("log:", e, flush=True)
+
+
+LOG = Log()
+
+
 def fetch(url, data=None, headers=None, limit=5_000_000):
     """Return (status, body, headers). HTTP errors are returned, not raised."""
     body = data if isinstance(data, bytes) else urllib.parse.urlencode(data).encode() if data else None
@@ -5634,7 +5670,7 @@ class Pixoo:
         self.cfg, self.sent, self.sent_at, self.scene, self.error = cfg, None, 0, None, ""
         self.lit, self.level, self.looked_at, self.door = None, None, 0, None
         self.slow, self.turn = False, 0
-        self.falls, self.since, self.sent_count, self.was = [], None, 0, ""
+        self.falls, self.since, self.sent_count, self.was, self.now, self.noted = [], None, 0, "", {}, time.time()
         self.heard_at, self.channel, self.put_back = 0, None, 0
 
     @property
@@ -5646,8 +5682,13 @@ class Pixoo:
         now, why = time.time(), "restarted" if isinstance(getattr(e, "reason", e), ConnectionError) else "dropped off the Wi-Fi"
         self.falls = [f for f in self.falls if now - f[0] < 86400][-99:] + [(now, why)]
         up = f"{(now - self.since) / 60:.0f} min" if self.since else "no time"
-        print(f"pixoo: {why} after {up} and {self.sent_count} pictures, {now - self.sent_at:.0f}s after {self.was or 'nothing'}. Careful level {self.care}", flush=True)
+        LOG.say("pixoo", f"{why} after {up} and {self.sent_count} pictures, {now - self.sent_at:.0f}s after {self.was or 'nothing'}. Careful level {self.care}", **self.facts())
         self.since, self.sent_count = None, 0
+
+    def facts(self):
+        """The columns of the log that are about the Pixoo."""
+        return {**self.now, "minutes_up": round((time.time() - self.since) / 60, 1) if self.since else "", "pictures_sent": self.sent_count,
+                "careful_level": self.care, "moving_scenes": "on" if self.cfg.get("moves") else "off"}
 
     def health(self):
         return {"up": self.since and time.time() - self.since, "falls": len([1 for at, _ in self.falls if time.time() - at < 86400]),
@@ -5657,6 +5698,7 @@ class Pixoo:
         """Very bright pictures draw a lot of power, and a weak charger then lets the Pixoo restart."""
         load = max(sum(ImageStat.Stat(f).mean) / 765 for f in frames) * (self.level or 100) / 100
         most = self.LIGHT[self.care]
+        self.now = {"showing": kind, "pictures": len(frames), "light_percent": round(min(load, most) * 100)}
         self.was = f"{kind} ({len(frames)} pictures, {min(load, most):.0%} light)"
         return frames if load <= most else [f.point(lambda v: round(v * most / load)) for f in frames]
 
@@ -5700,7 +5742,7 @@ class Pixoo:
                 raise Refused(f"The Pixoo refused {body['Command']} ({code}, {result}{', ' + why if why else ''})")
             if not self.door:
                 self.since = time.time()
-                print("pixoo: connected" + (" (the newer model)" if door == self.DOORS[1] else ""), flush=True)
+                LOG.say("pixoo", "connected" + (" (the newer model)" if door == self.DOORS[1] else ""), **self.facts())
             self.door, self.slow, self.heard_at = door, door == self.DOORS[1], time.time()
             return reply
         raise refused or RuntimeError("Nothing there answers like a Pixoo")
@@ -5717,7 +5759,7 @@ class Pixoo:
         if self.channel is None:
             self.channel = channel
         elif channel != self.channel and self.lit and time.time() - self.put_back > 60:
-            print(f"pixoo: went back to its own face {time.time() - self.sent_at:.0f}s after {self.was or 'nothing'}", flush=True)
+            LOG.say("pixoo", f"went back to its own face {time.time() - self.sent_at:.0f}s after {self.was or 'nothing'}", **self.facts())
             self.put_back, self.scene, self.sent, self.channel = time.time(), None, None, None
 
     def light(self, on, level):
@@ -5966,7 +6008,7 @@ class Finds:
             self.book["titles"][name] = plain(topic)[:30]
             return True
         except Exception as e:  # skip a bad one and carry on
-            print("find:", type(e).__name__, flush=True)
+            LOG.say("find", type(e).__name__)
             return False
 
     def drop(self, name):
@@ -6370,7 +6412,7 @@ class Board:
                     if "house" not in self.cfg["off"] and self.kind not in ("off", "goodnight"):
                         self.queue += [("house", 20, n) for n in back]
             except Exception as e:
-                print("who is home:", type(e).__name__, flush=True)
+                LOG.say("who is home", type(e).__name__)
             time.sleep(60)
 
     def birthday(self):
@@ -6787,7 +6829,7 @@ class Board:
                 try:
                     self.cache = self.draw()
                 except Exception as e:  # one bad picture must not stop the show
-                    print("scene:", self.kind, repr(e), flush=True)
+                    LOG.say("scene", f"{self.kind} {e!r}")
                     self.cache = scene_clock(self.cfg["clock24"])
                 self.cached_at, self.cache_key = time.time(), key
             return self.cache
@@ -6851,7 +6893,7 @@ class Board:
                 self.until = min(self.until, time.time() + c["every"])
             if isinstance(new.get("moves"), bool) and new["moves"] != c["moves"]:
                 c["moves"] = new["moves"]
-                print("pixoo: moving scenes switched", "on" if c["moves"] else "off", flush=True)
+                LOG.say("pixoo", "moving scenes switched " + ("on" if c["moves"] else "off"), **self.pixoo.facts())
             for k in ("guests", "approve"):
                 if isinstance(new.get(k), bool):
                     c[k] = new[k]
@@ -6990,7 +7032,7 @@ class Board:
                 wait = self.spotify.poll()
             except Exception as e:
                 self.spotify.error, wait = str(e), min(max(wait, 5) * 2, 120)
-                print("spotify:", e, flush=True)
+                LOG.say("spotify", e)
             time.sleep(wait)
 
     def director_loop(self):
@@ -6998,7 +7040,7 @@ class Board:
             try:
                 self.direct()
             except Exception as e:
-                print("director:", repr(e), flush=True)
+                LOG.say("director", repr(e))
             time.sleep(1)
 
     def pixoo_loop(self):
@@ -7014,6 +7056,9 @@ class Board:
                     time.sleep(10)  # it has probably just restarted, and is still waking up
                 misses = 0
                 self.pixoo.listen()
+                if time.time() - self.pixoo.noted > 3600:  # quiet hours count too
+                    self.pixoo.noted = time.time()
+                    LOG.say("pixoo", f"fine at {time.strftime('%H:%M')}", **self.pixoo.facts())
                 if scene[0] == "off":
                     self.pixoo.error, wait = "", 2
                     time.sleep(wait)
@@ -7022,7 +7067,7 @@ class Board:
                 wait = 1
             except Exception as e:
                 self.pixoo.error, wait = "The Pixoo is not answering. It will be back in a moment" if misses < 6 else "The Pixoo is not answering. Check that it has power and Wi-Fi", min(wait * 2 + 3, 60)
-                print(f"pixoo at {self.cfg['pixoo']}:", e, flush=True)
+                LOG.say("pixoo", f"no luck at {self.cfg['pixoo']}: {e}", **self.pixoo.facts())
                 misses += 1
                 if self.pixoo.since and not isinstance(e, Refused):
                     self.pixoo.fell(e)
@@ -7032,12 +7077,12 @@ class Board:
                     wait = 15
                 try:
                     if misses >= 3 and self.pixoo.moved():
-                        print("pixoo: found it at", self.cfg["pixoo"], flush=True)
+                        LOG.say("pixoo", f"found it at {self.cfg['pixoo']}")
                         with self.lock:
                             save(self.cfg)
                         wait = 1
                 except Exception as e:
-                    print("pixoo search:", e, flush=True)
+                    LOG.say("pixoo search", e)
             time.sleep(wait)
 
     def football_loop(self):
@@ -7052,7 +7097,7 @@ class Board:
                         self.direct()
             except Exception as e:
                 self.football.error = str(e)
-                print("football:", e, flush=True)
+                LOG.say("football", e)
             time.sleep(wait)
 
     def find_now(self):
@@ -7060,7 +7105,7 @@ class Board:
             self.finds.look()
         except Exception as e:
             self.finds.error = str(e) if isinstance(e, RuntimeError) else f"GIPHY could not be reached ({type(e).__name__})"
-            print("finds:", self.finds.error, flush=True)
+            LOG.say("finds", self.finds.error)
             return False
         return True
 
@@ -7077,7 +7122,7 @@ class Board:
                     wait = self.tennis.poll()
             except Exception as e:
                 self.tennis.error = str(e)
-                print("tennis:", e, flush=True)
+                LOG.say("tennis", e)
             time.sleep(wait)
 
     def racing_loop(self):
@@ -7088,7 +7133,7 @@ class Board:
                     wait = self.racing.poll()
             except Exception as e:
                 self.racing.error = str(e)
-                print("f1:", e, flush=True)
+                LOG.say("f1", e)
             time.sleep(wait)
 
     def train_loop(self):
@@ -7100,7 +7145,7 @@ class Board:
                     self.trains.poll()
             except Exception as e:
                 self.trains.error, wait = str(e) if isinstance(e, RuntimeError) else "Train times could not be reached", 600
-                print("trains:", self.trains.error, flush=True)  # not the address, which holds the key
+                LOG.say("trains", self.trains.error)  # not the address, which holds the key
             for _ in range(wait // 5):
                 time.sleep(5)
                 if not self.trains.at and wait == 150:
@@ -7114,7 +7159,7 @@ class Board:
                     wait = self.cricket.poll()
             except Exception as e:
                 self.cricket.error = "Cricket scores could not be reached"
-                print("cricket:", e, flush=True)
+                LOG.say("cricket", e)
             for _ in range(int(wait // 5)):  # new teams are looked up at once
                 time.sleep(5)
                 if not self.cricket.looked_at:
@@ -7136,7 +7181,7 @@ class Board:
                 self.weather.poll_cities()
             except Exception as e:
                 self.weather.error, wait = str(e), 300
-                print("weather:", e, flush=True)
+                LOG.say("weather", e)
             time.sleep(wait)
 
     def flight_loop(self):
@@ -7151,7 +7196,7 @@ class Board:
                 wait = 20
             except Exception as e:
                 self.flights.error, wait = str(e), min(wait * 2, 300)
-                print("flights:", e, flush=True)
+                LOG.say("flights", e)
             self.wake.clear()
             time.sleep(2)
             self.wake.wait(wait) if wait <= 20 else time.sleep(wait)
@@ -7261,7 +7306,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <details><summary>Tennis players you follow</summary><p>Their matches always show. So do the big rounds.</p><textarea id=tennis rows=3 aria-label="Tennis players, one per line" placeholder="One surname per line"></textarea><button id=sendt>Save players</button></details>
 <details><summary>Cricket teams you follow</summary><p>Full names, like India, India Women or Mumbai Indians.</p><textarea id=cricket rows=3 aria-label="Cricket teams, one per line"></textarea><button id=sendk>Save teams</button></details>
 <details><summary>Backup</summary><p id=bks></p><div class=row><button id=bkd>Save a backup</button><label class=file>Bring one back<input type=file id=bku accept=".zip,application/zip"></label></div><p id=bkm role=status style="margin:12px 0 0"></p><p style="margin:12px 0 0">It holds your photos, names, dates and settings, so keep it private. Your PIN, passwords and keys are left out.</p></details>
-<details id=pxd><summary>Pixoo health</summary><p id=px role=status></p></details></div>
+<details id=pxd><summary>Pixoo health</summary><p id=px role=status></p><button id=csv>Download the log (CSV)</button></details></div>
 <nav id=tabs><button data-t=scenes>Scenes</button><button data-t=party>Party</button><button data-t=plans>Plans</button><button data-t=photos>Photos</button><button data-t=setup>Setup</button></nav></div></main><script>
 const $=i=>document.getElementById(i),N={auto:'Auto mix',dates:'Special days',countdown:'Countdowns',trash:'Trash day',package:'Packages',memory:'On this day',recap:'Year in review',note:'Love notes',cricket:'Cricket',trains:'Caltrain',wifi:'Wi-Fi code',party:'Party game',storm:'Emoji storm',spin:'Spinning wheel',picked:'Spinning wheel',leave:'Time to leave',focus:'Focus timer',focusdone:'Focus timer',art:'Album art',match:'Barca match',f1:'F1 weekend',tennis:'Tennis scores',house:'Living house',sky:'Planes overhead',flight:'My flight',fun:'Random scenes',cities:'Mumbai and London',game:'Mini game',message:'My message',trippy:'Trippy art',facts:'Fun facts',photos:'Camera roll',guests:'Guest wall',clock:'Clock',scan:'Guest QR code',morning:'Morning show',goodnight:'Good night',off:'Asleep'};
 const G=[['Fun and art',['fun','trippy','house','facts','game']],['Music and photos',['art','photos','memory','guests']],['Today at home',['morning','clock','dates','countdown','trash','package','recap']],['Sports',['match','cricket','f1','tennis']],['Out and about',['sky','flight','trains','cities']],['Messages',['message','note','scan']]],
@@ -7305,7 +7350,7 @@ const IB=[['Biryani or tacos?','Biryani, Tacos'],['Best movie snack?','Popcorn, 
 $('gq').replaceChildren(...IB.map(([q],n)=>el('option',{value:n,textContent:q})),el('option',{value:'',textContent:'My own question'}));$('gq').onchange=()=>{const q=IB[$('gq').value]||['',''];$('gt').value=q[0];$('ga').value=q[1]};$('gq').onchange();
 $('gp').onclick=()=>gm({do:'poll',question:$('gt').value,options:$('ga').value.split(',')});$('gd').onclick=()=>gm({do:'draw'});$('ge').onclick=()=>gm({do:'end'});$('gc').onclick=()=>gm({do:'clear'});$('gk').onclick=()=>gm({do:'keep'});$('sendw').onclick=()=>{$('wm').textContent='';set({wheels:$('wheels').value.split('\\n')})};$('sendk').onclick=()=>set({cricket:$('cricket').value.split('\\n')});
 $('wfb').onclick=()=>call('/wifi',{show:true}).then(async r=>{await tick();$('wfm').textContent=r.say||''});$('sendtr').onclick=()=>set({station:$('station').value,trains:$('trains').value});
-$('bkd').onclick=async()=>{$('bkd').disabled=true;$('bkm').textContent='Packing. This can take a minute.';try{const r=await fetch('/backup',{headers:{'X-Pin':pin}});if(!r.ok)throw 0;const u=URL.createObjectURL(await r.blob());el('a',{href:u,download:'party-wall-'+S.today+'.zip'}).click();setTimeout(()=>URL.revokeObjectURL(u),60000);$('bkm').textContent='Done. Look in your downloads.'}catch{$('bkm').textContent='That did not work. Try again.'}$('bkd').disabled=false;tick()};
+$('csv').onclick=async()=>{try{const r=await fetch('/log.csv',{headers:{'X-Pin':pin}});if(!r.ok)throw 0;const l=el('a',{href:URL.createObjectURL(await r.blob()),download:'wall-log.csv'});l.click();setTimeout(()=>URL.revokeObjectURL(l.href),60000)}catch{$('px').textContent='The log could not be fetched. Try again.'}};$('bkd').onclick=async()=>{$('bkd').disabled=true;$('bkm').textContent='Packing. This can take a minute.';try{const r=await fetch('/backup',{headers:{'X-Pin':pin}});if(!r.ok)throw 0;const u=URL.createObjectURL(await r.blob());el('a',{href:u,download:'party-wall-'+S.today+'.zip'}).click();setTimeout(()=>URL.revokeObjectURL(u),60000);$('bkm').textContent='Done. Look in your downloads.'}catch{$('bkm').textContent='That did not work. Try again.'}$('bkd').disabled=false;tick()};
 $('bku').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f||!confirm('Replace the settings here with the ones in this backup? Photos here are kept.'))return;$('bkm').textContent='Bringing it back. This can take a few minutes.';try{const r=await call('/restore',f,true);if(r.ok)first=1;await tick();$('bkm').textContent=r.say}catch{$('bkm').textContent='That did not work. Try again.'}};
 const BN={trash:'Trash',recycling:'Recycling',compost:'Compost'};$('tbins').replaceChildren(...Object.entries(BN).map(([k,n])=>el('label',{textContent:n},el('select',{id:'b-'+k},...[['weekly','Every week'],['now','Every 2 weeks, from this one'],['next','Every 2 weeks, from the next'],['','Never']].map(([v,t])=>el('option',{value:v,textContent:t}))))));
 $('sendb').onclick=()=>set({trash_day:$('tday').value===''?null:+$('tday').value,bins:Object.fromEntries(Object.keys(BN).map(k=>[k,$('b-'+k).value]))});$('tout').onclick=()=>set({trash_out:!S.trash.out});$('tlate').onclick=()=>set({trash_later:!S.trash.later});
@@ -7456,6 +7501,15 @@ def handler(board):
                     with board.lock:
                         board.cfg["backed_up"] = today().isoformat()
                         save(board.cfg)
+            elif path == "/log.csv":
+                if self.host():
+                    out = b""
+                    for name in (f"{LOG.path}.old", LOG.path):
+                        if LOG.path and os.path.exists(name):
+                            with open(name, "rb") as f:
+                                part = f.read()
+                            out += part.split(b"\n", 1)[-1] if out else part
+                    self.reply("text/csv; charset=utf-8", out or (",".join(Log.COLUMNS) + "\r\n").encode())
             elif path == "/frame.rgb":
                 self.reply("application/octet-stream", board.frame().tobytes())
             elif path in ("/frame.png", "/frame.gif"):
@@ -7710,6 +7764,8 @@ def run():
         save(cfg)
     if cfg["mode"] not in ("auto", *SCENES):  # chosen before an update moved it
         cfg["mode"] = "auto"
+    LOG.path, LOG.cfg = os.path.join(HERE, "wall-log.csv"), cfg
+    LOG.say("wall", "started")
     board = Board(cfg)
     server = Server(("", PORT), handler(board))
     loops = [board.music_loop, board.flight_loop, board.weather_loop, board.football_loop, board.racing_loop, board.cricket_loop, board.train_loop, board.tennis_loop, board.finds_loop, board.phone_loop, board.director_loop]

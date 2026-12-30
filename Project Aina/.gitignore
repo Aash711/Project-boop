@@ -3,6 +3,7 @@ personal.json
 config.json
 config.json.tmp
 config.json.bak
+wall-log.csv*
 photos/
 finds/
 *backup*.zip
