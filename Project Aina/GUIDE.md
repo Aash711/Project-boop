@@ -43,7 +43,7 @@ flowchart LR
 | Raspberry Pi Zero W | Slow but enough. A Zero 2 W is faster. |
 | microSD card | 8 GB or more |
 | Micro-USB power supply | 5 V, 2.5 A |
-| Divoom Pixoo 64 | The 64×64 screen |
+| Divoom Pixoo 64 | The 64×64 screen. The wall supports the first model and the newer Pixoo 64 II. |
 | Google speaker or display | Optional, for Google Home |
 
 You also need a computer with an SD card reader, and 2.4 GHz Wi-Fi. The Zero W can't use 5 GHz.
@@ -126,6 +126,12 @@ Setup asks for these. All are optional:
 | Latitude and longitude | Local weather and planes overhead | Any map app |
 
 Weather, planes and scores need no key.
+
+**If the Divoom app gets stuck while adding the Pixoo**
+- **At 60%:** it can't join your Wi-Fi. It needs 2.4 GHz, and a name and password with only letters and numbers. If you give 2.4 GHz its own name, teach the Pi the new network *before* you change the router.
+- **At 80%:** it's on your Wi-Fi but can't reach Divoom. Restart it, and check that your router hasn't blocked it. Leave the firewall on.
+
+**The newer model is slower.** It takes about 1.5 seconds to receive each picture. The wall shows a still first, then a shorter loop of 10 pictures.
 
 ## 7. Bring in your guests
 

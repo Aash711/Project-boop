@@ -5546,16 +5546,45 @@ def load_photo(name):
 # ---------- Pixoo 64 ----------
 class Pixoo:
     FIND = "https://app.divoom-gz.com/Device/ReturnSameLANDevice"
+    # The first Pixoo 64 and the newer one (Pixoo 64 II) take the same commands at different addresses.
+    DOORS = ("/post", ":9000/divoom_api")
+    # The newer one needs about 1.5 seconds for each picture, so it gets a still at once and then a shorter loop.
+    SLOW_FRAMES, SLOW_STAY = 10, 60
 
     def __init__(self, cfg):
         self.cfg, self.sent, self.sent_at, self.scene, self.error = cfg, None, 0, None, ""
-        self.lit, self.level, self.looked_at = None, None, 0
+        self.lit, self.level, self.looked_at, self.door = None, None, 0, None
+
+    @property
+    def slow(self):
+        return self.door == self.DOORS[1]
 
     def command(self, **body):
-        code, raw, _ = fetch(f"http://{self.cfg['pixoo']}/post", json.dumps(body).encode(),
-                             {"Content-Type": "application/json"})
-        if code != 200 or json.loads(raw).get("error_code", 0) != 0:
-            raise RuntimeError(f"The Pixoo refused an image ({code})")
+        """Command has to come first in the message. Tries both doors until one answers, then stays with it."""
+        refused = None
+        for door in (self.door,) if self.door else self.DOORS:
+            try:
+                code, raw, _ = fetch(f"http://{self.cfg['pixoo']}{door}", json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+                reply = json.loads(raw) if code == 200 else {}
+            except urllib.error.URLError as e:
+                self.door = None
+                if not isinstance(e.reason, ConnectionRefusedError):
+                    raise
+                refused = e
+                continue
+            except ValueError:
+                code, reply = "no sense in its answer", {}
+            result = reply.get("error_code", reply.get("ReturnCode")) if isinstance(reply, dict) else None
+            if result != 0:
+                if not self.door and door != self.DOORS[-1]:
+                    continue  # something else may live behind this door
+                raise RuntimeError(f"The Pixoo refused {body['Command']} ({code}, {result})")
+            if not self.door:
+                print("pixoo: connected" + (" (the newer model)" if door == self.DOORS[1] else ""), flush=True)
+            self.door = door
+            return
+        raise refused or RuntimeError("Nothing there answers like a Pixoo")
 
     def light(self, on, level):
         """Screen on or off, and how bright. Only sent when it changes."""
@@ -5566,23 +5595,37 @@ class Pixoo:
             self.command(Command="Channel/SetBrightness", Brightness=level)
             self.level = level
 
-    def upload(self, frames):
+    def upload(self, frames, wanted=lambda: True):
+        """Send a loop. False if it was no longer wanted before it was done."""
+        ms, frames = getattr(frames, "ms", STEP_MS), list(frames)
+        if all(im.tobytes() == frames[0].tobytes() for im in frames[1:]):
+            frames = frames[:1]
+        elif self.slow:
+            step = -(-len(frames) // self.SLOW_FRAMES)
+            frames, ms = frames[::step], ms * step
+        if self.slow and len(frames) == 1:
+            ms = 1000  # with a longer time, the newer model would keep the next picture waiting
         # Without a reset, the Pixoo stops responding after about 300 images.
         self.command(Command="Draw/ResetHttpGifId")
         for n, im in enumerate(frames):
+            if n and not wanted():
+                return False
             self.command(Command="Draw/SendHttpGif", PicNum=len(frames), PicWidth=64, PicOffset=n, PicID=1,
-                         PicSpeed=getattr(frames, "ms", STEP_MS), PicData=base64.b64encode(im.tobytes()).decode())
+                         PicSpeed=ms, PicData=base64.b64encode(im.tobytes()).decode())
+        return True
 
-    def show(self, frames, scene, first=None, gap=30):
+    def show(self, frames, scene, first=None, gap=30, wanted=lambda: True):
         """Send the loop if it is worth sending. A new scene goes at once, led by the still
         image `first`; small changes within a scene wait `gap` seconds to spare the Pixoo."""
         raw, age = hashlib.sha256(b"".join(f.tobytes() for f in frames)).digest(), time.time() - self.sent_at
-        fresh = scene != self.scene
-        if not (fresh or (raw != self.sent and age >= gap) or age >= 300):
+        fresh, times = scene != self.scene, 4 if self.slow else 1
+        if not (fresh or (raw != self.sent and age >= gap * times) or age >= 300 * times):
             return False
-        if fresh and first:
-            self.upload([first])
-        self.upload(frames if self.cfg["animate"] else frames[:1])
+        self.scene = None
+        if fresh and (first or self.slow):
+            self.upload([first or frames[0]])
+        if not self.upload(frames if self.cfg["animate"] else frames[:1], wanted):
+            return False
         self.sent, self.sent_at, self.scene, self.error = raw, time.time(), scene, ""
         return True
 
@@ -5600,7 +5643,7 @@ class Pixoo:
         found = {ip for ip in (home_ip(ip) for _, ip in self.find()) if ip}
         if len(found) != 1 or found == {self.cfg["pixoo"]}:
             return False
-        self.cfg["pixoo"], self.lit, self.level, self.scene = found.pop(), None, None, None
+        self.cfg["pixoo"], self.lit, self.level, self.scene, self.door = found.pop(), None, None, None, None
         return True
 
 
@@ -5784,7 +5827,7 @@ class Board:
         if kind == "house":
             dark = self.weather.now()["night"]
             self.caper = self.dice.choices(CAPERS, (4, 0 if dark else 3, 2 if dark else .4, 1, 2, 3))[0]
-        self.until = time.time() + (seconds or self.cfg["seconds"])
+        self.until = time.time() + (seconds or max(self.cfg["seconds"], self.pixoo.SLOW_STAY if self.pixoo.slow else 0))
         self.wake.set()
 
     # The daily routine
@@ -6694,6 +6737,10 @@ class Board:
                 print("director:", repr(e), flush=True)
             time.sleep(1)
 
+    def wanted(self, scene):
+        with self.lock:
+            return self.scene() == scene
+
     def pixoo_loop(self):
         wait, misses = 1, 0
         while True:
@@ -6708,7 +6755,7 @@ class Board:
                     self.pixoo.error, wait = "", 2
                     time.sleep(wait)
                     continue
-                self.pixoo.show(frames, scene, cover, 15 if scene[0] == "sky" else 30)
+                self.pixoo.show(frames, scene, cover, 15 if scene[0] == "sky" else 30, lambda: self.wanted(scene))
                 wait = 1
             except Exception as e:
                 self.pixoo.error, wait = f"Can't reach the Pixoo: {e}", min(wait * 2 + 3, 60)

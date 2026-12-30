@@ -485,6 +485,9 @@ class T(unittest.TestCase):
                 except Exception as e: bad.append(repr(e))
                 s.b.cache=None
         t=[threading.Thread(target=look) for _ in range(8)]; [x.start() for x in t]; [x.join() for x in t]; s.assertEqual(bad,[])
+    def test_slow_stay(s):
+        b=s.b; b.cfg["seconds"]=20; b.start("trippy"); s.assertLess(b.until-time.time(),21); b.pixoo.door=B.Pixoo.DOORS[1]; b.start("trippy"); s.assertGreater(b.until-time.time(),58)
+        now=b.scene(); s.assertTrue(b.wanted(now)); b.start("clock"); s.assertFalse(b.wanted(now))
     def test_wifi(s):
         b=s.b
         with s.assertRaises(ValueError): b.show_wifi()
@@ -563,12 +566,42 @@ class P(unittest.TestCase):
             def log_message(q,*a): pass
         v=ThreadingHTTPServer(("127.0.0.1",0),H); threading.Thread(target=v.serve_forever,daemon=True).start(); s.addCleanup(v.server_close); s.addCleanup(v.shutdown)
         x=B.Pixoo({"animate":True,"pixoo":f"127.0.0.1:{v.server_port}"}); a=Image.new("RGB",(64,64),(1,2,3)); b=Image.new("RGB",(64,64),(9,9,9))
-        s.assertTrue(x.show([a]*3,"art")); s.assertEqual([g["Command"] for g in got],["Draw/ResetHttpGifId"]+["Draw/SendHttpGif"]*3); s.assertEqual([(g["PicOffset"],g["PicNum"]) for g in got[1:]],[(0,3),(1,3),(2,3)]); s.assertEqual(base64.b64decode(got[1]["PicData"]),a.tobytes())
-        s.assertFalse(x.show([a]*3,"art")); s.assertFalse(x.show([b]*3,"art")); s.assertTrue(x.show([b]*3,"flight"))
-        x.sent_at-=31; s.assertFalse(x.show([b]*3,"flight")); s.assertTrue(x.show([a]*3,"flight")); x.sent_at-=301; s.assertTrue(x.show([a]*3,"flight"))
+        s.assertTrue(x.show([a,b,a],"art")); s.assertEqual([g["Command"] for g in got],["Draw/ResetHttpGifId"]+["Draw/SendHttpGif"]*3); s.assertEqual([(g["PicOffset"],g["PicNum"]) for g in got[1:]],[(0,3),(1,3),(2,3)]); s.assertEqual(base64.b64decode(got[1]["PicData"]),a.tobytes())
+        s.assertFalse(x.show([a,b,a],"art")); s.assertFalse(x.show([b]*3,"art")); s.assertTrue(x.show([b]*3,"flight"))
+        x.sent_at-=31; s.assertFalse(x.show([b]*3,"flight")); s.assertTrue(x.show([a,b,a],"flight")); x.sent_at-=301; s.assertTrue(x.show([a,b,a],"flight"))
         err[0]=1
-        with s.assertRaises(RuntimeError): x.show([a]*3,"sky")
-        err[0]=0; s.assertTrue(x.show([a]*3,"sky"))
+        with s.assertRaises(RuntimeError): x.show([a,b,a],"sky")
+        err[0]=0; s.assertTrue(x.show([a,b,a],"sky"))
+    def new_model(s):
+        """A stand-in for the Pixoo 64 II: port 80 shut, 9000 open, other replies."""
+        from http.server import BaseHTTPRequestHandler
+        got=[]; code=[0]
+        class H(BaseHTTPRequestHandler):
+            protocol_version="HTTP/1.1"
+            def do_POST(q):
+                raw=q.rfile.read(int(q.headers["Content-Length"])); assert raw.startswith(b'{"Command"') and q.path=="/divoom_api"; got.append(json.loads(raw))
+                o=json.dumps({"Command":got[-1]["Command"],"DeviceId":1,"ReturnCode":code[0],"ReturnMessage":""}).encode()
+                q.send_response(200); q.send_header("Transfer-Encoding","chunked"); q.end_headers(); q.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n"%(len(o),o))
+            def log_message(q,*a): pass
+        v=ThreadingHTTPServer(("127.0.0.1",0),H); threading.Thread(target=v.serve_forever,daemon=True).start(); s.addCleanup(v.server_close); s.addCleanup(v.shutdown)
+        import socket
+        k=socket.socket(); k.bind(("127.0.0.1",0)); shut=k.getsockname()[1]; k.close()
+        for q in (mock.patch.object(B.Pixoo,"DOORS",(f":{shut}/post",f":{v.server_port}/divoom_api")),mock.patch("builtins.print")): q.start(); s.addCleanup(q.stop)
+        return B.Pixoo({"animate":True,"pixoo":"127.0.0.1"}),got,code
+    def test_new_model(s):
+        x,got,code=s.new_model(); c=[Image.new("RGB",(64,64),(n,2,3)) for n in range(30)]; s.assertFalse(x.slow)
+        x.light(True,80); s.assertTrue(x.slow); s.assertEqual([g["Command"] for g in got],["Channel/OnOffScreen","Channel/SetBrightness"]); got.clear()
+        s.assertTrue(x.show(c,"fun")); g=[k for k in got if k["Command"]=="Draw/SendHttpGif"]; s.assertEqual([(k["PicNum"],k["PicOffset"],k["PicSpeed"]) for k in g],[(1,0,1000)]+[(10,n,300) for n in range(10)])
+        got.clear(); x.sent_at-=100; s.assertFalse(x.show(c[1:],"fun")); x.sent_at-=30; s.assertTrue(x.show(c[1:],"fun")); s.assertEqual(len(got),11)
+        got.clear(); s.assertTrue(x.show([c[0]]*30,"qr")); s.assertEqual([k.get("PicNum") for k in got],[None,1,None,1])
+        got.clear(); left=[3]
+        def wanted(): left[0]-=1; return left[0]>0
+        s.assertFalse(x.show(c,"fun",wanted=wanted)); s.assertIsNone(x.scene); s.assertEqual(len(got),2+1+3); s.assertTrue(x.show(c,"fun"))
+        code[0]=1
+        with s.assertRaises(RuntimeError): x.show(c,"sky")
+        code[0]=0; s.assertTrue(x.show(c,"sky")); x.cfg["pixoo"]="127.0.0.2"
+        with mock.patch.object(B,"fetch",side_effect=urllib.error.URLError(ConnectionRefusedError(111,"refused"))),s.assertRaises(urllib.error.URLError): x.show(c,"x")
+        s.assertIsNone(x.door)
     def test_ip(s): s.assertEqual([B.home_ip(i) for i in("10.0.0.5 ","8.8.8.8","127.0.0.1","x/y")],["10.0.0.5",None,None,None])
 class C(unittest.TestCase):
     def test_every_hour(s):
