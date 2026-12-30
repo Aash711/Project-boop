@@ -112,6 +112,11 @@ class Log:
 LOG = Log()
 
 
+def figure(x, spare=None):
+    """A number from somebody else's data, or the spare when it is not one."""
+    return x if isinstance(x, (int, float)) and not isinstance(x, bool) and abs(x) < 1e9 else spare
+
+
 def fetch(url, data=None, headers=None, limit=5_000_000):
     """Return (status, body, headers). HTTP errors are returned, not raised."""
     body = data if isinstance(data, bytes) else urllib.parse.urlencode(data).encode() if data else None
@@ -249,14 +254,17 @@ class Spotify:
             if url:
                 code, raw, _ = fetch(url)
                 if code == 200:
-                    self.cover = Image.open(io.BytesIO(raw)).convert("RGB").resize((64, 64), Image.LANCZOS)
                     self.cover_url = url
+                    try:
+                        self.cover = Image.open(io.BytesIO(raw)).convert("RGB").resize((64, 64), Image.LANCZOS)
+                    except (OSError, ValueError, SyntaxError):  # a spoiled cover should not hide the song
+                        LOG.say("spotify", "a cover could not be read")
             else:
                 self.cover_url = None
-        self.track = {"title": item.get("name", ""), "playing": bool(d.get("is_playing")),
-                      "artist": ", ".join(a["name"] for a in item.get("artists", [])),
-                      "at": (d.get("progress_ms") or 0) / 1000, "seen": time.time(),
-                      "length": (item.get("duration_ms") or 0) / 1000}
+        self.track = {"title": str(item.get("name") or ""), "playing": bool(d.get("is_playing")),
+                      "artist": ", ".join(str(a["name"]) for a in item.get("artists") or [] if a.get("name")),
+                      "at": figure(d.get("progress_ms"), 0) / 1000, "seen": time.time(),
+                      "length": figure(item.get("duration_ms"), 0) / 1000}
         self.error = ""
         return 5
 
@@ -283,6 +291,22 @@ class Flights:
         self.near, self.near_at, self.error = [], 0, ""
         self.routes = {}  # callsign: where it is going, looked up once
 
+    @staticmethod
+    def tidy(p):
+        """A plane with sound numbers, or None."""
+        if not isinstance(p, dict) or figure(p.get("lat")) is None or figure(p.get("lon")) is None:
+            return None
+        alt = p.get("alt_baro")
+        return {**p, "alt_baro": alt if alt == "ground" else figure(alt), "gs": figure(p.get("gs")), "track": figure(p.get("track"))}
+
+    @staticmethod
+    def tidy_route(route):
+        """A route with two real airports, or None."""
+        ends = [route.get(k) for k in ("origin", "destination")] if isinstance(route, dict) else [None]
+        if not all(isinstance(e, dict) and isinstance(e.get("iata_code"), str) and None not in (figure(e.get("latitude")), figure(e.get("longitude"))) for e in ends):
+            return None
+        return {**route, "callsign_icao": route.get("callsign_icao") if isinstance(route.get("callsign_icao"), str) else ""}
+
     def callsign(self):
         """The code to look for: from the route if known, else from the airline table."""
         if self.route and self.route.get("callsign_icao"):
@@ -301,11 +325,11 @@ class Flights:
             status, body, _ = fetch(self.ROUTES + code)
             if status == 200:
                 found = json.loads(body)["response"]
-                self.route = found.get("flightroute") if isinstance(found, dict) else None
+                self.route = self.tidy_route(found.get("flightroute")) if isinstance(found, dict) else None
         status, body, _ = fetch(f"{self.PLANES}/callsign/{self.callsign()}")
         if status != 200:
             raise RuntimeError(f"Flight data answered {status}")
-        planes = [p for p in json.loads(body).get("ac") or [] if "lat" in p and "lon" in p]
+        planes = [p for p in map(self.tidy, json.loads(body).get("ac") or []) if p]
         if planes:
             self.plane, self.seen = planes[0], time.time()
         self.error = ""
@@ -318,15 +342,15 @@ class Flights:
         if status != 200:
             raise RuntimeError(f"Flight data answered {status}")
         out = []
-        for p in json.loads(body).get("ac") or []:
-            if "lat" not in p or "lon" not in p or p.get("alt_baro") == "ground":
+        for p in map(self.tidy, json.loads(body).get("ac") or []):
+            if not p or p["alt_baro"] == "ground":
                 continue
             d = km((lat, lon), (p["lat"], p["lon"]))
             if d <= self.RADIUS_KM:
                 east = ((p["lon"] - lon + 180) % 360 - 180) * math.cos(math.radians(lat)) * 111.32
                 out.append({"d": d, "x": east, "y": (p["lat"] - lat) * 110.57,
                             "track": p.get("track"), "alt": p.get("alt_baro"),
-                            "name": (p.get("flight") or p.get("r") or "").strip()})
+                            "name": str(p.get("flight") or p.get("r") or "").strip()})
         out.sort(key=lambda p: p["d"])
         for p in out[:3]:
             name = p["name"].upper()
@@ -343,9 +367,9 @@ class Flights:
         try:
             status, body, _ = fetch(self.ROUTES + name)
             route = json.loads(body)["response"]["flightroute"] if status == 200 else None
-            return {"code": route.get("callsign_iata") or name, "to": route["destination"]["iata_code"],
-                    "city": route["destination"].get("municipality") or ""} if route else {}
-        except (OSError, ValueError, KeyError, TypeError):
+            return {"code": str(route.get("callsign_iata") or name), "to": str(route["destination"]["iata_code"]),
+                    "city": str(route["destination"].get("municipality") or "")} if route else {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return {}
 
     def trip(self):
@@ -388,7 +412,7 @@ def mix(a, b, t):
 
 def plain(text):
     """Text reduced to what the pixel font can draw."""
-    text = unicodedata.normalize("NFKD", text.replace("\u2019", "'").replace("\u2018", "'")).upper()
+    text = unicodedata.normalize("NFKD", ("" if text is None else str(text)).replace("\u2019", "'").replace("\u2018", "'")).upper()
     return " ".join("".join(c if c in GLYPHS or c == " " else "" for c in text).split())
 
 
@@ -524,6 +548,11 @@ def roll(im, layer, shift):
     """Put a see-through layer on the picture, rolled to the left. What leaves on one side comes back on the other."""
     layer = ImageChops.offset(layer, -round(shift), 0)
     im.paste(layer, (0, 0), layer)
+
+
+def turns(lines, i):
+    """Lines that take turns. The first one is up halfway: that is the moment a still shows, and often the only one."""
+    return lines[(i * len(lines) // FRAMES - len(lines) // 2) % len(lines)]
 
 
 def cloud(d, x, y, size, colour):
@@ -2906,7 +2935,7 @@ class Football:
 
     @staticmethod
     def surname(name):
-        words = plain(name.split(". ")[-1]).split()
+        words = plain(str(name).split(". ")[-1]).split()
         return " ".join(words[-2:] if len(words) > 1 and words[-2] in ("DE", "VAN", "TER", "TEN", "DI", "DA", "EL", "LE", "LO", "LA") else words[-1:])
 
     def moments(self, commentary):
@@ -2996,7 +3025,7 @@ class Football:
         return {"id": event["id"], "league": league, "cup": self.LEAGUES.get(league, "FOOTBALL"), "kick": kick, "state": "off" if off else kind["state"],
                 "clock": kind.get("shortDetail") if kind.get("shortDetail") in ("HT", "FT", "AET") else status.get("displayClock", ""),
                 "home": side(sides["home"]), "away": side(sides["away"]), "ours": ours, "theirs": theirs, "goals": goals,
-                "every": every, "reds": reds, "period": status.get("period") or 0, "kicks": [],
+                "every": every, "reds": reds, "period": figure(status.get("period"), 0), "kicks": [],
                 "pens": tuple(int(sides[k]["shootoutScore"]) for k in ("home", "away")) if all(sides[k].get("shootoutScore") is not None for k in sides) else None}
 
     def matches(self, path, league=""):
@@ -3107,7 +3136,7 @@ def scene_f1_live(m):
         for i, im in enumerate(out):
             d = ImageDraw.Draw(im)
             d.rectangle((0, 0, 63, 9), fill=PLUM)
-            centre(d, notes[i * 2 // FRAMES], 2, SUN)
+            centre(d, turns(notes, i), 2, SUN)
         return out
 
     def flag(d, y0, y1, i):
@@ -3127,7 +3156,7 @@ def scene_f1_live(m):
             pop(d, name, x + 4, y - 17 - hop, WHITE)
         flag(d, 0, 4, i)
         d.rectangle((0, 55, 63, 63), fill=PLUM)
-        centre(d, (f"{m['kind']} RESULT", m["where"] or "WHAT A RACE!")[i * 2 // FRAMES], 57, SUN)
+        centre(d, turns((f"{m['kind']} RESULT", m["where"] or "WHAT A RACE!"), i), 57, SUN)
 
     def order(im, d, i, turn):
         d.rectangle((0, 0, 63, 9), fill=(220, 30, 50))
@@ -3262,7 +3291,7 @@ def scene_tennis_score(m):
         if over:
             confetti(d, i, 3, 14)
         d.rectangle((0, 55, 63, 63), fill=PLUM)
-        centre(d, notes[i * len(notes) // FRAMES], 57, SUN)
+        centre(d, turns(notes, i), 57, SUN)
     out = animate(gradient((22, 20, 60), (40, 40, 96)), paint)
     out.ms = 130
     return out
@@ -3400,9 +3429,9 @@ def scene_match(m, phase):
         us, them = m["pens"] if m["ours"] == "home" else m["pens"][::-1]
         won, lost = us > them, us < them
     if phase == "over":
-        notes = ["FULL TIME", "VISCA BARCA!" if won else "NEXT TIME..." if lost else "A POINT EACH"]
+        notes = ["VISCA BARCA!" if won else "NEXT TIME..." if lost else "A POINT EACH", "FULL TIME"]
         if m.get("pens"):
-            notes.insert(1, f"{m['pens'][0]}-{m['pens'][1]} ON PENS")
+            notes.insert(0, f"{m['pens'][0]}-{m['pens'][1]} ON PENS")
     else:
         left = max(0, m["kick"] - time.time())
         local = time.localtime(m["kick"])
@@ -3442,7 +3471,7 @@ def scene_match(m, phase):
             cloud(d, 25, 8, 1, (150, 160, 200))
             fall(d, i, {"sky": "rain"}, (22, 12, 42, 34))
         d.rectangle((0, 55, 63, 63), fill=PLUM)
-        centre(d, notes[i * len(notes) // FRAMES], 57, SUN)
+        centre(d, turns(notes, i), 57, SUN)
     out = animate(gradient((14, 18, 60), (40, 50, 120)), paint)
     out.ms = 170 if len(notes) > 2 else 130
     return out
@@ -3579,20 +3608,28 @@ def scene_house(w, family, guests=(), accent=None, song="", arrival=None, birthd
         beat = .5 + .5 * math.sin(turn * 2)
         if dark and not grey:
             stars(d, i, 24)
-        for x in (-60, 0, 60):
-            cloud(d, x + i * 2 + 6, 5, .7, puff)
+        for x in (-64, 0, 64):
+            cloud(d, x + i * 64 / FRAMES + 6, 5, 1, puff)
+        if not grey and not asleep:
+            fly = i / FRAMES * 88 - 12
+            if dark:  # a shooting star, or a balloon by day
+                d.line((fly * 1.4, 2 + fly / 8, fly * 1.4 - 7, 1 + fly / 8), fill=CREAM)
+            else:
+                d.ellipse((60 - fly, 1, 68 - fly, 9), fill=SUN)
+                d.line((64 - fly, 1, 64 - fly, 9), fill=CORAL, width=2)
+                d.rectangle((63 - fly, 11, 65 - fly, 12), fill=(150, 90, 60))
         d.rectangle((0, 53, 63, 55), fill=(40, 104, 84) if dark else (96, 196, 110))
         d.line((9, 5, 9, 16), fill=CREAM)  # club flag
         for q in range(8):
-            y = 5 + round(math.sin(turn * 2 - q * .8) * .8)
+            y = 5 + round(math.sin(turn * 2 - q * .8) * 1.6)
             d.line((8 - q, y, 8 - q, y + 4), fill=(BLAU, GRANA)[q // 2 % 2])
         # Roof and attic
         d.rectangle((45, 5, 48, 14), fill=(170, 74, 84))
         if not asleep:
             for k in range(3):
                 q = (i / FRAMES + k / 3) % 1
-                x, y = 46 + 2 * math.sin(q * 6), 4 - q * 6
-                d.ellipse((x - 1, y - 1, x + 1, y + 1), fill=mix(puff, WHITE, .3))
+                x, y, r = 46 + 3 * math.sin(q * 6), 5 - q * 7, 1 + 2 * q
+                d.ellipse((x - r, y - r, x + r, y + r), fill=mix(puff, WHITE, .3))
         d.polygon([(4, 18), (32, 4), (59, 18)], fill=(176, 60, 80) if dark else CORAL)
         if w["sky"] == "snow":
             d.line([(4, 18), (32, 4), (59, 18)], fill=WHITE, width=2)
@@ -3664,7 +3701,11 @@ def scene_house(w, family, guests=(), accent=None, song="", arrival=None, birthd
             for k in range(2):
                 q = (i / FRAMES + k / 2) % 1
                 write(d, "Z", 17 + round(q * 4), round(27 - q * 6), mix(WHITE, (60, 56, 120), q))
-        for x, floor, name, pose in crowd:
+        for n, (x, floor, name, pose) in enumerate(crowd):
+            if pose in ("stand", "wave"):  # nobody stands still at home: a few steps each way, within the room
+                x, pose = max(10 if x < 32 else 34, min(26 if x < 32 else 50, x + round(7 * math.sin(turn + n * 2)))), "walk" if abs(math.cos(turn + n * 2)) > .5 else pose
+            elif pose == "sit":
+                floor -= round(2 * abs(math.sin(turn + n)))
             if pose == "water":
                 person(d, x, floor, name, "stand", i)
                 d.rectangle((x + 5, floor - 6, x + 6, floor - 5), fill=AQUA)
@@ -3684,7 +3725,7 @@ def scene_house(w, family, guests=(), accent=None, song="", arrival=None, birthd
             for k in range(14):
                 q = k / 13
                 x, y = 4 + q * 55, 18 - (1 - abs(q * 2 - 1)) * 13.5
-                d.rectangle((x, y, x + 1, y + 1), fill=mix(POP[k % 5], PLUM, .5 * (.5 + .5 * math.sin(turn + k * 2))))
+                d.rectangle((x, y, x + 1, y + 1), fill=POP[(k + i * 4 // FRAMES) % 5])
         if birthday:
             for n, x in enumerate((2, 8, 56, 62)):
                 y = 30 + n % 2 * 5 + round(math.sin(turn + n * 2))
@@ -3731,13 +3772,13 @@ def scene_house(w, family, guests=(), accent=None, song="", arrival=None, birthd
         elif caper == "sofa" and not party:
             small_cat(d, 43, 47, 0)
         else:
-            small_cat(d, 16, 10 + (1 if i % 30 < 15 else 0), i, light=1)
-            d.point((15, 8 - i // 8 % 2), fill=(255, 170, 80))
+            x = 13 + round(9 * math.sin(turn))  # up and down the roof
+            small_cat(d, x, 17 - x // 2, i, math.cos(turn) < 0, True)
         fall(d, i, w, (0, 0, 63, 18))
         fall(d, i, w, (0, 19, 6, 53))
         fall(d, i, w, (58, 19, 63, 53))
         d.rectangle((0, 55, 63, 63), fill=PLUM)
-        centre(d, lines[i * len(lines) // FRAMES], 57, SUN)
+        centre(d, turns(lines, i), 57, SUN)
     out = animate(back, paint)
     out.ms = 130
     return out
@@ -3773,7 +3814,7 @@ def scene_sunrise(name=""):
             up = (i // 3 + n) % 2
             sprite(d, ("#...#", ".#.#.", "..#..") if up else (".....", "##.##", "..#.."), x, 14 + n * 5, {"#": PLUM})
         d.rectangle((0, 55, 63, 63), fill=PLUM)
-        centre(d, lines[i * 2 // FRAMES], 57, SUN)
+        centre(d, turns(lines, i), 57, SUN)
     return animate(gradient((255, 170, 150), (255, 220, 150)), paint)
 
 
@@ -3812,7 +3853,7 @@ def scene_forecast(w):
         text = f"{w['temp']}{w['unit']}"
         pop_centre(d, text, 37, WHITE, 3 if len(text) <= 4 else 2)
         d.rectangle((0, 55, 63, 63), fill=PLUM)
-        centre(d, notes[i * len(notes) // FRAMES], 57, SUN)
+        centre(d, turns(notes, i), 57, SUN)
     return animate(gradient(top, low), paint)
 
 
@@ -3997,7 +4038,7 @@ SKIN, HAIR, GOLD, MARIGOLD = (206, 146, 104), (40, 26, 34), (255, 206, 90), (255
 def caption(d, i, *lines):
     """A strip along the bottom that takes turns between a few short lines."""
     d.rectangle((0, 55, 63, 63), fill=PLUM)
-    centre(d, lines[i * len(lines) // FRAMES], 57, SUN)
+    centre(d, turns(lines, i), 57, SUN)
 
 
 MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUNE", "JULY", "AUG", "SEPT", "OCT", "NOV", "DEC")
@@ -4172,7 +4213,8 @@ def scene_city_hall(w=None):
     """A city hall wedding, under a big gold-trimmed dome."""
     stone, shade, roof = (236, 228, 214), (188, 178, 172), (96, 124, 146)
     back = gradient((80, 170, 236), (190, 230, 250))
-    b = ImageDraw.Draw(back)
+    hall = Image.new("RGBA", (64, 64))
+    b = ImageDraw.Draw(hall)
     b.rectangle((0, 32, 63, 46), fill=stone)  # wings
     b.rectangle((0, 30, 63, 32), fill=shade)
     for x in range(2, 64, 5):
@@ -4197,26 +4239,36 @@ def scene_city_hall(w=None):
         b.rectangle((0, 46 + n * 3, 63, 48 + n * 3), fill=mix((214, 206, 200), (170, 162, 166), n / 2))
 
     def paint(im, d, i, turn):
-        together = 1 if 10 < i < 20 else 0
-        lift = 3 + round(2 * abs(math.sin(turn)))
-        confetti(d, i, 13, 16)
-        suited(d, 25 + together, 53, 1, (44, 62, 120), (34, 44, 88), 0, lift)
-        d.line((26 + together, 37, 26 + together, 40), fill=WHITE)  # shirt front
-        for x in (23, 27):  # brown shoes
-            d.rectangle((x + together, 52, x + together + 2, 53), fill=(150, 86, 44))
-        k, ivory, fold, pink = 40 - together, (255, 246, 222), (226, 208, 178), (255, 96, 160)
-        d.line((k + 3, 38, k + 4, 50), fill=fold, width=2)  # the dupatta, over one shoulder
-        dressed(d, k, 53, -1, ivory, (), 0, lift)
-        d.line((k - 2, 43, k + 2, 43), fill=SKIN)
-        d.polygon([(k - 2, 44), (k + 2, 44), (k + 7, 53), (k - 7, 53)], fill=ivory)  # a full lehenga skirt
-        for a, b2 in ((-1, -3), (1, 3)):
-            d.line((k + a, 46, k + b2, 52), fill=fold)
-        for a, b2 in ((-2, 38), (-1, 40), (-2, 42), (-2, 44), (0, 44), (2, 44), (0, 47), (-3, 49), (3, 49), (0, 50)):
-            d.point((k + a, b2), fill=pink)
-        for a in range(-6, 7, 2):  # beads along the hem, catching the light
-            d.point((k + a, 52), fill=WHITE if (a // 2 + i // 3) % 7 == 0 else pink)
-        for k, c in enumerate((CORAL, BUBBLE, SUN)):  # flowers held between them
-            d.rectangle((31 + k % 2 * 2 - 1, 41 - lift + k, 32 + k % 2 * 2 - 1, 42 - lift + k), fill=c)
+        for x in (0, 64):
+            cloud(d, x + 4 - i / FRAMES * 64, 8, 1, WHITE)
+            cloud(d, x + 40 - i / FRAMES * 64, 21, .8, (236, 246, 252))
+        im.paste(hall, (0, 0), hall)
+
+        def couple(d):
+            together = 1 if 10 < i < 20 else 0
+            lift = 3 + round(2 * abs(math.sin(turn)))
+            suited(d, 25 + together, 53, 1, (44, 62, 120), (34, 44, 88), 0, lift)
+            d.line((26 + together, 37, 26 + together, 40), fill=WHITE)  # shirt front
+            for x in (23, 27):  # brown shoes
+                d.rectangle((x + together, 52, x + together + 2, 53), fill=(150, 86, 44))
+            k, ivory, fold, pink = 40 - together, (255, 246, 222), (226, 208, 178), (255, 96, 160)
+            d.line((k + 3, 38, k + 4, 50), fill=fold, width=2)  # the dupatta, over one shoulder
+            dressed(d, k, 53, -1, ivory, (), 0, lift)
+            d.line((k - 2, 43, k + 2, 43), fill=SKIN)
+            d.polygon([(k - 2, 44), (k + 2, 44), (k + 7, 53), (k - 7, 53)], fill=ivory)  # a full lehenga skirt
+            for a, b2 in ((-1, -3), (1, 3)):
+                d.line((k + a, 46, k + b2, 52), fill=fold)
+            for a, b2 in ((-2, 38), (-1, 40), (-2, 42), (-2, 44), (0, 44), (2, 44), (0, 47), (-3, 49), (3, 49), (0, 50)):
+                d.point((k + a, b2), fill=pink)
+            for a in range(-6, 7, 2):  # beads along the hem, catching the light
+                d.point((k + a, 52), fill=WHITE if (a // 2 + i // 3) % 7 == 0 else pink)
+            for k, c in enumerate((CORAL, BUBBLE, SUN)):  # flowers held between them
+                d.rectangle((31 + k % 2 * 2 - 1, 41 - lift + k, 32 + k % 2 * 2 - 1, 42 - lift + k), fill=c)
+        moved(im, 7 * math.sin(turn), -5 * abs(math.sin(turn * 2)), couple)  # a little dance on the steps
+        confetti(d, i, 13, 34)
+        for n in range(2):  # doves
+            x, y = 70 - (i / FRAMES * 84 + n * 26) % 84, 9 + n * 7 + 3 * math.sin(turn * 2 + n)
+            sprite(d, ("#...#", "##.##", ".###.") if (i // 3 + n) % 2 else (".....", ".###.", "##.##"), round(x), round(y), {"#": WHITE})
         hearts_up(d, i, 32, 25, 3, 24, (CORAL, BUBBLE, CORAL))
         caption(d, i, since(our_day("court")["date"]), "COURT WEDDING", *filter(None, [our_day("court")["text"]]))
     return animate(back, paint)
@@ -4346,26 +4398,27 @@ def scene_family_birthday(w=None):
     day = our_day("birthday")
     who = plain(day["name"]) or "TO YOU"
     def paint(im, d, i, turn):
-        for ray in range(12):
-            a = TURN * (ray + i / FRAMES) / 12
-            d.polygon([(32, 34)] + [(32 + 60 * math.cos(a + e), 34 + 60 * math.sin(a + e)) for e in (0, .26)], fill=(255, 150, 186))
-        confetti(d, i, 19, 12)
+        rays(d, i, 32, 34, (255, 176, 200))
+        confetti(d, i, 19, 26)
         pop_centre(d, "HAPPY BIRTHDAY", 3, WHITE)
         for c, ch in enumerate(who):
-            pop(d, ch, 33 - 4 * len(who) + c * 8, 11 + round(1.4 * math.sin(turn - c * .7)), SUN, 2)
+            pop(d, ch, 33 - 4 * len(who) + c * 8, 11 + round(2.5 * math.sin(turn - c * .7)), SUN, 2)
         d.ellipse((8, 50, 55, 55), fill=(230, 236, 250))
-        d.rectangle((13, 41, 50, 51), fill=CREAM)
-        d.rectangle((19, 32, 44, 41), fill=BUBBLE)
-        for x0, x1, y, c in ((13, 50, 41, CORAL), (19, 44, 32, WHITE)):
-            for k, x in enumerate(range(x0, x1, 4)):
-                d.rectangle((x, y, min(x1, x + 3), y + 1 + k % 2 * 2), fill=c)
-        for k, x in enumerate(range(16, 50, 6)):
-            d.rectangle((x, 47, x + 1, 48), fill=POP[k % 5])
-        for k, x in enumerate((23, 29, 35, 41)):
-            d.line((x, 27, x, 31), fill=POP[(k + 1) % 5])
-            lean = round(.8 * math.sin(turn * 3 + k * 2))
-            d.rectangle((x, 25, x, 26), fill=MARIGOLD)
-            d.point((x + lean, 24), fill=SUN)
+
+        def cake(d):
+            d.rectangle((13, 41, 50, 51), fill=CREAM)
+            d.rectangle((19, 32, 44, 41), fill=BUBBLE)
+            for x0, x1, y, c in ((13, 50, 41, CORAL), (19, 44, 32, WHITE)):
+                for k, x in enumerate(range(x0, x1, 4)):
+                    d.rectangle((x, y, min(x1, x + 3), y + 1 + k % 2 * 2), fill=c)
+            for k, x in enumerate(range(16, 50, 6)):
+                d.rectangle((x, 47, x + 1, 48), fill=POP[k % 5])
+            for k, x in enumerate((23, 29, 35, 41)):
+                d.line((x, 27, x, 31), fill=POP[(k + 1) % 5])
+                lean = round(2 * math.sin(turn * 3 + k * 2))
+                d.rectangle((x, 25, x, 26), fill=MARIGOLD)
+                d.point((x + lean, 24), fill=SUN)
+        moved(im, 3 * math.sin(turn), -6 * abs(math.sin(turn)), cake)
         for x in (5, 58):  # a flower on each side
             d.line((x, 44, x, 54), fill=(40, 150, 90))
             for k in range(5):
@@ -4374,7 +4427,7 @@ def scene_family_birthday(w=None):
                 d.ellipse((px - 1, py - 1, px + 1, py + 1), fill=WHITE)
             d.rectangle((x - 1, 41, x + 1, 43), fill=SUN)
         caption(d, i, f"{MONTHS[day['date'].month - 1]} {day['date'].day}", plain(f"LOVE,{'+'.join(OURS['names'])}")[:15])
-    return animate(blank((255, 124, 168))[0], paint)
+    return animate(blank((250, 96, 150))[0], paint)
 
 
 def scene_proposal(w=None):
@@ -4390,8 +4443,12 @@ def scene_proposal(w=None):
         for n in range(6):
             x = (n * 13 + i * 13 // FRAMES) % 78 - 6
             d.line((x, 26 + n % 3 * 3, x + 5, 26 + n % 3 * 3), fill=(130, 214, 220))
-        tide = round(1.5 * math.sin(turn))
-        d.rectangle((0, 34, 63, 35 + tide), fill=(120, 212, 214))
+        sail = 60 - i / FRAMES * 76
+        d.polygon([(sail, 27), (sail + 12, 27), (sail + 9, 31), (sail + 3, 31)], fill=WHITE)
+        d.polygon([(sail + 6, 19), (sail + 6, 26), (sail + 12, 26)], fill=CORAL)
+        d.polygon([(sail + 4, 20), (sail + 4, 26), (sail, 26)], fill=CREAM)
+        tide = round(3 * math.sin(turn))
+        d.rectangle((0, 32, 63, 35 + tide), fill=(120, 212, 214))
         d.line((0, 36 + tide, 63, 36 + tide), fill=WHITE)
         sprite(d, ("#...#", ".#.#.", "..#..") if i // 4 % 2 else (".....", "##.##", "..#.."), 24 + round(5 * math.cos(turn)), 6, {"#": WHITE})
         d.line([(61, 41), (58, 28), (54, 17)], fill=(84, 58, 58), width=2)  # a leaning cypress
@@ -4422,9 +4479,11 @@ def scene_proposal(w=None):
         dressed(d, 41, 53, -1, black, (BUBBLE, (255, 90, 150)), 0, 9 if i > 12 else 1, False, breeze)
         if i > 12:
             hearts_up(d, i, 21, 27, 3, 24)
-            d.rounded_rectangle((29, 14, 45, 23), 3, fill=WHITE)
-            d.polygon([(38, 23), (42, 23), (41, 27)], fill=WHITE)
-            write(d, "YES!", 30, 16, CORAL)
+            up = round(3 * abs(math.sin(turn * 2)))
+            d.rounded_rectangle((29, 14 - up, 45, 23 - up), 3, fill=WHITE)
+            d.polygon([(38, 23 - up), (42, 23 - up), (41, 27)], fill=WHITE)
+            write(d, "YES!", 30, 16 - up, CORAL)
+            big_heart(d, 12, 11, 6 + 2.5 * math.sin(turn * 2), CORAL)
         caption(d, i, since(our_day("proposal")["date"]), our_day("proposal")["text"] or "SHE SAID YES")
     return animate(back, paint)
 
@@ -4484,6 +4543,41 @@ def theme_of(name):
                 "LONDON", "BARCELONA", "PARIS", "ITALY", "JAPAN", "MEXICO", "TAHOE", "VEGAS"}:
         return "trip"
     return "party"
+
+
+def new_year():
+    """Minutes to midnight in the last quarter of an hour of the year, 0 for the first half hour of the new one, or None."""
+    t = time.localtime()
+    if (t.tm_mon, t.tm_mday, t.tm_hour) == (12, 31, 23) and t.tm_min >= 45:
+        return 60 - t.tm_min
+    return 0 if (t.tm_mon, t.tm_mday, t.tm_hour) == (1, 1, 0) and t.tm_min < 30 else None
+
+
+def scene_new_year(left):
+    """The last minutes of the year, and then the fireworks."""
+    year = str(today().year + bool(left))
+    out = []
+    for i in range(FRAMES):
+        im = gradient((12, 10, 50), (92, 30, 110))
+        d = ImageDraw.Draw(im)
+        turn = TURN * i / FRAMES
+        if left:
+            stars(d, i, 40)
+            confetti(d, i, 13, 52)
+            centre(d, f"{year} IN", 5, WHITE)
+            centre(d, str(left), 17 + round(2 * math.sin(turn)), YELLOW, 5)
+            centre(d, "MINUTE" if left == 1 else "MINUTES", 46, BUBBLE)
+        else:
+            for x, y, size, colour, late in ((13, 16, 20, BUBBLE, 0), (50, 20, 20, AQUA, 10), (32, 14, 19, SUN, 20), (10, 46, 15, CORAL, 15), (54, 46, 15, (120, 230, 120), 5)):
+                firework(d, i, x, y, size, colour, late)
+                firework(d, i, 63 - x, y + 8, size - 3, colour, late + 14)
+            for x, c in ((1, PLUM), (0, YELLOW)):
+                centre(d, "HAPPY", 14 + x, c, 2)
+                for n, ch in enumerate(year):
+                    write(d, ch, 9 + n * 12 + x, 29 + x + round(3 * math.sin(turn - n * .8)), c, 3)
+        caption(d, i, "GET READY!" if left else "HAPPY NEW YEAR")
+        out.append(im)
+    return out
 
 
 def scene_countdown(name, left):
@@ -4819,7 +4913,8 @@ def scene_leave(name, left, w):
             x = (64 - wide - 11) // 2
             pop(d, str(left), x, 10, SUN, 3)
             pop(d, "MIN", x + wide, 20, WHITE)
-        caption(d, i, title, "RUNNING LATE!" if left < 0 else tip)
+        said = title, "RUNNING LATE!" if left < 0 else tip
+        caption(d, i, *(said[::-1] if left % 2 else said))  # there is a new picture every minute
     return animate(back, paint)
 
 
@@ -4910,6 +5005,20 @@ def scene_memory(frames, taken):
 
 
 # ---------- festivals ----------
+def rays(d, i, x, y, colour, count=12):
+    """Wide beams of light that turn slowly around a point."""
+    for k in range(count):
+        a = TURN * (k + i / FRAMES) / count
+        d.polygon([(x, y)] + [(x + 70 * math.cos(a + e), y + 70 * math.sin(a + e)) for e in (0, math.pi / count)], fill=colour)
+
+
+def moved(im, dx, dy, draw):
+    """Draw something on its own sheet, and put that on the picture a little to the side."""
+    sheet = Image.new("RGBA", im.size)
+    draw(ImageDraw.Draw(sheet))
+    im.paste(sheet, (round(dx), round(dy)), sheet)
+
+
 def firework(d, i, x, y, r, colour, delay=0):
     t = ((i + delay) % FRAMES) / FRAMES
     if t < .25:
@@ -4920,30 +5029,31 @@ def firework(d, i, x, y, r, colour, delay=0):
             a = TURN * ray / 10
             for back in (0, .18):
                 q = r * max(0, k - back) ** .6
-                d.point((x + round(q * math.cos(a)), y + round(q * math.sin(a) + 3 * k * k)), fill=mix(WHITE if not back else colour, colour, k))
+                px, py = x + round(q * math.cos(a)), y + round(q * math.sin(a) + 3 * k * k)
+                d.rectangle((px, py, px + (not back), py + (not back)), fill=mix(WHITE if not back else colour, colour, k))
 
 
 def diya(d, x, foot, i, n=0):
     """A clay lamp with its flame."""
     d.polygon([(x - 6, foot - 4), (x + 6, foot - 4), (x + 3, foot), (x - 3, foot)], fill=(200, 92, 50))
     d.line((x - 6, foot - 4, x + 6, foot - 4), fill=SUN)
-    lean = (0, 1, 0, -1)[(i // 2 + n) % 4]
-    tall = 5 + (i // 3 + n) % 2
+    lean = round(2.4 * math.sin(TURN * i / FRAMES * 2 + n * 2))
+    tall = round(6 + 2 * math.sin(TURN * i / FRAMES * 3 + n))
     d.polygon([(x - 2, foot - 6), (x + 2, foot - 6), (x + lean, foot - 6 - tall)], fill=(255, 140, 40))
     d.line((x, foot - 6, x, foot - 7), fill=(255, 250, 200))
 
 
 def scene_diwali():
     def paint(im, d, i, turn):
-        firework(d, i, 12, 22, 11, BUBBLE)
-        firework(d, i, 50, 25, 12, AQUA, 12)
-        firework(d, i, 32, 20, 9, SUN, 21)
+        firework(d, i, 12, 24, 19, BUBBLE)
+        firework(d, i, 51, 24, 19, AQUA, 12)
+        firework(d, i, 32, 22, 17, SUN, 21)
         d.rectangle((0, 45, 63, 54), fill=(70, 30, 90))
         for k in range(8):  # a rangoli in front of the door
             a = TURN * k / 8
             d.ellipse((30 + 9 * math.cos(a), 49 + 3 * math.sin(a), 33 + 9 * math.cos(a), 51 + 3 * math.sin(a)), fill=(BUBBLE, SUN)[k % 2])
         for n, x in enumerate((8, 32, 56)):
-            glow = 7 + (i // 3 + n) % 2
+            glow = 8 + 3 * math.sin(turn * 2 + n * 2)
             d.ellipse((x - glow, 38 - glow, x + glow, 38 + glow), fill=(96, 44, 100))
             diya(d, x, 50, i, n)
         pop_centre(d, "HAPPY", 2, WHITE)
@@ -4979,53 +5089,60 @@ def scene_ganesh():
     gold, skin, shade = (255, 205, 60), (246, 172, 130), (222, 140, 104)
 
     def paint(im, d, i, turn):
-        for k in range(12):  # light behind
-            a = TURN * k / 12 + turn / 12
-            d.polygon([(32, 28), (32 + 60 * math.cos(a), 28 + 60 * math.sin(a)), (32 + 60 * math.cos(a + .26), 28 + 60 * math.sin(a + .26))], fill=(255, 176, 92))
+        rays(d, i, 32, 28, (255, 204, 104))
         for x in range(1, 64, 5):  # marigolds
             y = 3 + 3 * math.sin(x / 63 * math.pi * 3) ** 2
             d.ellipse((x - 2, y - 2, x + 2, y + 2), fill=((255, 120, 20), (255, 210, 40))[x // 5 % 2])
-        flap_ = round(math.sin(turn))
-        for side in (-1, 1):  # ears
-            x = 32 + side * (13 + flap_ * .5)
-            d.ellipse((x - 8, 21, x + 8, 39), fill=shade)
-            d.ellipse((x - 5, 24, x + 5, 36), fill=(255, 200, 170))
-        d.polygon([(23, 20), (41, 20), (37, 12), (32, 7), (27, 12)], fill=gold)  # crown
-        d.rectangle((22, 19, 42, 21), fill=(230, 60, 60))
-        for x in (26, 32, 38):
-            d.point((x, 20), fill=WHITE)
-        d.ellipse((30, 12, 34, 16), fill=(230, 60, 90))
-        d.ellipse((21, 19, 43, 41), fill=skin)
-        d.rectangle((23, 20, 41, 21), fill=(230, 60, 60))
-        d.line((28, 24, 36, 24), fill=WHITE)  # tilak
-        d.line((32, 23, 32, 27), fill=(220, 40, 60))
-        for x in (26, 38):
-            if i in (14, 15):
-                d.line((x - 1, 30, x + 1, 30), fill=PLUM)
-            else:
-                d.rectangle((x - 1, 28, x, 31), fill=PLUM)
-        trunk = [(32, 32), (32, 40), (32, 44), (30, 48), (26, 49 + flap_), (24, 47 + flap_)]
-        d.line(trunk, fill=shade, width=8, joint="curve")
-        d.line(trunk, fill=skin, width=6, joint="curve")
-        for y in (37, 41, 45):
-            d.line((30, y, 34, y), fill=shade)
-        d.line((38, 38, 41, 42), fill=WHITE, width=2)  # one whole tusk, one short
-        d.line((26, 38, 25, 40), fill=WHITE, width=2)
+
+        def ganesh(d):
+            flap_ = round(2 * math.sin(turn * 2))
+            for side in (-1, 1):  # ears
+                x = 32 + side * (13 + flap_ * .5)
+                d.ellipse((x - 8, 21, x + 8, 39), fill=shade)
+                d.ellipse((x - 5, 24, x + 5, 36), fill=(255, 200, 170))
+            d.polygon([(23, 20), (41, 20), (37, 12), (32, 7), (27, 12)], fill=gold)  # crown
+            d.rectangle((22, 19, 42, 21), fill=(230, 60, 60))
+            for x in (26, 32, 38):
+                d.point((x, 20), fill=WHITE)
+            d.ellipse((30, 12, 34, 16), fill=(230, 60, 90))
+            d.ellipse((21, 19, 43, 41), fill=skin)
+            d.rectangle((23, 20, 41, 21), fill=(230, 60, 60))
+            d.line((28, 24, 36, 24), fill=WHITE)  # tilak
+            d.line((32, 23, 32, 27), fill=(220, 40, 60))
+            for x in (26, 38):
+                if i in (14, 15):
+                    d.line((x - 1, 30, x + 1, 30), fill=PLUM)
+                else:
+                    d.rectangle((x - 1, 28, x, 31), fill=PLUM)
+            trunk = [(32, 32), (32, 40), (32, 44), (30, 48), (26, 49 + flap_), (24, 47 + flap_)]
+            d.line(trunk, fill=shade, width=8, joint="curve")
+            d.line(trunk, fill=skin, width=6, joint="curve")
+            for y in (37, 41, 45):
+                d.line((30, y, 34, y), fill=shade)
+            d.line((38, 38, 41, 42), fill=WHITE, width=2)  # one whole tusk, one short
+            d.line((26, 38, 25, 40), fill=WHITE, width=2)
+        moved(im, 4 * math.sin(turn), -1 - 2 * math.cos(turn * 2), ganesh)
+        for n in range(12):  # petals
+            x, y = (n * 23 + 5) % 64 + 3 * math.sin(turn + n), (n * 19 + i * 54 // FRAMES) % 54
+            d.rectangle((x, y, x + 1, y + 1), fill=((230, 50, 80), (255, 236, 130))[n % 2])
         d.rectangle((3, 50, 15, 52), fill=gold)  # modaks on a plate
         for x in (5, 9, 13):
             d.polygon([(x - 2, 49), (x + 2, 49), (x, 44)], fill=CREAM)
         diya(d, 54, 53, i)
         caption(d, i, "GANPATI BAPPA", "MORYA!")
-    return animate(gradient((255, 150, 70), (255, 196, 110)), paint)
+    return animate(gradient((246, 130, 50), (250, 160, 80)), paint)
 
 
 def scene_raksha():
     def paint(im, d, i, turn):
+        rays(d, i, 32, 29, (140, 40, 140))
         for y, c in ((27, CORAL), (29, SUN), (31, CORAL)):  # the thread
-            d.line([(x, y + round(1.5 * math.sin(x / 7 + turn))) for x in range(64)], fill=c)
+            d.line([(x, y + round(4 * math.sin(x / 7 + turn))) for x in range(64)], fill=c)
         for x in (4, 9, 54, 59):
-            d.ellipse((x - 2, 27, x + 2, 31), fill=(255, 205, 60))
+            y = 29 + round(4 * math.sin(x / 7 + turn))
+            d.ellipse((x - 2, y - 2, x + 2, y + 2), fill=(255, 205, 60))
         for ring, (r, size, c, n) in enumerate(((13, 5, BUBBLE, 10), (9, 4, SUN, 8), (5, 3, AQUA, 6))):
+            r += 1.5 * math.sin(turn * 2 + ring)  # it breathes
             for k in range(n):
                 a = TURN * k / n + (turn / n if ring % 2 else -turn / n)
                 x, y = 32 + r * math.cos(a), 29 + r * math.sin(a)
@@ -5034,8 +5151,8 @@ def scene_raksha():
         d.ellipse((28, 25, 36, 33), fill=(230, 50, 80))
         d.ellipse((30, 27, 33, 30), fill=WHITE)
         for n, (x, y) in enumerate(((9, 18), (54, 16), (12, 46), (52, 45))):
-            if (i // 4 + n) % 3:
-                sprite(d, (".#.", "###", ".#."), x, y, {"#": WHITE})
+            if (i * 4 // FRAMES + n) % 2:
+                sprite(d, ("..#..", "..#..", "#####", "..#..", "..#.."), x - 1, y - 1, {"#": WHITE})
         pop_centre(d, "HAPPY RAKHI", 3, WHITE)
         caption(d, i, "RAKSHA BANDHAN", "SIBLING LOVE")
     return animate(gradient((180, 60, 150), (250, 120, 130)), paint)
@@ -5145,7 +5262,7 @@ class Cricket:
 
     def read(self, event):
         teams = [plain(t) for t in self.cfg["cricket"]]
-        sides = [{"id": str(c["id"]), "full": plain(c["displayName"]), "name": plain(c.get("abbreviation") or c["displayName"])[:4],
+        sides = [{"id": str(c["id"]), "full": plain(c["displayName"]), "name": plain(c.get("abbreviation") or c["displayName"]).removesuffix("-W")[:4],
                   "colour": str(c.get("color") or "").strip("#"), "score": c.get("score"), "won": c.get("winner") is True} for c in event["competitors"]]
         ours = next((n for t in teams for n, c in enumerate(sides) if c["full"] == t), None)
         if ours is None or len(sides) != 2:
@@ -5209,20 +5326,21 @@ class Cricket:
 
 def scene_cricket(m, phase):
     ours, theirs = m["sides"][m["ours"]], m["sides"][1 - m["ours"]]
+    kind = f"WOMEN'S {m['kind'][:7]}".strip() if ours["full"].endswith(" WOMEN") else m["kind"]
     told = [innings(c["score"]) for c in m["sides"]]
     bat = next((n for n, c in enumerate(m["sides"]) if c["id"] == m["batting"]), None)
     if phase in ("live", "resting"):
-        notes = [m["said"][:15] if phase == "resting" else f"LIVE {m['kind']}".strip()]
+        notes = [m["said"][:15] if phase == "resting" else f"LIVE {kind}".strip() if len(kind) <= 10 else kind]
         if bat is not None:
             _, overs, target, runs = told[bat]
-            notes += [f"NEED {target - runs} TO WIN"[:15]] if target > runs else []
+            notes = ([f"NEED {target - runs} TO WIN"[:15]] if target > runs else []) + notes
             notes += [f"{overs} OVERS"] if overs else []
     elif phase == "over":
         won = ours["won"]
         notes = [f"{ours['full'] if len(ours['full']) < 10 else ours['name']} WIN!" if won else f"{theirs['full'] if len(theirs['full']) < 11 else theirs['name']} WIN" if theirs["won"] else (m["result"] or "FULL TIME")[:15], "WHAT A MATCH!" if won else "GOOD GAME"]
     else:
         left = max(0, m["at"] - time.time())
-        notes = [f"IN {int(left // 3600)}H{int(left % 3600 // 60):02d}M" if left >= 60 else "STARTING!", time.strftime("%a %I:%M%p", time.localtime(m["at"])).upper().replace(" 0", " "), m["kind"] or "CRICKET"]
+        notes = [f"IN {int(left // 3600)}H{int(left % 3600 // 60):02d}M" if left >= 60 else "STARTING!", time.strftime("%a %I:%M%p", time.localtime(m["at"])).upper().replace(" 0", " "), kind or "CRICKET"]
 
     def tint(c):
         try:
@@ -5242,9 +5360,10 @@ def scene_cricket(m, phase):
             if phase == "today":
                 if n:
                     break
-                pop(d, c["name"], 15 - len(c["name"]) * 4 + 4, 8, tint(c), 2)
                 pop(d, "V", 31, 11, WHITE)
-                pop(d, m["sides"][1]["name"], 38, 8, tint(m["sides"][1]), 2)
+                for c, x in zip(m["sides"], (15, 50)):
+                    k = 2 if len(c["name"]) <= 3 else 1
+                    pop(d, c["name"], x - len(c["name"]) * 2 * k, 8 if k == 2 else 11, tint(c), k)
                 break
             d.rectangle((1, y, 2, y + 10), fill=tint(c))
             pop(d, c["name"], 5, y + 3, WHITE)
@@ -5349,9 +5468,29 @@ def scene_poll(question, options, counts, done):
     return animate(gradient((58, 28, 110), (110, 50, 150)), paint)
 
 
+TURN_PAGE = 20  # seconds for each line, if they are too long to be up together
+
+
 def scene_truths(name, lines, counts, lie, done):
+    rows = [wrap(line, 13, 4) for line in lines]
+    if not done and sum(map(len, rows)) <= 6:  # they fit together
+        def all_three(im, d, i, turn):
+            pop_centre(d, f"{plain(name)[:10] or 'A GUEST'} SAYS", 2, WHITE)
+            y = 9 + (6 - sum(map(len, rows))) // 2
+            for n, row in enumerate(rows):
+                tall = len(row) * 6 + 2
+                d.rounded_rectangle((1, y, 62, y + tall), 2, fill=(CORAL, (20, 160, 156), (240, 130, 40))[n])
+                pop(d, str(n + 1), 4, y + tall // 2 - 2 + round(math.sin(turn + n * 2)), SUN)
+                for k, line in enumerate(row):
+                    write(d, line, 11, y + 2 + k * 6, WHITE)
+                y += tall + 1 + (sum(map(len, rows)) < 5)
+            caption(d, i, "SPOT THE LIE!", "VOTE BY PHONE", f"{sum(counts)} VOTE{'S' * (sum(counts) != 1)}")
+        return animate(gradient((58, 28, 110), (110, 50, 150)), all_three)
+
+    page = int(time.time() // TURN_PAGE)
+
     def paint(im, d, i, turn):
-        n = lie if done else i * 3 // FRAMES
+        n = lie if done else (page + i * 3 // FRAMES) % 3
         colour = (CORAL, (20, 160, 156), (240, 130, 40))[n]
         d.rounded_rectangle((2, 12, 61, 52), 4, fill=colour)
         pop_centre(d, "THE LIE WAS" if done else f"{plain(name)[:10] or 'A GUEST'} SAYS", 3, WHITE)
@@ -5523,13 +5662,16 @@ class Weather:
         if code != 200:
             raise RuntimeError(f"Weather answered {code}")
         d = json.loads(body)
-        now, n = d["current"], d["current"]["weather_code"]
+        now, n = d["current"], figure(d["current"]["weather_code"])
+        c, wind = figure(now["temperature_2m"]), figure(now["wind_speed_10m"], 0)
+        if n is None or c is None:
+            raise ValueError("The weather came in a form I do not know")
+        first = lambda name: figure((d["daily"].get(name) or [None])[0])
         sky = ("storm" if n >= 95 else "snow" if n in (71, 73, 75, 77, 85, 86) else "rain" if n >= 51 else
-               "fog" if n in (45, 48) else "wind" if now["wind_speed_10m"] >= 32 else "cloud" if n == 3 else "clear")
+               "fog" if n in (45, 48) else "wind" if wind >= 32 else "cloud" if n == 3 else "clear")
         sunset = d["daily"]["sunset"][0][11:16].split(":")
-        return {"sky": sky, "c": now["temperature_2m"], "night": not now["is_day"], "sunset": int(sunset[0]) + int(sunset[1]) / 60,
-                     "max": (d["daily"].get("temperature_2m_max") or [None])[0], "min": (d["daily"].get("temperature_2m_min") or [None])[0],
-                     "wet": (d["daily"].get("precipitation_probability_max") or [0])[0] or 0}
+        return {"sky": sky, "c": c, "night": not now["is_day"], "sunset": int(sunset[0]) + int(sunset[1]) / 60,
+                     "max": first("temperature_2m_max"), "min": first("temperature_2m_min"), "wet": first("precipitation_probability_max") or 0}
 
     def now(self):
         """What it is like outside, or a guess from the clock when there is no forecast."""
@@ -5809,7 +5951,7 @@ def scene_trains(station, trains):
     now = time.time()
     rows = [(t, time.strftime("%I:%M", time.localtime(t["at"])).lstrip("0"), f"{int((t['at'] - now) // 60)}M") for t in trains]
     late = next((t for t in trains if t["late"] >= 3), None)
-    notes = [plain(station)[:15], f"NEXT: {trains[0]['kind']}", *([f"{late['late']} MIN LATE"] if late else [])]
+    notes = [*([f"{late['late']} MIN LATE"] if late else []), f"NEXT: {trains[0]['kind']}", plain(station)[:15]]
 
     def paint(im, d, i, turn):
         for n, (t, clock, left) in enumerate(rows):
@@ -5965,7 +6107,8 @@ def load_photo(name):
 def liveliest(frames, count):
     """The few pictures of a loop that show the most movement, and how much of the picture changes between them (0 to 1).
     Evenly spaced ones can all catch a waving arm in the same place, and then nothing seems to move."""
-    even = [n * len(frames) // count for n in range(count)]
+    total = len(frames)
+    even = [n * total // count for n in range(count)]
     grey, known = [f.convert("L") for f in frames], {}
 
     def change(a, b):
@@ -5977,12 +6120,25 @@ def liveliest(frames, count):
 
     def steps(picks):
         return [change(p, picks[(n + 1) % count]) for n, p in enumerate(picks)]
+    # A wipe or a curtain is fine in a smooth loop, but as one picture in four it is a flash.
+    detail = [ImageStat.Stat(g.resize((16, 16), Image.BOX)).stddev[0] for g in grey]
+    full = [n for n in range(total) if detail[n] >= sorted(detail)[total // 2] * .45]
+    if count > 1 and count <= len(full) < total:
+        look = [change(n, full[len(full) // 2]) for n in range(total)]
+        good = [n for n in full if look[n] <= max(.4, 2 * sorted(look[n] for n in full)[len(full) // 2])]
+        good = good if len(good) >= count else full
+        even = [good[n * len(good) // count] for n in range(count)]
+    else:
+        good = list(range(total))
     best, most = even, sum(steps(even)) / count
     if most < .12 and count > 1:  # plenty of movement already: keep it smooth
         dice, score = random.Random(1), lambda x: sum(x) + 2 * min(x)
         top = score(steps(even))
+        # As many from each half, so that captions that take turns stay up equally long.
+        halves = [n for n in good if n < total / 2], [n for n in good if n >= total / 2]
+        fair = count % 2 == 0 and min(map(len, halves)) >= count // 2
         for _ in range(300):
-            picks = sorted(dice.sample(range(len(frames)), count))
+            picks = sorted(sum((dice.sample(h, count // 2) for h in halves), [])) if fair else sorted(dice.sample(good, count))
             told = steps(picks)
             if score(told) > top:
                 best, most, top = picks, sum(told) / count, score(told)
@@ -6002,12 +6158,13 @@ class Pixoo:
     # made it restart, so there are only short ones, and only if the host asks.
     # Every restart makes the wall more careful for the next two hours: longer rests and less light, as light is power.
     # Moving scenes take a break as well: 20 minutes after one restart, the whole two hours after more.
-    LOOP, NEXT, CAREFUL, LISTEN = 4, 20, 7200, 5
+    LOOP, NEXT, CAREFUL, LISTEN = 4, 20, 7200, 10
     REST, EVERY, LIGHT = (4, 8, 15, 30), (15, 20, 30, 60), (0.45, 0.30, 0.22, 0.16)
     # While loops are allowed, everything goes slowly: a loop stays five minutes, a still one minute, and neither is sent again meanwhile.
-    BREAK = 1200
+    # Loops are a minute apart: somebody tapping Next gets a still at once, and the loop when they stay.
+    BREAK, APART = 1200, 60
     HOLD, PAUSE, SETTLE, QUIET = 300, 60, 10, .035
-    MOVING = ("house", "trippy", "fun", "dates", "photos", "art", "sky")
+    MOVING = ("house", "trippy", "fun", "dates", "photos", "art", "sky", "flight", "game", "newyear")
     BREATH = 2  # seconds between two commands in a row
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
@@ -6017,6 +6174,8 @@ class Pixoo:
         self.slow, self.turn = False, 0
         self.falls, self.since, self.sent_count, self.was, self.now, self.noted = [], None, 0, "", {}, time.time()
         self.busy = threading.Lock()  # held while a picture is on its way
+        self.brief = False  # a guest or a goal is up for a moment: a still is there at once
+        self.looped, self.loop_at = None, 0
         self.quiet = None  # a scene that hardly moves goes up as a still
         self.heard_at, self.channel, self.put_back = 0, None, 0
 
@@ -6057,10 +6216,19 @@ class Pixoo:
         return back if back > time.time() else 0
 
     def moving(self, kind):
-        return self.cfg["moves"] and kind in self.MOVING and not self.resting()
+        return self.cfg["moves"] and kind in self.MOVING and not self.resting() and not self.brief
 
     def calm(self):
         return self.slow and self.cfg["moves"]
+
+    def loop_up(self, scene):
+        """Is this scene up as a loop, and staying for now?"""
+        return self.slow and self.looped == scene == self.scene and 0 <= time.time() - self.sent_at < self.HOLD
+
+    def due(self):
+        """Seconds until it can take the next picture."""
+        rest = max(self.REST[self.care], self.SETTLE if self.calm() else 0) if self.slow else 0
+        return min(rest, max(0, rest - (time.time() - self.sent_at)))
 
     def stay(self, kind):
         """The least time a scene needs on the newer model, in seconds."""
@@ -6108,7 +6276,7 @@ class Pixoo:
 
     def listen(self):
         """A quick restart between two pictures would go unseen, so say hello every few seconds. Raises if nobody is there."""
-        if not self.slow or not self.door or time.time() - self.heard_at < self.LISTEN:
+        if not self.slow or not self.door or time.time() - max(self.heard_at, self.sent_at) < self.LISTEN:
             return
         try:
             channel = self.ask(Command="Channel/GetIndex").get("SelectIndex")
@@ -6153,14 +6321,17 @@ class Pixoo:
         """For the newer model: one still, then another moment of the same scene now and then."""
         now, fresh = time.time(), scene != self.scene
         age = now - self.sent_at
-        if age < max(self.REST[self.care], self.SETTLE if self.calm() else 0):
+        if self.due():
             return False
-        if self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"] and scene != self.quiet:
+        moves = self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"] and scene != self.quiet
+        if moves and not fresh and self.looped == scene and age < self.HOLD:
+            return False  # the loop is up
+        if moves and now - self.loop_at >= self.APART:
             raw = hashlib.sha256(b"".join(f.tobytes() for f in frames)).digest()
             if fresh and raw == self.sent and age < 900:
-                self.scene = scene
+                self.scene = self.looped = scene
                 return False
-            if not (fresh or (raw != self.sent and age >= self.HOLD) or age >= 900):
+            if self.looped == scene and raw == self.sent and age < 900:
                 return False
             count = min(self.LOOP, len(frames))
             some, change = liveliest(frames, count)
@@ -6168,6 +6339,7 @@ class Pixoo:
                 self.quiet = scene
                 return self.show_gently(frames, scene)
             self.upload(self.dim(some, scene[0]), round(getattr(frames, "ms", STEP_MS) * len(frames) / count))
+            self.looped, self.loop_at = scene, time.time()
         else:
             turn = 0 if fresh else self.turn + 1
             at = 1 if scene[0] == "spin" else self.MOMENTS[turn % len(self.MOMENTS)]  # a wheel has to end on the winner
@@ -6424,6 +6596,7 @@ class Board:
         self.song, self.overhead_at, self.address = None, 0, ""
         self.dice = random.Random()
         self.up_until, self.woke, self.slept, self.step = 0, 0, 0, 0
+        self.clock = time.time(), time.monotonic()
 
     # What could be shown at the moment.
     def ready(self):
@@ -6472,8 +6645,9 @@ class Board:
         if kind == "house":
             dark = self.weather.now()["night"]
             self.caper = self.dice.choices(CAPERS, (4, 0 if dark else 3, 2 if dark else .4, 1, 2, 3))[0]
-        self.started_at = time.time()
-        self.until = time.time() + (seconds or max(self.cfg["every"], self.pixoo.stay(kind)))
+        self.started_at, self.pixoo.brief = time.time(), extra is not None
+        # A Pixoo that needs a rest first must not eat into the time a goal or a guest is up.
+        self.until = time.time() + self.pixoo.due() + (seconds or max(self.cfg["every"], self.pixoo.stay(kind)))
         self.wake.set()
 
     # The daily routine
@@ -6501,6 +6675,8 @@ class Board:
         by_clock = at >= bed or at < up if bed > up else bed <= at < up
         if not self.cfg["routine"] or not by_clock:
             return False
+        if (t.tm_mon, t.tm_mday) == (12, 31) and at >= 720 or (t.tm_mon, t.tm_mday) == (1, 1) and at < 30:
+            return False  # nobody goes to bed before midnight on New Year's Eve
         return not (now < self.up_until or now - self.woke < 4 * 3600 or self.spotify.playing() or self.football.phase() == "live" or self.racing.live_race())
 
     def brightness(self):
@@ -6509,9 +6685,32 @@ class Board:
         left = (minutes(self.cfg["sleep"], 1410) - t.tm_hour * 60 - t.tm_min) % 1440
         return max(10, self.cfg["bright"] // 3) if self.kind == "goodnight" or (self.cfg["routine"] and left <= 90) else self.cfg["bright"]
 
+    def mind_the_clock(self):
+        """The Pi has no clock of its own: after a power cut it guesses, until the internet tells it the time.
+        If it is put back, everything that was noted a moment ago would lie in the future, and be waited for."""
+        now, steady = time.time(), time.monotonic()
+        was, self.clock = self.clock, (now, steady)
+        shift = now - was[0] - (steady - was[1])
+        if shift > -60:
+            return
+        LOG.say("clock", f"put back by {-shift / 60:.0f} minutes")
+        self.until = 0
+        noted = lambda v: isinstance(v, float) and v > now  # what is not in the future can stay
+        for part in (self, self.pixoo, self.spotify, self.weather, self.flights, self.football, self.tennis, self.cricket, self.racing, self.trains, self.trash, self.phones, self.finds):
+            for k, v in list(vars(part).items()):
+                if k in ("cfg", "clock"):
+                    continue
+                if noted(v):
+                    setattr(part, k, v + shift)
+                elif isinstance(v, dict):
+                    v.update({a: b + shift for a, b in v.items() if noted(b)})
+        self.pixoo.falls = [(at + shift if at > now else at, why) for at, why in self.pixoo.falls]
+        self.weather.away = {}
+
     def direct(self):
         """Called every second: decide whether it is time for something else."""
         with self.lock:
+            self.mind_the_clock()
             now, alert = time.time(), self.alert()
             timer = focus_phase(self.focus, now) if self.focus else None
             if self.focus and (not timer or self.focus["paused"] and now - self.focus["paused"] > 7200):
@@ -6568,6 +6767,14 @@ class Board:
                     self.start(mode, None if mode in VARIED else 300)
                     self.step += 1
                 return
+            eve = new_year()
+            if eve is not None:
+                kind = "midnight" if eve else "newyear"
+                if self.kind != kind or now > self.until:
+                    self.start(kind, 600)
+                return
+            if self.kind in ("midnight", "newyear"):
+                self.until = 0
             if self.football.phase() == "live" and "match" not in self.cfg["off"]:
                 if self.kind != "match" or now > self.until:  # the score stays up for the whole game
                     self.start("match", 600)
@@ -6597,7 +6804,7 @@ class Board:
                 if song and self.kind != "art" and "art" not in self.cfg["off"] and not skipped:
                     return self.start("art")
                 # What matters today comes up every other time: a special day, bins, a package at the door, a big match.
-                urgent = {"leave": alert, "trains": alert and self.trains.next(), "dates": dates_today(), "trash": self.trash.due(), "package": any(left is None for _, left in self.parcels()), "tennis": self.tennis.big(), "cricket": self.cricket.phase() == "live", "recap": recap_day()}
+                urgent = {"leave": alert, "trains": alert and self.trains.next(), "dates": dates_today(), "trash": self.trash.due(), "package": any(left is None for _, left in self.parcels()), "tennis": self.tennis.big(), "cricket": self.cricket.phase() == "live", "recap": recap_day() and self.seed % 3 == 0}
                 urgent = [k for k, on in urgent.items() if on and k not in self.cfg["off"]]
                 if urgent and self.before not in urgent:
                     self.turn += 1
@@ -6618,9 +6825,9 @@ class Board:
         return (k, self.seed, *(
             (self.spotify.cover_url, t["title"] if t else "", self.spotify.playing()) if k == "art" else
             (self.cfg["flight"], bool(self.flights.plane), bool(self.flights.route)) if k == "flight" else
-            (time.strftime("%H:%M"),) if k == "clock" else
+            (time.strftime("%H:%M"),) if k in ("clock", "midnight") else
             ((self.alert() or (0, 0))[1],) if k == "leave" else (str((focus_phase(self.focus, time.time()) or ())[:3]), self.focus["paused"]) if k == "focus" and self.focus else
-            (self.settled(),) if k in ("party", "storm") else (str(self.cricket.match and [c["score"] for c in self.cricket.match["sides"]]), self.cricket.phase()) if k == "cricket" else
+            (self.settled(), int(time.time() // TURN_PAGE) if (self.game or {}).get("kind") == "truths" else 0) if k in ("party", "storm") else (str(self.cricket.match and [c["score"] for c in self.cricket.match["sides"]]), self.cricket.phase()) if k == "cricket" else
             (str([(t["at"], int((t["at"] - time.time()) // 60)) for t in self.trains.next()]),) if k == "trains" else
             (str(self.counting()),) if k == "countdown" else (str(self.trash.due()),) if k == "trash" else (str(self.parcels()),) if k == "package" else
             tuple((c["time24"], c["temp"], c["sky"]) for c in self.weather.cities()) if k == "cities" else (self.cfg["message"],) if k == "message" else
@@ -6635,6 +6842,8 @@ class Board:
             return scene_art(self.spotify)
         if k == "off":
             return [blank()[0]]
+        if k in ("midnight", "newyear"):
+            return scene_new_year(new_year() or 0)
         if k == "goodnight":
             return scene_goodnight()
         special = dates_today()
@@ -7204,6 +7413,8 @@ class Board:
         with self.lock:
             key = self.scene()
             stale = {"art": 15, "sky": 15, "flight": 20, "house": 60, "match": 30, "cricket": 60, "f1": 45, "tennis": 30}.get(self.kind, 1e9)
+            if self.pixoo.loop_up(key):  # a new drawing would not be sent anyway, and a small Pi has better things to do
+                stale = 1e9
             if self.cache is None or key != self.cache_key or time.time() - self.cached_at > stale:
                 try:
                     self.cache = self.draw()
@@ -7429,6 +7640,12 @@ class Board:
             try:
                 with self.lock:
                     scene, frames = self.scene(), self.frames()
+            except Exception as e:  # a slip of our own, so the Pixoo is not to blame
+                LOG.say("scene", f"{self.kind} {e!r}")
+                time.sleep(2)
+                continue
+            try:
+                with self.lock:
                     # A new song opens with its cover filling the screen, then the record starts.
                     cover = self.spotify.cover if scene[0] == "art" and self.spotify.playing() else None
                 self.pixoo.light(scene[0] != "off", self.brightness())
@@ -7451,7 +7668,7 @@ class Board:
                 self.pixoo.error, wait = "The Pixoo is not answering. It will be back in a moment" if misses < 6 else "The Pixoo is not answering. Check that it has power and Wi-Fi", min(wait * 2 + 3, 60)
                 LOG.say("pixoo", f"no luck at {self.cfg['pixoo']}: {e}", **self.pixoo.facts())
                 misses += 1
-                if self.pixoo.since and not isinstance(e, Refused):
+                if self.pixoo.since and isinstance(e, OSError):
                     self.pixoo.fell(e)
                     self.pixoo.door = None
                 self.pixoo.lit = self.pixoo.level = self.pixoo.scene = self.pixoo.sent = None  # it may have forgotten everything
@@ -7695,7 +7912,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <details><summary>Backup</summary><p id=bks></p><div class=row><button id=bkd>Save a backup</button><label class=file>Bring one back<input type=file id=bku accept=".zip,application/zip"></label></div><p id=bkm role=status style="margin:12px 0 0"></p><p style="margin:12px 0 0">It holds your photos, names, dates and settings, so keep it private. Your PIN, passwords and keys are left out.</p></details>
 <details id=pxd><summary>Pixoo health</summary><p id=px role=status></p><button id=csv>Download the log (CSV)</button></details></div>
 <nav id=tabs><button data-t=scenes>Scenes</button><button data-t=party>Party</button><button data-t=plans>Plans</button><button data-t=photos>Photos</button><button data-t=setup>Setup</button></nav></div></main><script>
-const $=i=>document.getElementById(i),N={auto:'Auto mix',dates:'Special days',countdown:'Countdowns',trash:'Trash day',package:'Packages',memory:'On this day',recap:'Year in review',note:'Love notes',cricket:'Cricket',trains:'Caltrain',wifi:'Wi-Fi code',party:'Party game',storm:'Emoji storm',spin:'Spinning wheel',picked:'Spinning wheel',leave:'Time to leave',focus:'Focus timer',focusdone:'Focus timer',art:'Album art',match:'Barca match',f1:'F1 weekend',tennis:'Tennis scores',house:'Living house',sky:'Planes overhead',flight:'My flight',fun:'Random scenes',cities:'Mumbai and London',game:'Mini game',message:'My message',trippy:'Trippy art',facts:'Fun facts',photos:'Camera roll',guests:'Guest wall',clock:'Clock',scan:'Guest QR code',morning:'Morning show',goodnight:'Good night',off:'Asleep',goal:'Goal!',moment:'Match moment'};
+const $=i=>document.getElementById(i),N={auto:'Auto mix',midnight:'Counting down to midnight',newyear:'Happy New Year',dates:'Special days',countdown:'Countdowns',trash:'Trash day',package:'Packages',memory:'On this day',recap:'Year in review',note:'Love notes',cricket:'Cricket',trains:'Caltrain',wifi:'Wi-Fi code',party:'Party game',storm:'Emoji storm',spin:'Spinning wheel',picked:'Spinning wheel',leave:'Time to leave',focus:'Focus timer',focusdone:'Focus timer',art:'Album art',match:'Barca match',f1:'F1 weekend',tennis:'Tennis scores',house:'Living house',sky:'Planes overhead',flight:'My flight',fun:'Random scenes',cities:'Mumbai and London',game:'Mini game',message:'My message',trippy:'Trippy art',facts:'Fun facts',photos:'Camera roll',guests:'Guest wall',clock:'Clock',scan:'Guest QR code',morning:'Morning show',goodnight:'Good night',off:'Asleep',goal:'Goal!',moment:'Match moment'};
 const G=[['Fun and art',['fun','trippy','house','facts','game']],['Music and photos',['art','photos','memory','guests']],['Today at home',['morning','clock','dates','countdown','trash','package','recap']],['Sports',['match','cricket','f1','tennis']],['Out and about',['sky','flight','trains','cities']],['Messages',['message','note','scan']]],
 WHY={art:'Plays when Spotify does',photos:'Add photos first',memory:'No photos from this day',guests:'No guest pictures yet',dates:'Not today',countdown:'Nothing to count down to',trash:'Not tonight',package:'Nothing on the way',recap:"Comes on New Year's Eve",match:'No match today',cricket:'No match today',f1:'No race this weekend',tennis:'No matches today',sky:'No planes nearby',flight:'Not in the air',trains:'Weekday mornings',message:'Write one under Party',note:'No notes today',morning:'After you wake up'};
 const pics={};let gsay='',shad='-';let all=0;let why='',pin='',S,had='',shots='',fhad='-',first=1;try{pin=localStorage.pin||''}catch{}

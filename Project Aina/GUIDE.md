@@ -36,6 +36,8 @@ flowchart LR
 
 **How it picks what to show.** Every second it checks what matters most, roughly in this order: turned off or asleep, time to leave, the focus timer, something a guest sent, a live match, the morning routine, a new song, a plane overhead. Otherwise it draws from a shuffled mix, so nothing repeats back to back.
 
+**New Year's Eve.** The wall stays up past its bedtime. It counts down from a quarter to twelve, sets off fireworks at midnight and goes dark at half past. Good night still sends it to bed at once.
+
 ## 2. What to buy
 
 | Part | Notes |

@@ -544,11 +544,11 @@ class T(unittest.TestCase):
         x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow,x.door,x.lit,x.level=True,x.DOORS[1],True,50; got=[]; index=[4]
         def post(u,b): got.append(json.loads(b)["Command"]); return 200,json.dumps({"ReturnCode":0,"SelectIndex":index[0]}).encode()
         with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B,"post_whole",post),mock.patch("builtins.print") as said:
-            for _ in range(20): x.listen(); now[0]+=1
-            s.assertEqual(got,["Channel/GetIndex"]*4); x.scene=x.sent="a"; index[0]=0; now[0]+=5; x.listen(); s.assertIsNone(x.scene); s.assertIn("own face",said.call_args[0][0])
-            now[0]+=5; x.listen(); index[0]=4; x.scene="b"; now[0]+=5; x.listen(); s.assertEqual(x.scene,"b")  # at most once a minute
+            for _ in range(40): x.listen(); now[0]+=1
+            s.assertEqual(got,["Channel/GetIndex"]*4); x.scene=x.sent="a"; index[0]=0; now[0]+=10; x.listen(); s.assertIsNone(x.scene); s.assertIn("own face",said.call_args[0][0])
+            now[0]+=10; x.listen(); index[0]=4; x.scene="b"; now[0]+=10; x.listen(); s.assertEqual(x.scene,"b")  # at most once a minute
             with mock.patch.object(B,"post_whole",side_effect=urllib.error.URLError(ConnectionRefusedError())):
-                now[0]+=5
+                now[0]+=10
                 with s.assertRaises(urllib.error.URLError): x.listen()
             x.door,x.slow="/post",False; n=len(got); now[0]+=60; x.listen(); s.assertEqual(len(got),n)
     def test_power_cut(s):
@@ -677,6 +677,68 @@ class T(unittest.TestCase):
         with mock.patch("builtins.open",mock.mock_open(read_data=arp)): s.assertEqual(B.Phones.table(),{"192.168.1.5":A})
         route="Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\nwlan0 00000000 0101A8C0 0003 0 0 600 00000000 0 0 0\nwlan0 0001A8C0 00000000 0001 0 0 600 00FFFFFF 0 0 0\n"
         with mock.patch("builtins.open",mock.mock_open(read_data=route)): s.assertEqual(B.Phones.router(),"192.168.1.1")
+    def test_turns(s):
+        """The most important line is up halfway, the moment that a still shows."""
+        for n in (1,2,3,4): s.assertEqual(B.turns(list("abcd")[:n],15),"a"); s.assertEqual({B.turns(list("abcd")[:n],i) for i in range(30)},set("abcd"[:n]))
+    def test_no_flash(s):
+        """No scene goes up with a picture that is all one colour, as a wipe between two parts has."""
+        from PIL import ImageStat
+        detail=lambda f:ImageStat.Stat(f.convert("L").resize((16,16))).stddev[0]
+        for *_,scene in B.DATES:
+            f=scene(); usual=sorted(map(detail,f))[15]; p,_=B.liveliest(f,4); s.assertGreater(min(map(detail,p)),usual*.45)
+    def test_lively_days(s):
+        """Special days and the house move enough to go up as loops."""
+        w=s.b.weather.now()
+        for f in [x[-1] for x in B.DATES]+[x[-1] for x in B.FESTIVE]: s.assertGreater(B.liveliest(f(),4)[1],.09)
+        s.b.start("house"); s.assertGreater(B.liveliest(s.b.draw(),4)[1],.07)
+    def test_new_year(s):
+        """Nobody goes to bed before midnight on New Year's Eve, unless they say so."""
+        b=s.b; b.cfg["routine"]=True; now=[0]; lt=time.localtime; at=lambda *t:now.__setitem__(0,time.mktime((*t,0,0,0,-1)))
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"localtime",lambda t=None:lt(now[0] if t is None else t)):
+            b.up_until=b.woke=b.slept=0
+            for t,dark in (((2026,12,30,23,40),True),((2026,12,31,23,40),False),((2027,1,1,0,10),False),((2027,1,1,0,31),True),((2026,12,31,3,0),True)): at(*t); s.assertEqual(b.night(),dark,t)
+            b.seed=5; at(2026,12,31,23,50); b.until=0; b.direct(); s.assertEqual(b.view(),"midnight"); k=b.scene(); at(2026,12,31,23,51); s.assertEqual(B.new_year(),9); b.direct()
+            with mock.patch.object(B,"scene_new_year",wraps=B.scene_new_year) as n:
+                b.draw(); s.assertEqual(n.call_args[0],(9,)); at(2027,1,1,0,0); b.direct(); s.assertEqual(b.view(),"newyear"); b.draw(); s.assertEqual(n.call_args[0],(0,))
+            at(2027,1,1,0,30); b.direct(); s.assertEqual(b.view(),"goodnight")
+            at(2026,12,31,23,50); b.slept=now[0]-60; s.assertTrue(b.night()); b.slept=0
+            at(2027,1,1,12,0); b.kind="newyear"; b.until=now[0]+500; b.direct(); s.assertNotEqual(b.view(),"newyear")
+    def test_clock_put_back(s):
+        """After a power cut the Pi guesses the time. Nothing may wait for a time that has gone."""
+        b=s.b; now,steady=[2e9],[50.]
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"monotonic",lambda:steady[0]),mock.patch("builtins.print"):
+            b.clock=now[0],steady[0]; b.pixoo.sent_at=b.weather.at=2e9-10; b.pixoo.falls=[(2e9-30,"x")]; b.until=2e9+9999; b.cfg["message"]="hi"
+            now[0]+=1; steady[0]+=1; b.mind_the_clock(); s.assertEqual(b.until,2e9+9999)
+            now[0]-=36000; steady[0]+=1; b.mind_the_clock(); s.assertEqual(b.until,0); s.assertLess(b.pixoo.sent_at,now[0]); s.assertGreater(b.pixoo.sent_at,now[0]-20); s.assertLess(b.weather.at,now[0]); s.assertLess(b.pixoo.falls[0][0],now[0])
+            b.until=now[0]+50; b.mind_the_clock(); s.assertEqual(b.until,now[0]+50)
+    def test_odd_answers(s):
+        """Half an answer from a service is turned away, and what was known before stays."""
+        b=s.b; b.cfg.update(lat=40.,lon=-74.); good={"current":{"temperature_2m":4.2,"weather_code":61,"is_day":1,"wind_speed_10m":None},"daily":{"sunset":["2026-12-28T16:42"],"temperature_2m_max":["x"]}}; say=lambda d:mock.patch.object(B,"fetch",lambda *a,**k:(200,json.dumps(d).encode(),{}))
+        with say(good): b.weather.poll()
+        s.assertEqual((b.weather.data["c"],b.weather.data["max"],b.weather.data["wet"]),(4.2,None,0)); good["current"]["temperature_2m"]="warm"
+        with say(good),s.assertRaises(ValueError): b.weather.poll()
+        s.assertEqual(b.weather.data["c"],4.2); s.assertIsNone(B.Flights.tidy({"lat":None,"lon":3})); s.assertEqual(B.Flights.tidy({"lat":1,"lon":3,"alt_baro":"x","gs":[]})["alt_baro"],None)
+        s.assertIsNone(B.Flights.tidy_route({"origin":{"iata_code":"JFK"}})); s.assertEqual(B.plain(None),""); s.assertEqual([B.figure(x) for x in (1,2.5,None,"3",True,float("nan"),float("inf"))],[1,2.5]+[None]*5)
+    def test_own_slip(s):
+        """A mistake in a scene is not counted as a restart of the Pixoo."""
+        b=s.b; b.pixoo.since=1; n=[0]
+        def stop(_): n[0]+=1; (_ for _ in ()).throw(KeyboardInterrupt()) if n[0]>2 else None
+        with mock.patch.object(b,"scene",side_effect=TypeError("oops")),mock.patch.object(B.time,"sleep",stop),mock.patch("builtins.print"),s.assertRaises(KeyboardInterrupt): b.pixoo_loop()
+        s.assertEqual(b.pixoo.falls,[])
+    def test_at_once(s):
+        """Whoever taps Next sees something right away; a guest gets a still, and loops keep a minute apart."""
+        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow=True; up=[]; x.ask=lambda **k:up.append(k["PicNum"]) if k["Command"].endswith("HttpGif") else None
+        def f(c): return [B.Image.new("RGB",(64,64),(c,i*8,(i*50)%255)) for i in range(30)]
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B.time,"sleep",lambda _:None),mock.patch.object(B,"liveliest",lambda a,n:(a[:n],.3)):
+            def go(c,t): now[0]+=t; up.clear(); x.show(f(c),("fun",c)); return up[:]
+            s.assertEqual(go(1,0),[4]*4); s.assertTrue(x.loop_up(("fun",1))); s.assertEqual(go(2,11),[1]); s.assertFalse(x.loop_up(("fun",2))); s.assertEqual(go(2,20),[]); s.assertEqual(go(2,40),[4]*4); s.assertEqual(go(2,200),[])
+            x.brief=True; s.assertEqual(go(3,100),[1]); s.assertEqual(x.due(),10); now[0]+=99; s.assertEqual(x.due(),0)
+    def test_cricket_names(s):
+        """Women's teams end in -W in the feed, which does not fit twice."""
+        c=lambda i,n,a:{"id":i,"displayName":n,"abbreviation":a,"color":"050ceb"}; e={"id":"1","status":"pre","date":"2026-12-30T16:00Z","eventType":"T20","summary":"x","competitors":[c(1,"South Africa Women","SA-W"),c(2,"India Women","IND-W")]}
+        m=s.b.cricket.read(e); s.assertEqual([x["name"] for x in m["sides"]],["SA","IND"]); said=[]; real=B.turns
+        with mock.patch.object(B,"turns",lambda l,i:said.append(l) or real(l,i)): B.scene_cricket(m,"today")
+        s.assertIn("WOMEN'S T20",said[0])
     def test_trains(s):
         b=s.b; now=[1798560000.0]; iso=lambda m:time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(now[0]+m*60)); t=b.trains
         v=lambda name,aim,exp,way="N",line="Local Weekday":{"MonitoredVehicleJourney":{"LineRef":line,"DirectionRef":way,"MonitoredCall":{"StopPointName":name,"AimedDepartureTime":iso(aim),"ExpectedDepartureTime":exp and iso(exp)}}}
