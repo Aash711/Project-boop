@@ -13,7 +13,7 @@ Needs: sudo apt install python3-pil
 import base64, calendar, copy, csv, datetime, getpass, gzip, hashlib, hmac, io, ipaddress, json, math, os, random, re, secrets, shutil, socket, sys, tempfile, threading, time, unicodedata, zipfile, zoneinfo
 import http.client, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageStat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "config.json")
@@ -5827,6 +5827,33 @@ def load_photo(name):
 
 
 # ---------- Pixoo 64 ----------
+def liveliest(frames, count):
+    """The few pictures of a loop that show the most movement, and how much of the picture changes between them (0 to 1).
+    Evenly spaced ones can all catch a waving arm in the same place, and then nothing seems to move."""
+    even = [n * len(frames) // count for n in range(count)]
+    grey, known = [f.convert("L") for f in frames], {}
+
+    def change(a, b):
+        a, b = min(a, b), max(a, b)
+        if (a, b) not in known:
+            seen = ImageChops.difference(grey[a], grey[b]).histogram()
+            known[a, b] = sum(seen[25:]) / (grey[a].width * grey[a].height)
+        return known[a, b]
+
+    def steps(picks):
+        return [change(p, picks[(n + 1) % count]) for n, p in enumerate(picks)]
+    best, most = even, sum(steps(even)) / count
+    if most < .12 and count > 1:  # plenty of movement already: keep it smooth
+        dice, score = random.Random(1), lambda x: sum(x) + 2 * min(x)
+        top = score(steps(even))
+        for _ in range(300):
+            picks = sorted(dice.sample(range(len(frames)), count))
+            told = steps(picks)
+            if score(told) > top:
+                best, most, top = picks, sum(told) / count, score(told)
+    return [frames[n] for n in best], most
+
+
 class Refused(RuntimeError):
     """The Pixoo answered, but said no."""
 
@@ -5842,7 +5869,7 @@ class Pixoo:
     LOOP, NEXT, CAREFUL, LISTEN = 4, 20, 7200, 5
     REST, EVERY, LIGHT = (4, 8, 15, 30), (15, 20, 30, 60), (0.45, 0.30, 0.22, 0.16)
     # While loops are allowed, everything goes slowly: a loop stays five minutes, a still one minute, and neither is sent again meanwhile.
-    HOLD, PAUSE, SETTLE = 300, 60, 10
+    HOLD, PAUSE, SETTLE, QUIET = 300, 60, 10, .035
     MOVING = ("house", "trippy", "fun", "dates", "photos", "art")
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
@@ -5851,6 +5878,7 @@ class Pixoo:
         self.lit, self.level, self.looked_at, self.door = None, None, 0, None
         self.slow, self.turn = False, 0
         self.falls, self.since, self.sent_count, self.was, self.now, self.noted = [], None, 0, "", {}, time.time()
+        self.quiet = None  # a scene that hardly moves goes up as a still
         self.heard_at, self.channel, self.put_back = 0, None, 0
 
     @property
@@ -5972,7 +6000,7 @@ class Pixoo:
         age = now - self.sent_at
         if age < max(self.REST[self.care], self.SETTLE if self.calm() else 0):
             return False
-        if self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"]:
+        if self.moving(scene[0]) and len(frames) > 1 and self.cfg["animate"] and scene != self.quiet:
             raw = hashlib.sha256(b"".join(f.tobytes() for f in frames)).digest()
             if fresh and raw == self.sent and age < 900:
                 self.scene = scene
@@ -5980,7 +6008,10 @@ class Pixoo:
             if not (fresh or (raw != self.sent and age >= self.HOLD) or age >= 900):
                 return False
             count = min(self.LOOP, len(frames))
-            some = [frames[n * len(frames) // count] for n in range(count)]
+            some, change = liveliest(frames, count)
+            if change < self.QUIET and scene[0] != "art":
+                self.quiet = scene
+                return self.show_gently(frames, scene)
             self.upload(self.dim(some, scene[0]), round(getattr(frames, "ms", STEP_MS) * len(frames) / count))
         else:
             turn = 0 if fresh else self.turn + 1
@@ -7251,6 +7282,8 @@ class Board:
                     time.sleep(wait)
                     continue
                 self.pixoo.show(frames, scene, cover, 15 if scene[0] == "sky" else 30)
+                if self.pixoo.quiet == scene and self.extra is None:  # a still does not need a moving scene's five minutes
+                    self.until = min(self.until, self.pixoo.sent_at + max(self.cfg["every"], self.pixoo.PAUSE))
                 wait = 1
             except Exception as e:
                 self.pixoo.error, wait = "The Pixoo is not answering. It will be back in a moment" if misses < 6 else "The Pixoo is not answering. Check that it has power and Wi-Fi", min(wait * 2 + 3, 60)

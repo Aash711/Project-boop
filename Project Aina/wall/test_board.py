@@ -527,6 +527,15 @@ class T(unittest.TestCase):
         f=art(50); s.assertEqual(len(f),B.FRAMES); s.assertEqual(len({x.crop((0,34,64,64)).tobytes() for x in f}),1); s.assertGreater(len({x.crop((32,0,64,32)).tobytes() for x in f}),20)
         s.assertNotEqual(f[0].crop((0,59,64,63)).tobytes(),art(120)[0].crop((0,59,64,63)).tobytes()); s.assertEqual(len(art(50,playing=False)),1)
         for title in ("","!","\u6f22\u5b57","a "*200): art(0,title); art(999,title)
+    def test_liveliest(s):
+        def bar(x): im=Image.new("RGB",(64,64)); im.paste((255,255,255),(x,0,x+8,64)); return im
+        wave=[bar(4+(n%4)*9) if n%15 else bar(4) for n in range(28)]+[bar(4)]*2
+        some,much=B.liveliest(wave,4); s.assertEqual(len(some),4); s.assertGreater(much,.2)
+        for n in (1,2,3,4,7): s.assertEqual(len(B.liveliest(wave[:n],min(4,n))[0]),min(4,n))
+        s.assertEqual(B.liveliest([bar(4)]*30,4)[1],0)
+        x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); x.slow,x.level=True,50; sent=[]; x.command=lambda **k:sent.append(k)
+        s.assertTrue(x.show([bar(4)]*30,("fun",1))); s.assertEqual([k.get("PicNum") for k in sent],[None,1]); s.assertEqual(x.quiet,("fun",1))  # nothing moves: a still will do
+        x.sent_at-=60; sent.clear(); s.assertTrue(x.show(wave,("fun",2))); s.assertEqual([k.get("PicNum") for k in sent],[None]+[4]*4)
     def test_listen(s):
         """A restart between two pictures is noticed."""
         x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); now=[1e9]; x.slow,x.door,x.lit,x.level=True,x.DOORS[1],True,50; got=[]; index=[4]
@@ -752,7 +761,7 @@ class P(unittest.TestCase):
         for _ in range(90): now[0]+=1; s.assertFalse(x.show(same,("qr",)))
         x.show(c,("spin",1)); s.assertEqual(sent()[-1][2],29); got.clear(); now[0]+=20
         x.cfg["loops"]=True; s.assertFalse(x.moving("house"))  # an older setting does not switch it on
-        x.cfg["moves"]=True; s.assertEqual((x.stay("house"),x.stay("clock")),(300,60)); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(4,750)]*4)
+        x.cfg["moves"]=True; lively=[Image.new("RGB",(64,64),(n*37%256,90,3)) for n in range(30)]; s.assertEqual((x.stay("house"),x.stay("clock")),(300,60)); s.assertTrue(x.show(lively,("house",1))); s.assertEqual([k[:2] for k in sent()],[(4,750)]*4)
         now[0]+=200
         code[0]=1; got.clear()
         with mock.patch.object(B.time,"sleep") as nap,s.assertRaises(RuntimeError): x.show(c,("sky",))
