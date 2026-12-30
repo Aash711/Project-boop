@@ -94,6 +94,7 @@ WHITE, BLUE, ORANGE, YELLOW, PINK = (255, 255, 255), (95, 208, 255), (255, 179, 
 
 
 # ---------- network ----------
+# Everything that leaves the house goes through fetch() (the internet) or post_whole() (the Pixoo), always with a time limit.
 class Log:
     """What went wrong and when, for the service's own log and as a small CSV file that opens in any spreadsheet."""
     COLUMNS = ("time", "part", "event", "showing", "pictures", "light_percent", "minutes_up", "pictures_sent", "careful_level", "moving_scenes")
@@ -180,6 +181,7 @@ def post_whole(url, body):
 
 
 # ---------- settings ----------
+# Settings live in config.json. The host page changes them, and save() writes them so that a power cut cannot spoil them.
 def load():
     """The settings; or the copy from the save before, if a power cut spoiled the newest file."""
     spoiled = None
@@ -234,6 +236,7 @@ def clean_flight(s):
 
 
 # ---------- Spotify ----------
+# Spotify only tells us what is playing. The wall cannot start or stop music.
 class Spotify:
     """What is playing, and its cover."""
     TOKEN = "https://accounts.spotify.com/api/token"
@@ -262,9 +265,11 @@ class Spotify:
         if not self.cfg["refresh_token"]:
             self.error = "Spotify is not connected"
             return 30
+        # Spotify's key works for about an hour.
         if time.time() > self.expires:
             self.refresh()
         code, body, head = fetch(self.NOW, headers={"Authorization": f"Bearer {self.access}"})
+        # 429: we asked too often, and it says how long to wait. 401: time for a new key. 204: nothing is playing.
         if code == 429:
             return int(head.get("Retry-After") or 30) + 1
         if code == 401:
@@ -285,6 +290,7 @@ class Spotify:
         big = [i for i in images if (i.get("width") or 0) >= 128] or images
         url = min(big, key=lambda i: i.get("width") or 0)["url"] if big else None
         asked = time.time()
+        # The cover is only fetched when it is another one.
         cover, known = self.cover, self.cover_url
         if url != known:
             cover, known = None, None
@@ -311,6 +317,7 @@ class Spotify:
 
 
 # ---------- flights ----------
+# Planes come from a public tracker. One flight can be followed across the world; the others are the ones near home.
 def km(a, b):
     """The distance between two (latitude, longitude) points over the globe."""
     la, lo, lb, mo = map(math.radians, (*a, *b))
@@ -423,6 +430,7 @@ class Flights:
 
 
 # ---------- drawing ----------
+# Everything is drawn on pictures of 64 by 64 with a font of 3 by 5 pixels. (0, 0) is the top left corner.
 @functools.lru_cache(maxsize=512)
 def stencil(text, k):
     """The shape of a word, k dots to a pixel. Drawing letter by letter was most of the Pi's work,
@@ -624,6 +632,7 @@ def cloud(d, x, y, size, colour):
 def scene_flight(fl):
     """The followed flight: where it is between two airports, how high, and how long it still takes."""
     code, p = fl.code, fl.plane
+    # No news of the plane for a quarter of an hour: show a night sky with a light that searches.
     if not code or not p or time.time() - fl.seen > 900:
         im, night = sky_at(21, 64)
         d = ImageDraw.Draw(im)
@@ -640,6 +649,7 @@ def scene_flight(fl):
             centre(d, "NOT IN THE AIR" if code and not p else "LOST SIGNAL" if code else "IN THE APP", 51, BLUE)
             out.append(f)
         return out
+    # The sky is the one over the plane, not the one at home.
     now = time.gmtime()
     hour = (now.tm_hour + now.tm_min / 60 + p["lon"] / 15) % 24  # solar time where the plane is
     back, night = sky_at(hour, 46)
@@ -649,9 +659,12 @@ def scene_flight(fl):
         d.ellipse((47, 11, 55, 19), fill=back.getpixel((40, 15)))
     else:
         d.ellipse((49, 12, 59, 22), fill=(255, 170, 90) if hour < 8 or hour > 17 else (255, 236, 150))
+    # Clouds take their colour from the sky near the horizon, so they suit day and night.
     low = back.getpixel((0, 44))
     near, far = mix(low, WHITE, .25 if night else .8), mix(low, WHITE, .1 if night else .4)
+    # The two letters of the airline choose the colour of the tail, so one airline always looks the same.
     tail = [(232, 50, 74), (40, 120, 230), (255, 150, 40), (30, 170, 150)][sum(map(ord, code[:2])) % 4]
+    # The height in feet, and the time left at this speed. One knot is 1.852 kilometres per hour.
     trip, alt, speed = fl.trip(), p.get("alt_baro"), p.get("gs")
     ground = alt == "ground"
     if ground:
@@ -670,10 +683,12 @@ def scene_flight(fl):
             stars(d, i, 34)
         bob = 0
         if ground:
+            # a runway
             d.rectangle((0, 38, 63, 45), fill=(52, 54, 62))
             for x in range(4, 64, 15):
                 d.line((x, 42, x + 7, 42), fill=(220, 220, 210))
         else:
+            # far clouds drift at half the speed of the near ones, which gives depth
             for x in range(-30, 90, 30):
                 cloud(d, x - i + 6, 41, .7, far)
             bob = round(math.sin(turn))
@@ -681,19 +696,23 @@ def scene_flight(fl):
                 if (x + i * 2) % 5:
                     d.point((19 - x, 31 + bob), fill=mix(near, im.getpixel((19 - x, 31 + bob)), x / 20))
         draw_plane(d, 19, 27 + bob if not ground else 28, tail, night)
+        # a red light blinks twice in a loop
         if i % 15 < 2:
             d.rectangle((18, 31 + bob, 19, 32 + bob), fill=(255, 60, 60))
         if not ground:
             for x in (0, 60, 120):
                 cloud(d, x - i * 2 + 4, 45, 1, near)
+        # the flight number, with a shadow so that it can be read over clouds
         write(d, code, 3, 4, mix(low, (0, 0, 0), .75), 2 if len(code) <= 7 else 1)
         write(d, code, 2, 3, WHITE, 2 if len(code) <= 7 else 1)
         d.rectangle((0, 46, 63, 63), fill=(8, 10, 22))
+        # The strip below: from where, to where, and a line between them that fills up on the way.
         if fl.route:
             write(d, fl.route["origin"]["iata_code"], 2, 49, BLUE)
             write(d, fl.route["destination"]["iata_code"], 51, 49, ORANGE)
         if trip:
             x = 16 + round(31 * trip[0])
+            # a glint runs along the part that is done
             for q in range(16, 48):
                 lit = max(0, 1 - abs((16 + i * 32 / FRAMES) - q) / 4)
                 base = mix(BLUE, ORANGE, (q - 16) / 31) if q <= x else (46, 50, 74)
@@ -711,6 +730,7 @@ def scene_clock(clock24):
     back, night = sky_at(hour, 64)
     digits = time.strftime("%H:%M" if clock24 else "%I:%M", now)
     digits = digits if clock24 else digits.lstrip("0")
+    # The buildings: left edge, top and width.
     towers = ((0, 48, 8), (8, 42, 7), (15, 51, 6), (21, 45, 9), (30, 53, 6), (36, 40, 8), (44, 49, 7), (51, 44, 8), (59, 52, 5))
     out = []
     for i in range(FRAMES):
@@ -724,14 +744,17 @@ def scene_clock(clock24):
         else:
             for x in (0, 60, 120):
                 cloud(d, x - i * 2 + 8, 38, .8, mix(back.getpixel((0, 38)), WHITE, .5))
+        # every other building is a little lighter
         for n, (x, y, w) in enumerate(towers):
             d.rectangle((x, y, x + w - 1, 63), fill=((6, 6, 18), (12, 11, 28))[n % 2] if night else ((44, 62, 104), (54, 76, 122))[n % 2])
             for wx in range(x + 1, x + w - 1, 2):
                 for wy in range(y + 2, 63, 3):
+                    # Lit windows look random but follow from their place, so they do not flicker. A few go dark halfway.
                     seed = (wx * 31 + wy * 17 + n * 7) % 11
                     if seed < 5 and not (seed == 0 and i % 30 > 14):
                         d.point((wx, wy), fill=(255, 206, 104) if night else (150, 190, 226))
         shade = mix(back.getpixel((0, 20)), (0, 0, 0), .7)
+        # Digits three times as large as usual, and a colon that blinks.
         x = (64 - (len(digits) * 4 - 1) * 3) // 2
         text = digits if i % 10 < 6 else digits.replace(":", " ")
         write(d, text, x + 1, 15, shade, 3)
@@ -742,6 +765,7 @@ def scene_clock(clock24):
 
 
 # ---------- the party scenes ----------
+# The colours most scenes share, then the facts and questions, and the first animations.
 CORAL, AQUA, SUN, CREAM, PLUM, MINT, BUBBLE = (
     (255, 92, 77), (38, 200, 196), (255, 214, 64), (255, 244, 224), (58, 28, 92), (120, 230, 160), (255, 130, 190))
 POP = (CORAL, AQUA, SUN, BUBBLE, MINT)
@@ -980,11 +1004,13 @@ def scene_best(name, score):
 def fun_runner(w):
     """A jump-and-run game: coins ahead."""
     skin, cap, coat, leg = (255, 206, 160), AQUA, SUN, PLUM
+    # Two pictures of the runner, one for each step. Every letter stands for a colour in `ink`.
     ink = {"c": cap, "s": skin, "k": PLUM, "j": coat, "l": leg}
     run = (("..cccc..", ".ccccccc", ".sssks..", ".sssss..", "..jjjj..", ".sjjjjs.", "..jjjj..", "..l..ll.", ".ll...l."),
            ("..cccc..", ".ccccccc", ".sssks..", ".sssss..", "..jjjj..", "..jjss..", "..jjjj..", "...ll...", "...lll.."))
 
     def paint(im, d, i, turn):
+        # clouds, hills with eyes, and the ground: the hills are far away, so they move slowest
         for x in (0, 60, 120):
             cloud(d, x - i * 2 + 10, 12, 1, WHITE)
         for x in (-30, 0, 30, 60, 90):
@@ -998,9 +1024,11 @@ def fun_runner(w):
             d.line((x - i * 2 % 6, 57, x - i * 2 % 6, 63), fill=(196, 100, 66))
         for x in (0, 60, 120):
             c = x - i * 2 + 20
+            # the box to jump over, with a heart on it
             d.rectangle((c, 45, c + 7, 52), fill=(190, 110, 230))
             d.rectangle((c, 45, c + 7, 45), fill=(226, 170, 255))
             heart(d, c + 3, 48, WHITE)
+            # three coins that spin, because each gets narrower and wider; they are gone once the runner is there
             for k in range(3):
                 w = round(2 * abs(math.cos(turn * 2 + k)))
                 if not (c + k * 8 - 5 < 24 and c + k * 8 > -20 and i > 0 and c < 24):
@@ -1014,31 +1042,38 @@ def fun_runner(w):
 def fun_sunset(w):
     """A whole evening in a few seconds: the sun goes down, the stars come out, and round again."""
     def paint(im, d, i, turn):
+        # 1 is day and 0 is night. Nearly every colour below is a mix of one for each.
         day = .5 + .5 * math.cos(turn)
         sky = [mix(n, s, day) for n, s in (((12, 14, 52), (96, 120, 210)), ((40, 26, 90), (255, 130, 130)), ((96, 46, 110), (255, 200, 110)))]
         im.paste(gradient(*sky, sky[-1]), (0, 0))
         if day < .5:
             stars(d, i, 32)
+        # the sun sinks while the moon climbs
         sun, moon = 12 + 34 * (1 - day), 12 + 34 * day
+        # a crescent is a circle with another circle cut out of it
         crescent = Image.new("L", (64, 64))
         m = ImageDraw.Draw(crescent)
         m.ellipse((10, moon - 7, 24, moon + 7), fill=255)
         m.ellipse((6, moon - 9, 19, moon + 4), fill=0)
         im.paste(CREAM, (0, 0), crescent)
         d.ellipse((27, sun - 11, 49, sun + 11), fill=mix((255, 120, 70), (255, 238, 150), day))
+        # the sea, which glitters under the sun or the moon
         d.rectangle((0, 34, 63, 63), fill=mix((22, 30, 84), (66, 130, 190), day))
         for n in range(6):
             wide = 10 - n + 3 * math.sin(turn * 3 + n * 1.7)
             x = 38 if day > .4 else 17
             d.line((x - wide, 35 + n * 2, x + wide, 35 + n * 2), fill=mix((200, 200, 240), (255, 200, 120), day))
+        # a sailing boat goes by
         sail = 64 - (i / FRAMES * 84)
         d.polygon([(sail, 36), (sail + 12, 36), (sail + 9, 39), (sail + 3, 39)], fill=CREAM)
         d.polygon([(sail + 6, 24), (sail + 6, 35), (sail + 13, 35)], fill=CORAL)
+        # the hill they sit on, and birds until it gets dark
         d.ellipse((-16, 44, 80, 90), fill=mix((30, 16, 50), (74, 40, 92), day))
         for n in range(3):
             x, y = (n * 11 + i * 64 // FRAMES) % 72 - 6, 8 + n * 5
             if day > .35:
                 sprite(d, ("#...#", ".#.#.", "..#..") if (i // 3 + n) % 2 else (".....", ".###.", "#...#"), x, y, {"#": PLUM})
+        # two people on a bench
         ink = {"h": (40, 22, 40), "H": (190, 80, 50), "a": CORAL, "b": AQUA, "s": (255, 200, 160)}
         sway = 1 if 8 < i < 24 else 0  # they lean in once it gets dark
         sprite(d, (".hhh.", "hhhhh", ".hss.", ".aaa.", "aaaaa", "aaaaa"), 24 + sway, 40, ink)
@@ -1047,6 +1082,7 @@ def fun_sunset(w):
         d.line((20, 50, 41, 50), fill=(190, 120, 70))
         for x in (22, 39):
             d.line((x, 46, x, 54), fill=(190, 120, 70))
+        # hearts float up, a third of a loop apart
         for k in range(3):
             t = (i / FRAMES + k / 3) % 1
             heart(d, 29 + round(6 * math.sin(t * 6 + k * 2)), round(38 - t * 32), mix(BUBBLE, (255, 200, 170), t))
@@ -1055,32 +1091,38 @@ def fun_sunset(w):
 
 def fun_neon_drive(w):
     """A car on a glowing road at night."""
+    # a palm tree of size s, leaning a little
     def palm(d, x, base, s, c):
         d.line((x, base, x + s // 5, base - s), fill=c)
         for a in (-2.9, -2.3, -1.2, -.6, -.1, 3.3):
             d.line((x + s // 5, base - s, x + s // 5 + math.cos(a) * s * .5, base - s + math.sin(a) * s * .35 + 1), fill=c)
 
     def paint(im, d, i, turn):
+        # a sun with stripes
         d.ellipse((17, 8, 47, 38), fill=(255, 214, 90))
         for n in range(5):
             y = 22 + n * 3
             d.line((16, y, 48, y), fill=(255, 100, 140))
+        # the city on the horizon
         for x, h, w in ((0, 9, 7), (8, 15, 5), (46, 12, 6), (53, 18, 5), (59, 8, 6)):
             d.rectangle((x, 34 - h, x + w, 34), fill=(84, 34, 120))
             for wy in range(36 - h, 33, 3):
                 if (wy + x + i // 10) % 3:
                     d.point((x + 2, wy), fill=AQUA)
+        # the ground, and a road that gets narrower far away
         d.rectangle((0, 34, 63, 63), fill=(44, 20, 78))
         d.polygon([(29, 34), (34, 34), (62, 63), (1, 63)], fill=(70, 54, 104))
         for n in range(4):  # lane marks rush towards you
             t = ((n + i / FRAMES * 2) % 4 / 4) ** 2
             y = 34 + t * 30
             d.line((31.5, y, 31.5, y + 1 + t * 5), fill=CREAM)
+        # palms on both sides. The square makes them slow far away and fast close by, as in real life.
         for n in range(3):
             t = ((n + i / FRAMES) % 3 / 3) ** 2
             if t > .02:
                 palm(d, round(26 - t * 40), round(35 + t * 28), round(5 + t * 40), (22, 10, 46))
                 palm(d, round(37 + t * 40), round(35 + t * 28), round(5 + t * 40), (22, 10, 46))
+        # the car sways and shakes: roof, two heads, body, lights and wheels
         x, y = 23 + round(2 * math.sin(turn)), 47 + (i // 3) % 2
         d.rounded_rectangle((x + 3, y - 4, x + 15, y + 3), 2, fill=(40, 26, 70))
         d.rectangle((x + 5, y - 3, x + 7, y), fill=(255, 206, 160))
@@ -1097,8 +1139,10 @@ def fun_night_ops(w):
     """A helicopter with a searchlight, seen through night glasses."""
     def paint(im, d, i, turn):
         stars(d, i, 24)
+        # where the helicopter is, and where its light points
         x, y = 16 + round(7 * math.sin(turn)), 13 + round(2 * math.sin(turn * 2))
         aim = 34 + round(20 * math.sin(turn - 1))
+        # The beam is a mask: it lights up the sky, and then the hills at half the strength.
         beam = Image.new("L", (64, 64))
         ImageDraw.Draw(beam).polygon([(x + 18, y + 9), (aim - 8, 54), (aim + 9, 54)], fill=110)
         im.paste((200, 255, 190), (0, 0), beam)
@@ -1106,11 +1150,13 @@ def fun_night_ops(w):
         d.polygon([(0, 46), (12, 38), (24, 47), (38, 41), (52, 48), (63, 40), (63, 63), (0, 63)], fill=(18, 62, 48))
         im.paste((90, 170, 110), (0, 0), beam.point(lambda v: v // 2))
         d.rectangle((0, 54, 63, 63), fill=dark)
+        # the helicopter: body, tail, fin, window and skid
         d.ellipse((x + 8, y, x + 24, y + 9), fill=dark)
         d.rectangle((x - 5, y + 3, x + 10, y + 4), fill=dark)
         d.rectangle((x - 6, y, x - 4, y + 5), fill=dark)
         d.rectangle((x + 19, y + 3, x + 22, y + 5), fill=(120, 220, 170))
         d.line((x + 10, y + 11, x + 23, y + 11), fill=dark)
+        # four lengths in turn look like a rotor that spins
         w = (15, 9, 4, 11)[i % 4]
         d.line((x + 16 - w, y - 2, x + 16 + w, y - 2), fill=(150, 220, 180))
         if i % 10 < 3:
@@ -1119,6 +1165,7 @@ def fun_night_ops(w):
             s = (i // 3 + n) % 2
             sprite(d, (".##.", "####", ".##.", "####", "####", ".##.", "#..#" if s else ".##.", "#..#" if s else ".#.#"), sx, 47, {"#": (4, 16, 16)})
             d.point((sx + 3, 48), fill=(120, 255, 170))
+        # grass in the wind
         for sx in range(2, 64, 9):
             d.line((sx, 56, sx + round(math.sin(turn + sx)), 53), fill=(30, 80, 56))
     return animate(gradient((6, 34, 40), (22, 88, 76), (60, 140, 100)), paint)
@@ -1127,9 +1174,11 @@ def fun_night_ops(w):
 def fun_cactus(w):
     """A cactus dances on a coloured floor."""
     def paint(im, d, i, turn):
+        # a dance floor of tiles that swap colours to the beat
         for n in range(16):
             for m in range(4):
                 d.rectangle((n * 8 - 32 + (m % 2) * 4, 48 + m * 4, n * 8 - 29 + (m % 2) * 4, 51 + m * 4), fill=POP[(n + m + i // 8 % 2) % 5])
+        # The stem is drawn line by line: the higher the line, the further it leans.
         lean = math.sin(turn * 2) * 5
         for y in range(18, 48):
             x = 32 + lean * ((48 - y) / 30) ** 1.5
@@ -1138,8 +1187,10 @@ def fun_cactus(w):
             if y % 5 == 0:
                 d.point((x + 3, y), fill=CREAM)
         x = 32 + lean
+        # the head, with a flower on top
         d.ellipse((x - 6, 12, x + 6, 24), fill=(52, 190, 120))
         d.ellipse((x - 3, 9, x + 3, 13), fill=BUBBLE)
+        # one arm goes up while the other goes down
         up = round(4 * math.sin(turn * 2))
         for side in (-1, 1):
             m = 32 + lean * .5
@@ -1149,8 +1200,10 @@ def fun_cactus(w):
         d.point((x - 3, 19), fill=WHITE)
         d.point((x + 2, 19), fill=WHITE)
         d.arc((x - 3, 21, x + 3, 27), 10, 170, fill=PLUM)
+        # the pot
         d.polygon([(23, 47), (41, 47), (38, 60), (26, 60)], fill=CORAL)
         d.rectangle((22, 45, 42, 48), fill=(255, 140, 120))
+        # music notes float up
         for k in range(3):
             t = (i / FRAMES + k / 3) % 1
             nx, ny = (8, 50, 12)[k] + round(3 * math.sin(t * 7)), round(40 - t * 34)
@@ -1183,21 +1236,26 @@ def scene_sky(fl, w, turn_no=0):
     """A plane that is nearby right now. It stays in the middle, where it can be read, and the world rushes by."""
     if fl.cfg["lat"] is None:
         return scene_message("Set your location")
+    # The hour and the weather are the real ones outside.
     back, night = sky_at(w["hour"], 64)
     grey = w["sky"] in ("rain", "storm", "snow", "fog", "cloud")
     if grey:
         back = gradient(*weather_sky({**w, "night": night}))
+    # After two minutes without news, the plane is somewhere else.
     planes = fl.near[:3] if time.time() - fl.near_at < 120 else []
     p = planes[turn_no % len(planes)] if planes else None
     puff = mix(back.getpixel((0, 40)), WHITE, .22 if night else .7)
     west, plane, code, strip = False, None, "", "CLEAR SKIES"
     if p:
         code = plain(p.get("code") or p["name"])[:8] or "HELLO!"
+        # `track` is the way it flies, in degrees. From 180 to 360 is westward.
         west = (p.get("track") or 0) % 360 >= 180
         city = plain(p.get("city") or "")
+        # The strip names the city if that fits, or else the airport, or else just the direction.
         way = "GOING WEST" if west else "GOING EAST"
         strip = next((t for t in (f"TO {city}", city) if city and len(t) <= 15), f"TO {p['to']}" if p.get("to") else way)
         tail = (CORAL, (40, 120, 230), (255, 150, 40), (30, 170, 150), (200, 70, 190))[sum(map(ord, code[:2])) % 5]
+        # The plane is drawn once at twice the size, and turned around if it goes west.
         plane = Image.new("RGBA", (max(map(len, PLANE)), len(PLANE)))
         draw_plane(ImageDraw.Draw(plane), 0, 0, tail, night)
         plane = plane.resize((plane.width * 2, plane.height * 2), Image.NEAREST)
@@ -1241,6 +1299,7 @@ def scene_sky(fl, w, turn_no=0):
                 q = (n * 29 - go * 2) % 84 - 14
                 d.line((q, 13 + n * 5, q + 7, 13 + n * 5), fill=mix(puff, WHITE, .4))
             im.paste(plane, (x, y), plane)
+            # a red light on the plane blinks
             if i % 15 < 8:
                 lamp = x + (plane.width - 10 if west else 8)
                 d.rectangle((lamp, y - 1, lamp + 1, y), fill=(255, 50, 60))
@@ -1283,6 +1342,7 @@ def fun_window_cat(w):
     wall = (112, 76, 140) if w["night"] else (255, 176, 140)
 
     def paint(im, d, i, turn):
+        # The sky: moon and stars, the sun, or clouds.
         if w["sky"] == "clear" and w["night"]:
             stars(d, i, 30)
             moon = Image.new("L", (64, 64))
@@ -1298,6 +1358,7 @@ def fun_window_cat(w):
         else:
             for x in (-60, 0, 60):
                 cloud(d, x + i * 2 + 10, 12, .9, mix(top, WHITE, .3))
+        # houses across the street, with their lights on in bad weather and at night
         for x, h in ((9, 14), (18, 22), (28, 12), (37, 20), (47, 15)):
             d.rectangle((x, 44 - h, x + 7, 44), fill=mix(low, PLUM, .55))
             for y in range(47 - h, 43, 4):
@@ -1307,6 +1368,7 @@ def fun_window_cat(w):
                 d.line((x, 44 - h, x + 7, 44 - h), fill=WHITE)
         if w["sky"] == "storm" and 3 <= i <= 7:  # one soft bolt per loop, never a strobe
             d.line([(46, 6), (42, 14), (46, 15), (41, 25)], fill=mix(SUN, top, abs(i - 5) / 4))
+        # leaves blow past
         if w["sky"] == "wind":
             for n in range(5):
                 x = 9 + (n * 17 + i * 90 // FRAMES) % 45
@@ -1316,10 +1378,12 @@ def fun_window_cat(w):
                 x = round(4 * math.sin(turn + n * 2))
                 d.rounded_rectangle((10 + x, 22 + n * 6, 52 + x, 24 + n * 6), 1, fill=mix(low, WHITE, .4))
         fall(d, i, w, (9, 6, 54, 43))
+        # The wall and the window frame come last, so that everything so far is outside.
         for box in ((0, 0, 63, 2), (0, 0, 5, 47), (58, 0, 63, 47)):
             d.rectangle(box, fill=wall)
         for box in ((6, 3, 57, 5), (6, 44, 57, 47), (6, 3, 8, 46), (55, 3, 57, 46), (31, 5, 32, 44)):
             d.rectangle(box, fill=CREAM)
+        # the sill
         d.rectangle((0, 48, 63, 63), fill=(150, 70, 110) if w["night"] else (214, 96, 96))
         fur, dark = (255, 170, 80), (226, 130, 50)
         # a butterfly on the other side of the glass, and a cat who really wants it
@@ -1328,7 +1392,9 @@ def fun_window_cat(w):
         d.ellipse((bx - 1 - flap, by - 3, bx - 1, by + 2), fill=BUBBLE)
         d.ellipse((bx + 1, by - 3, bx + 1 + flap, by + 2), fill=BUBBLE)
         d.line((bx, by - 2, bx, by + 2), fill=PLUM)
+        # the cat follows the butterfly, and jumps for it twice in a loop
         cx, up = round(10 * math.cos(turn)), round(7 * abs(math.sin(turn)))
+        # from back to front: tail, body, head and ears
         for k in range(14):
             y = 45 - up - k * .8 - 4 * math.sin(k / 3 + turn * 2)
             d.rectangle((25 + cx + k * .7, y, 27 + cx + k * .7, y + 2), fill=dark)
@@ -1343,12 +1409,14 @@ def fun_window_cat(w):
             d.line((21 + cx, y - up, 27 + cx, y - up), fill=dark)
         if w["sky"] == "snow":  # a scarf for the cold
             d.rectangle((18 + cx, 28 - up, 30 + cx, 30 - up), fill=CORAL)
+        # a mug of something hot
         d.ellipse((42, 38, 49, 45), fill=AQUA)
         d.rectangle((42, 38, 49, 40), fill=CREAM)
         d.rectangle((42, 39, 49, 41), fill=AQUA)
         d.arc((47, 39, 52, 44), -90, 90, fill=AQUA)
         for k in range(5):
             d.point((45 + round(math.sin(turn + k)), 36 - k), fill=WHITE)
+        # the weather in one word, and the temperature
         words = {"rain": "RAINY", "storm": "STORMY", "snow": "SNOW DAY", "cloud": "CLOUDY", "fog": "FOGGY", "wind": "WINDY"}.get(w["sky"], "CLEAR" if w["night"] else "SUNNY")
         centre(d, f"{words} {w['temp']}{w['unit']}" if w.get("temp") is not None else words, 53, CREAM)
     return animate(back, paint)
@@ -1360,19 +1428,23 @@ def fun_rainy_duck(w):
             "yyywwwwyyyy..", ".yywwwyyyyy..", "..yyyyyyyy...", "...yyyyyy....")
 
     def paint(im, d, i, turn):
+        # clouds, rain and a pond
         for x in (-60, 0, 60):
             cloud(d, x + i * 2 + 6, 7, 1.1, (150, 170, 214))
         fall(d, i, {"sky": "rain"}, (0, 12, 63, 50))
         d.rectangle((0, 51, 63, 63), fill=(70, 130, 190))
+        # rings where drops fall on the water
         for n in range(4):
             t = (i / FRAMES * 2 + n * .27) % 1
             x, y = (9, 52, 26, 44)[n], (54, 57, 60, 61)[n]
             d.ellipse((x - 5 * t, y - 1.5 * t, x + 5 * t, y + 1.5 * t), outline=mix((200, 230, 255), (70, 130, 190), t))
+        # the umbrella bobs along with the duck
         y = round(math.sin(turn * 2))
         d.line((41, 18 + y, 41, 42 + y), fill=PLUM)
         d.pieslice((14, 6 + y, 58, 36 + y), 180, 360, fill=CORAL)
         d.pieslice((25, 6 + y, 47, 36 + y), 180, 360, fill=CREAM)
         d.pieslice((31, 6 + y, 41, 36 + y), 180, 360, fill=CORAL)
+        # the duck is drawn small and shown twice as big
         big = Image.new("RGBA", (13, 11))
         sprite(ImageDraw.Draw(big), duck, 0, 0, {**INK, "w": (255, 188, 40)})
         big = big.resize((26, 22), 0)
@@ -1432,21 +1504,25 @@ def fun_snowman(w):
 def fun_cozy_storm(w):
     """Safe inside while it thunders."""
     def paint(im, d, i, turn):
+        # Lightning that swells and fades once per loop. A sudden flash would be no fun in a dark room.
         lit = max(0, 1 - abs(i - 6) / 4)
         for x in (-60, 0, 60):
             cloud(d, x + i * 2 + 4, 8, 1.4, mix((78, 66, 118), (170, 160, 220), lit * .5))
             cloud(d, x + i * 2 + 34, 12, 1.1, (62, 52, 100))
         if 3 <= i <= 9:
             d.line([(52, 15), (47, 25), (52, 26), (46, 39)], fill=mix(SUN, (60, 50, 100), 1 - lit), width=2)
+        # a house on a hill
         d.ellipse((-20, 46, 84, 90), fill=(44, 84, 92))
         d.rectangle((17, 32, 43, 52), fill=(236, 150, 110))
         d.polygon([(12, 33), (30, 17), (48, 33)], fill=(170, 60, 90))
         d.rectangle((38, 18, 42, 27), fill=(120, 60, 80))
+        # smoke from the chimney
         for k in range(4):
             t = (i / FRAMES + k / 4) % 1
             r = 1 + t * 2
             x, y = 40 + math.sin(t * 5) * 3, 17 - t * 14
             d.ellipse((x - r, y - r, x + r, y + r), fill=mix((190, 180, 210), (70, 60, 106), t))
+        # windows that glow like a fire
         warm = mix((255, 196, 80), (255, 226, 130), .5 + .5 * math.sin(turn * 2))
         for x in (20, 34):
             d.rectangle((x, 36, x + 6, 42), fill=warm)
@@ -1454,6 +1530,7 @@ def fun_cozy_storm(w):
             d.line((x, 39, x + 6, 39), fill=(170, 60, 90))
         d.rectangle((28, 43, 32, 52), fill=PLUM)
         heart(d, 29, 28, warm)
+        # the rain is in front of everything
         fall(d, i, {"sky": "rain"}, (0, 14, 63, 63))
     return animate(gradient((44, 36, 78), (92, 80, 134)), paint)
 
@@ -1586,25 +1663,30 @@ def fun_coffee(w):
 
 def fun_fireworks(w):
     """Fireworks over the city."""
+    # In December it already greets the new year.
     now = time.localtime()
     words = f"HAPPY {now.tm_year + (now.tm_mon == 12)}" if now.tm_mon in (1, 12) else "HOORAY!"
 
     def paint(im, d, i, turn):
         stars(d, i, 40)
+        # Four rockets: where each one bursts, and at which picture.
         for n, (x, y, at) in enumerate(((16, 19, 0), (48, 16, 8), (32, 26, 15), (10, 30, 23))):
             t = ((i - at) % FRAMES) / FRAMES
             if t > .75:  # going up
                 k = (t - .75) / .25
                 d.line((x, 56 - (56 - y) * k, x, 62 - (56 - y) * k), fill=SUN, width=2)
             elif t < .55:
+                # The burst opens fast, slows down, and then sinks and fades.
                 k = t / .55
                 r, fade = 25 * (1 - (1 - k) ** 2), max(0, (k - .5) * 1.7)
                 one, two = (mix(mix(POP[(n * 2 + q) % 5], WHITE, .25), (30, 20, 74), fade) for q in (0, 1))
+                # sixteen streaks in two colours, long and short in turn
                 for a in range(16):
                     c, s = math.cos(TURN * a / 16), math.sin(TURN * a / 16)
                     out = r * (1 if a % 2 else .7)
                     d.line((x + c * out * k * .8, y + s * out * k * .8 + t * t * 14, x + c * out, y + s * out + t * t * 14), fill=(one, two)[a % 2], width=2)
                     d.rectangle((x + c * out, y + s * out + t * t * 14, x + c * out + 1, y + s * out + t * t * 14 + 1), fill=mix(WHITE, (30, 20, 74), fade))
+        # the city below
         for x, h in ((0, 10), (9, 16), (17, 8), (25, 13), (35, 9), (43, 18), (52, 12)):
             d.rectangle((x, 53 - h, x + 8, 53), fill=(18, 12, 44))
             for y in range(56 - h, 52, 3):
@@ -1617,22 +1699,28 @@ def fun_fireworks(w):
 def fun_tree(w):
     """The tree has a dance, and the presents hop along."""
     def paint(im, d, i, turn):
+        # beams of light turn behind the tree
         for k in range(8):
             a = TURN * (k + i / FRAMES) / 8
             d.polygon([(32, 34)] + [(32 + 70 * math.cos(a + e), 34 + 70 * math.sin(a + e)) for e in (0, .4)], fill=(136, 78, 150))
         d.rectangle((0, 52, 63, 63), fill=(150, 80, 80))
+        # the top sways the most, and the foot not at all
         sway = lambda y: (52 - y) / 42 * 9 * math.sin(turn)
         d.rectangle((29, 48, 35, 56), fill=(120, 70, 50))
+        # three layers of branches
         for k, (y, half) in enumerate(((10, 10), (20, 16), (31, 22))):
             top, low = 32 + sway(y), 32 + sway(y + 18)
             d.polygon([(top, y), (low - half, y + 18), (low + half, y + 18)], fill=mix((30, 140, 96), (50, 170, 110), k / 3))
+        # lights, of which every third is on
         for n in range(15):
             y = 19 + n * 28 // 15
             x = 32 + sway(y) + math.sin(n * 2.4) * (y - 8) * .4
             on = (n + i * 6 // FRAMES) % 3 == 0
             d.ellipse((x - 1, y - 1, x + 1, y + 1), fill=mix(POP[n % 5], WHITE, .5) if on else mix((40, 110, 90), POP[n % 5], .55))
+        # a star that twinkles
         star = ("..y..", ".yyy.", "yyyyy", ".yyy.", ".y.y.") if i * 4 // FRAMES % 2 else ("y...y", ".yyy.", ".yyy.", ".yyy.", "y...y")
         sprite(d, star, round(30 + sway(8)), 5, {"y": SUN})
+        # the presents hop one after the other
         for n, (x, wide, c, r) in enumerate(((3, 12, CORAL, SUN), (47, 13, AQUA, CREAM), (17, 9, BUBBLE, PLUM))):
             y = 61 - round(7 * abs(math.sin(turn + n * 1.1)))
             d.rectangle((x, y - wide, x + wide, y), fill=c)
@@ -1643,6 +1731,7 @@ def fun_tree(w):
 
 def fun_pumpkin(w):
     """Boing, says the pumpkin, and the bats fly up."""
+    # The bat with its wings down and up, as masks, in two sizes.
     bat = [Image.new("L", (7, 4)), Image.new("L", (7, 4))]
     for m, rows in zip(bat, (("#.....#", "##.#.##", ".#####.", "...#..."), ("..#.#..", ".#####.", "#######", "#..#..#"))):
         sprite(ImageDraw.Draw(m), rows, 0, 0, {"#": 255})
@@ -1651,23 +1740,30 @@ def fun_pumpkin(w):
 
     def paint(im, d, i, turn):
         stars(d, i, 34)
+        # the moon and a hill
         d.ellipse((38, 2, 60, 24), fill=(255, 232, 160))
         d.ellipse((-20, 50, 84, 90), fill=(46, 34, 70))
+        # two jumps in a loop, one to each side
         jump = abs(math.sin(turn))
         x, y = round(5 * math.sin(turn)), 2 - round(16 * jump)
         flat = round(3 * (1 - min(1, jump * 2.5)))  # a squash on landing
+        # the shadow shrinks while the pumpkin is in the air
         shade = 14 - 6 * jump
         d.ellipse((32 + x - shade, 57, 32 + x + shade, 61), fill=(30, 20, 50))
         glow = (255, 240, 140)
+        # the stalk, and three ribs that make it round
         d.rectangle((30 + x, 23 + y + flat, 34 + x, 32 + y), fill=(80, 140, 70))
         for x0, x1, c in ((9, 31, (226, 104, 30)), (33, 55, (226, 104, 30)), (17, 47, (255, 134, 44))):
             d.ellipse((x0 + x - (flat if x0 < 30 else 0), 28 + y + flat * 2, x1 + x + (flat if x1 > 32 else 0), 57 + y), fill=c)
+        # eyes, and a mouth that opens wide in the air
         for e in (22, 36):
             d.polygon([(e + x, 42 + y + flat), (e + 3 + x, 35 + y + flat), (e + 6 + x, 42 + y + flat)], fill=glow)
         wide = round(4 * jump)
         d.polygon([(19 + x, 45 + y), (45 + x, 45 + y), (39 + x, 50 + wide + y), (25 + x, 50 + wide + y)], fill=glow)
+        # two teeth
         for e in (24, 36):
             d.rectangle((e + x, 45 + y, e + 3 + x, 47 + y), fill=(255, 134, 44))
+        # one big bat and two small ones
         flap = i * 4 // FRAMES % 2
         for n, (kind, start, high) in enumerate(((big, 0, 4), (small, 34, 20), (small, 60, 10))):
             bx = (start + i * 86 // FRAMES) % 86 - 21
@@ -1749,11 +1845,13 @@ def scene_aquarium(seed, night):
 
 
 # ---------- more random scenes ----------
+# Two cities far away, and animations that come up by chance.
 CITIES = (("MUMBAI", "Asia/Kolkata", 19.08, 72.88), ("LONDON", "Europe/London", 51.51, -0.13))
 
 
 def scene_cities(places, clock24):
     """Mumbai over London: the time, the weather and a bit of each skyline, lit for the hour there."""
+    # Each city has its own sky in its own half. A clear one has the colours of the hour there.
     back, d = blank()
     for n, p in enumerate(places):
         if p["sky"] == "clear":
@@ -1765,9 +1863,11 @@ def scene_cities(places, clock24):
 
     def paint(im, d, i, turn):
         for n, p in enumerate(places):
+            # y is where this city starts: 0 or 32. lit() darkens a colour at night.
             y, night, sky = n * 32, p["night"], p["sky"]
             lit = lambda c: mix(c, (14, 14, 46), .5 if night else 0)
             glow = (255, 214, 120) if night else (110, 140, 170)
+            # stars
             if night and sky in ("clear", "wind"):
                 for k in range(9):
                     if (i // 5 + k) % 4:
@@ -1784,6 +1884,7 @@ def scene_cities(places, clock24):
                     for k in (4, 8):
                         d.line((x, y + 20, x - k, y + 26), fill=lit((190, 200, 214)))
                         d.line((x, y + 20, x + k, y + 26), fill=lit((190, 200, 214)))
+                # the Gateway: four small towers, a dome and three arches
                 sand, dark = lit((232, 188, 120)), lit((120, 80, 60))
                 d.rectangle((46, y + 17, 62, y + 29), fill=sand)
                 for x in (46, 50, 57, 61):
@@ -1795,6 +1896,7 @@ def scene_cities(places, clock24):
                 for x in (48, 59):
                     d.rectangle((x, y + 23, x + 1, y + 29), fill=glow if night else dark)
                 d.line((46, y + 19, 62, y + 19), fill=dark)
+                # waves
                 for k in range(5):
                     d.line(((k * 14 + i * 14 // FRAMES) % 70 - 4, y + 30, (k * 14 + i * 14 // FRAMES) % 70 - 1, y + 30), fill=lit((130, 210, 220)))
                 x = i * 60 // FRAMES - 10  # a black and yellow taxi on the bridge
@@ -1804,6 +1906,7 @@ def scene_cities(places, clock24):
                     d.point((x + 6, y + 25), fill=WHITE)
             else:  # the Eye, Westminster and a red bus
                 stone, dark = lit((206, 170, 110)), lit((96, 76, 70))
+                # the big wheel turns
                 cx, cy, r = 11, y + 25, 5
                 d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=lit((230, 236, 246)))
                 for k in range(8):
@@ -1812,6 +1915,7 @@ def scene_cities(places, clock24):
                     d.point((round(cx + r * math.cos(a)), round(cy + r * math.sin(a))), fill=(BUBBLE if night else AQUA))
                 d.line((cx, cy, cx - 4, y + 31), fill=lit((230, 236, 246)))
                 d.line((cx, cy, cx + 4, y + 31), fill=lit((230, 236, 246)))
+                # the long building with its windows, then the clock tower
                 d.rectangle((24, y + 23, 54, y + 31), fill=stone)
                 for x in range(25, 54, 3):
                     d.point((x, y + 22), fill=stone)
@@ -1824,6 +1928,7 @@ def scene_cities(places, clock24):
                 d.line((57, y + 22, 57, y + 27), fill=dark)
                 d.line((59, y + 22, 59, y + 27), fill=dark)
                 d.rectangle((0, y + 30, 63, y + 31), fill=lit((90, 96, 112)))
+                # the bus
                 x = 66 - i * 84 // FRAMES
                 d.rectangle((x, y + 24, x + 10, y + 30), fill=(224, 40, 44))
                 for row in (25, 28):
@@ -1837,6 +1942,7 @@ def scene_cities(places, clock24):
             fall(d, i, p, (0, y, 63, y + 29))
             if sky == "storm" and i in (6, 7, 9):
                 d.line([(44, y + 9), (41, y + 15), (45, y + 15), (42, y + 22)], fill=SUN)
+            # The name and the day, the temperature, and the time in big digits.
             pop(d, f"{p['name']} {p['weekday']}", 2, y + 1 + n, SUN)
             text = "--" if p["temp"] is None else f"{p['temp']}{p['unit']}"
             pop(d, text, 62 - len(text) * 4 + 1, y + 1 + n, WHITE)
@@ -1857,14 +1963,17 @@ def fun_astronaut(w):
     """Floating in space."""
     def paint(im, d, i, turn):
         stars(d, i, 46)
+        # a big planet with craters, and a small one with a ring
         d.ellipse((38, 38, 78, 78), fill=(255, 140, 110))
         for x, y, r in ((50, 46, 3), (60, 52, 4), (47, 57, 2)):
             d.ellipse((x - r, y - r, x + r, y + r), fill=(226, 104, 90))
         d.ellipse((6, 44, 16, 54), fill=AQUA)
         d.line((1, 52, 21, 46), fill=SUN)
+        # floating in a slow circle, on a rope
         x, y = 27 + round(3 * math.sin(turn)), 22 + round(3 * math.cos(turn))
         rope = [(63, 8), (54, 12 + 3 * math.sin(turn)), (46, 24 - 3 * math.sin(turn)), (x + 6, y + 6)]
         d.line(rope, fill=(200, 200, 220))
+        # backpack, suit, helmet, visor and buttons
         d.rounded_rectangle((x - 8, y + 1, x + 8, y + 14), 3, fill=(170, 176, 204))
         d.rounded_rectangle((x - 6, y + 2, x + 6, y + 14), 3, fill=WHITE)
         d.ellipse((x - 8, y - 13, x + 8, y + 3), fill=WHITE)
@@ -1872,6 +1981,7 @@ def fun_astronaut(w):
         d.arc((x - 5, y - 9, x + 5, y - 1), 190, 260, fill=AQUA)
         d.rectangle((x - 3, y + 6, x + 1, y + 9), fill=AQUA)
         d.point((x + 3, y + 7), fill=CORAL)
+        # one arm waves
         up = round(4 * math.sin(turn * 3))
         d.line((x - 7, y + 4, x - 13, y - 2 + up), fill=WHITE, width=3)
         d.line((x + 7, y + 5, x + 12, y + 9), fill=WHITE, width=3)
@@ -1932,19 +2042,24 @@ def fun_campfire(w):
         t = i / FRAMES * 2.2
         if t < 1:  # a shooting star
             d.line((60 - t * 60, 3 + t * 16, 70 - t * 60, 3 + t * 13), fill=CREAM)
+        # pine trees and a hill
         for x, h in ((4, 26), (14, 20), (50, 22), (60, 28)):
             d.polygon([(x, 46 - h), (x - 8, 47), (x + 8, 47)], fill=(18, 58, 66))
         d.ellipse((-20, 43, 84, 90), fill=(36, 84, 70))
+        # the light on the grass pulses with the fire
         beat = math.sin(turn * 2)
         glow = 22 + 7 * beat
         d.ellipse((32 - glow, 53 - glow * .4, 32 + glow, 53 + glow * .4), fill=(150, 130, 70))
+        # two crossed logs
         d.line((23, 57, 41, 52), fill=(130, 74, 50), width=3)
         d.line((23, 52, 41, 57), fill=(160, 94, 60), width=3)
+        # Three flames inside each other, from big and red to small and yellow. Their tips sway.
         for size, c, k in ((11, CORAL, 0), (8, (255, 160, 50), .5), (4, SUN, 1)):
             tall = size * 2.4 + 7 * math.sin(turn * 2 + k)
             tip = 8 * math.sin(turn + k)
             d.polygon([(32 - size, 53), (32 - size * .9 + tip * .2, 46 - size * .4), (32 - size * .3 + tip * .4, 46 - tall * .5), (32 + tip, 47 - tall),
                        (32 + size * .5 + tip * .4, 46 - tall * .4), (32 + size * .9 + tip * .2, 46 - size * .4), (32 + size, 53)], fill=c)
+        # One brown bear and one white one, who jump in turn.
         for n, (x, c, s) in enumerate(((5, (150, 96, 60), 1), (49, (240, 240, 250), -1))):
             x += round(4 * math.sin(turn + n * math.pi))
             y = -round(8 * abs(math.sin(turn + n * math.pi / 2)))
@@ -1960,6 +2075,7 @@ def fun_campfire(w):
             for e in (3, 7):
                 d.point((x + e, 33 + y), fill=PLUM)
             d.line((x + 4, 36 + y, x + 6, 36 + y), fill=PLUM)
+        # sparks rise and fade
         for n in range(9):
             t = (i / FRAMES + n / 9) % 1
             x, y = 32 + 14 * math.sin(n * 2 + t * 4), 30 - t * 28
@@ -1969,32 +2085,38 @@ def fun_campfire(w):
 
 def fun_invaders(w):
     """An arcade classic."""
+    # The three kinds of invaders.
     foes = (("..#..#..", ".######.", "##.##.##", "########", ".#.##.#.", "#......#"), ("..####..", ".######.", "##.##.##", "########", "..#..#..", ".#.##.#."),
             ("#..##..#", "########", "#.####.#", "########", ".##..##.", "#..##..#"))
 
     def paint(im, d, i, turn):
         stars(d, i, 46)
         side = round(5 * math.sin(turn))
+        # at picture 12 a shot hits the one in the middle
         hit = 12 <= i < 18
         for r in range(3):
             for c in range(5):
                 x, y = 5 + c * 11 + side, 5 + r * 10 + (i // 5 % 2)
                 if r == 2 and c == 2 and i >= 12:
+                    # it bursts, and leaves a gap
                     if hit:
                         for a in range(6):
                             q = i - 11
                             d.point((x + 4 + q * math.cos(a), y + 3 + q * math.sin(a)), fill=SUN)
                     continue
                 sprite(d, foes[r], x, y, {"#": (BUBBLE, AQUA, MINT)[r]})
+        # our ship
         ship = 31 + round(12 * math.sin(turn - 1.6))
         d.polygon([(ship, 50), (ship - 5, 57), (ship + 5, 57)], fill=CORAL)
         d.rectangle((ship - 6, 57, ship + 6, 59), fill=CREAM)
         if i < 12:
             d.line((33, 50 - i * 2.4, 33, 46 - i * 2.4), fill=SUN)
+        # shots from above
         for n in range(3):
             y = (n * 23 + i * 64 // FRAMES) % 64
             if y > 34:
                 d.line((12 + n * 19, y, 12 + n * 19, y + 2), fill=BUBBLE)
+        # a row of shelters
         for x in (8, 28, 48):
             d.rounded_rectangle((x, 62, x + 8, 63), 1, fill=MINT)
     return animate(gradient((20, 10, 50), (50, 20, 90)), paint)
@@ -2002,11 +2124,13 @@ def fun_invaders(w):
 
 def fun_dino_skate(w):
     """A dinosaur on a skateboard."""
+    # g is green, w is the belly, k is the eye.
     dino = (".........ggggg..", ".........gkgggg.", ".........gggggg.", ".........ggggg..", ".........gggww..", "g.......ggggg...", "gg....gggggggg..",
             "ggg..ggggggg.g..", ".gggggggwwgg....", "..ggggggwwg.....", "...ggggggg......", "....ggg.ggg.....", "....gg...gg.....")
 
     def paint(im, d, i, turn):
         d.ellipse((42, 5, 58, 21), fill=(255, 240, 160))
+        # Houses pass by. The row is drawn three times, so there is never a gap.
         for x in (-64, 0, 64):
             for k, h in ((2, 20), (15, 14), (29, 24), (45, 16)):
                 bx = x + k - i * 64 // FRAMES + 64
@@ -2015,8 +2139,10 @@ def fun_dino_skate(w):
                     d.point((bx + 3, wy), fill=CREAM)
                     d.point((bx + 7, wy), fill=CREAM)
         d.rectangle((0, 48, 63, 63), fill=(110, 90, 170))
+        # marks on the road
         for x in range(-16, 80, 16):
             d.line((x - i * 64 // FRAMES % 16, 58, x + 7 - i * 64 // FRAMES % 16, 58), fill=CREAM)
+        # t runs from 0 to 1 during the jump, which is timed so that the cone passes underneath
         t = (i - 6) / 16
         hop = round(17 * math.sin(math.pi * t)) if 0 < t < 1 else 0
         x = 72 - i * 128 // FRAMES
@@ -2024,8 +2150,10 @@ def fun_dino_skate(w):
         d.line((x - 2, 47, x + 2, 47), fill=WHITE)
         y = 34 - hop
         sprite(d, dino, 20, y, {"g": (70, 200, 120), "w": (200, 250, 190), "k": PLUM})
+        # a cap, worn backwards
         d.rectangle((29, y - 2, 34, y - 1), fill=CORAL)
         d.rectangle((33, y - 1, 36, y - 1), fill=CORAL)
+        # the board turns around once in the air
         board = Image.new("RGBA", (24, 24))
         b = ImageDraw.Draw(board)
         b.rounded_rectangle((2, 10, 21, 12), 1, fill=(*SUN, 255))
@@ -2039,6 +2167,7 @@ def fun_dino_skate(w):
 
 def fun_karts(w):
     """A kart race."""
+    # one kart and its driver
     def kart(d, x, y, c, face):
         d.rounded_rectangle((x, y + 5, x + 17, y + 10), 2, fill=c)
         d.rectangle((x + 13, y + 4, x + 17, y + 6), fill=mix(c, WHITE, .5))
@@ -2052,8 +2181,10 @@ def fun_karts(w):
     def paint(im, d, i, turn):
         for x in (-60, 0, 60):
             cloud(d, x - i * 2 + 66, 8, .9, WHITE)
+        # hills
         for x in (-30, 0, 30, 60, 90):
             d.ellipse((x - i, 18, x - i + 32, 50), fill=(120, 220, 140))
+        # the road, with red and white kerbs on both sides
         d.rectangle((0, 32, 63, 63), fill=(120, 116, 150))
         for x in range(-12, 76, 6):
             c = (CORAL, WHITE)[(x // 6) % 2]
@@ -2062,7 +2193,9 @@ def fun_karts(w):
             d.rectangle((sx, 61, sx + 5, 63), fill=c)
         for x in range(-20, 84, 20):
             d.rectangle((x - i * 60 // FRAMES % 20, 47, x + 9 - i * 60 // FRAMES % 20, 48), fill=CREAM)
+        # the kart in front
         kart(d, 34 + round(9 * math.sin(turn)), 34 + i % 2, AQUA, (255, 206, 160))
+        # a banana peel on the road, and the kart that slips on it
         bx = 84 - i * 100 // FRAMES
         sprite(d, ("..y.", ".yy.", "yy.y", "y..y"), bx, 54, {"y": SUN})
         spin = 20 <= i < 27
@@ -2070,6 +2203,7 @@ def fun_karts(w):
         if spin:
             for a in range(3):
                 d.point((18 + 6 * math.cos(i + a * 2), 42 + 2 * math.sin(i + a * 2)), fill=SUN)
+        # exhaust
         for n in range(4):
             q = (i / 10 + n / 4) % 1
             d.point((8 + round(8 * math.cos(turn)) - q * 8, 58 - q * 3), fill=WHITE)
@@ -2078,9 +2212,11 @@ def fun_karts(w):
 
 def fun_blocks(w):
     """The long block falls into the gap, and the rows are gone."""
+    # How high each of the eight columns is. One of them is empty, and the long block fits there.
     skyline = (3, 5, 4, 6, 6, 0, 5, 3)
     piece = ((0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (0, 5))
 
+    # one square, lighter at the top and left, darker below
     def block(d, x, y, c):
         d.rectangle((x, y, x + 5, y + 5), fill=c)
         d.line((x, y, x + 5, y), fill=mix(c, WHITE, .5))
@@ -2090,8 +2226,10 @@ def fun_blocks(w):
     def paint(im, d, i, turn):
         d.rectangle((6, 0, 57, 63), fill=(30, 20, 60))
         d.rectangle((7, 0, 56, 62), fill=(44, 30, 84))
+        # It falls in whole steps, faster and faster, and lands at picture 17.
         fallen = min(1, i / 17)
         drop = -36 + round(62 * fallen ** 1.5 / 6) * 6
+        # The three full rows flash, then disappear, and what is above them drops down.
         flash = 18 <= i < 24
         gone = i >= 24
         for c, h in enumerate(skyline):
@@ -2102,6 +2240,7 @@ def fun_blocks(w):
                 y = 56 - r * 6 + (18 if gone else 0)
                 colour = POP[(c * 2 + r * 3) % 5]
                 block(d, 8 + c * 6, y, mix(colour, WHITE, .5 + .5 * math.sin((i - 18) / 6 * math.pi)) if flash and full else colour)
+        # the long block
         for _, r in piece[:4]:
             if gone and r < 3:
                 continue
@@ -2115,6 +2254,7 @@ def fun_blocks(w):
 
 def fun_car_chase(w):
     """The police are right behind."""
+    # One car. The police car has a white door, and lights that take turns.
     def car(d, x, y, c, cop=False, i=0):
         d.rounded_rectangle((x + 4, y - 4, x + 14, y + 2), 2, fill=PLUM)
         d.rectangle((x + 6, y - 3, x + 8, y), fill=AQUA)
@@ -2129,6 +2269,7 @@ def fun_car_chase(w):
             d.ellipse((wx, y + 3, wx + 4, y + 7), fill=(20, 12, 34))
 
     def paint(im, d, i, turn):
+        # a low sun, and the city passing by
         d.ellipse((36, 12, 58, 34), fill=(255, 224, 130))
         for x in (-64, 0, 64):
             for k, h in ((0, 18), (11, 26), (23, 14), (34, 22), (48, 17)):
@@ -2136,6 +2277,7 @@ def fun_car_chase(w):
                 d.rectangle((bx, 43 - h, bx + 9, 43), fill=(130, 50, 140))
                 for wy in range(46 - h, 42, 4):
                     d.point((bx + 2 + wy % 3, wy), fill=SUN)
+        # palm trees
         for x in (-32, 0, 32, 64, 96):
             px = x - i * 64 // FRAMES
             d.line((px + 10, 46, px + 12, 28), fill=(40, 18, 62), width=2)
@@ -2144,6 +2286,7 @@ def fun_car_chase(w):
         d.rectangle((0, 45, 63, 63), fill=(66, 46, 96))
         for x in range(-16, 80, 16):
             d.rectangle((x - i * 128 // FRAMES % 16, 56, x + 7 - i * 128 // FRAMES % 16, 57), fill=SUN)
+        # the distance between the cars changes a little
         gap = round(4 * math.sin(turn))
         car(d, 38 + gap, 46 + i % 2, BUBBLE)
         car(d, 6 - gap, 51 - i % 2, (40, 40, 80), True, i)
@@ -2157,11 +2300,13 @@ def fun_airdrop(w):
     """Parachutes come down over the hills."""
     def paint(im, d, i, turn):
         d.ellipse((6, 8, 24, 26), fill=(255, 220, 150))
+        # the plane
         px = 78 - i * 110 // FRAMES
         dark = (56, 44, 50)
         d.rounded_rectangle((px, 6, px + 22, 11), 2, fill=dark)
         d.polygon([(px + 18, 7), (px + 23, 1), (px + 23, 8)], fill=dark)
         d.polygon([(px + 7, 9), (px + 13, 9), (px + 17, 15), (px + 12, 15)], fill=mix(dark, WHITE, .15))
+        # Three parachutes, a third of a loop apart. The one in the middle carries a crate.
         for n, (x, at, c) in enumerate(((13, 2, MINT), (31, 12, SUN), (50, 22, CORAL))):
             t = ((i - at) % FRAMES) / FRAMES
             y = 10 + t * 42
@@ -2176,11 +2321,13 @@ def fun_airdrop(w):
             else:
                 d.rectangle((sx - 1, y + 5, sx + 1, y + 7), fill=dark)
                 d.rectangle((sx - 1, y + 8, sx + 1, y + 11), fill=(90, 100, 70))
+        # two rows of hills
         d.polygon([(0, 50), (14, 44), (30, 51), (46, 45), (63, 51), (63, 63), (0, 63)], fill=(210, 140, 90))
         d.polygon([(0, 56), (20, 52), (40, 57), (63, 53), (63, 63), (0, 63)], fill=(170, 100, 74))
         for x in (6, 56):  # a camp waiting for supplies
             d.polygon([(x - 6, 59), (x, 52), (x + 6, 59)], fill=(96, 108, 70))
             d.line((x, 54, x, 59), fill=dark)
+        # pink smoke marks the spot
         for k in range(12):
             d.point((31 + round(2 * math.sin(turn + k * .4) * k / 6), 58 - k), fill=mix(BUBBLE, (210, 140, 90), k / 14))
     return animate(gradient((255, 150, 110), (255, 214, 150)), paint)
@@ -2188,6 +2335,7 @@ def fun_airdrop(w):
 
 def fun_penguins(w):
     """Penguins on the ice, under the northern lights."""
+    # one penguin, with its wings up or down
     def penguin(d, x, y, flap, scarf):
         d.ellipse((x, y, x + 10, y + 15), fill=(40, 44, 84))
         d.ellipse((x + 2, y + 4, x + 8, y + 15), fill=WHITE)
@@ -2206,9 +2354,11 @@ def fun_penguins(w):
                 y = 8 + k * 5 + 4 * math.sin(x / 9 + turn + k * 2)
                 d.line((x, y, x, y + 5), fill=mix((90, 240, 190), (60, 50, 140), .45 + .18 * k))
         stars(d, i, 30)
+        # mountains, and a frozen lake
         d.polygon([(0, 40), (12, 30), (24, 41), (44, 29), (63, 40), (63, 50), (0, 50)], fill=(150, 200, 240))
         d.rectangle((0, 42, 63, 63), fill=(226, 242, 255))
         d.ellipse((6, 50, 58, 62), fill=(170, 214, 246))
+        # they hop one after the other
         for n, x in enumerate((9, 27, 45)):
             hop = abs(math.sin(turn * 2 + n * 1.05))
             penguin(d, x, 38 - round(hop * 5), hop > .5, POP[n])
@@ -2219,13 +2369,16 @@ def fun_penguins(w):
 def fun_sushi(w):
     """Sushi on a belt."""
     def paint(im, d, i, turn):
+        # a striped awning
         for k in range(8):
             d.rectangle((k * 8, 0, k * 8 + 7, 5 + k % 2 * 3), fill=(CORAL, CREAM)[k % 2])
+        # two paper lanterns
         for x in (12, 50):
             y = 13 + round(math.sin(turn + x) * .7)
             d.line((x, 5, x, y), fill=PLUM)
             d.ellipse((x - 5, y, x + 5, y + 9), fill=CORAL)
             d.line((x - 4, y + 4, x + 4, y + 4), fill=(255, 150, 130))
+        # the cook is a cat with a red headband
         cat = CREAM
         d.ellipse((22, 14, 41, 32), fill=cat)
         d.polygon([(22, 21), (23, 11), (30, 16)], fill=cat)
@@ -2238,10 +2391,12 @@ def fun_sushi(w):
         d.arc((32, 24, 35, 28), 0, 180, fill=PLUM)
         d.line((41, 30, 45, 24 + round(3 * math.sin(turn * 2))), fill=cat, width=4)  # come in!
         d.rectangle((18, 31, 45, 40), fill=(70, 100, 190))
+        # the counter and the belt
         d.rectangle((0, 38, 63, 41), fill=(210, 150, 100))
         d.rectangle((0, 42, 63, 57), fill=(120, 74, 84))
         for x in range(-8, 72, 8):
             d.line((x + i * 64 // FRAMES % 8, 55, x + i * 64 // FRAMES % 8, 57), fill=(90, 50, 66))
+        # Plates go by. A hundred steps for five plates 20 apart, so the loop has no jump.
         for n in range(5):
             x = (n * 20 + i * 100 // FRAMES) % 100 - 18
             d.ellipse((x, 50, x + 15, 54), fill=(WHITE, AQUA, SUN)[n % 3])
@@ -2283,6 +2438,7 @@ def fun_balloons(w):
 
 def fun_toaster(w):
     """Breakfast jumps out of the toaster."""
+    # one slice of toast, with a face
     def toast(d, x, y, happy):
         d.rounded_rectangle((x, y, x + 13, y + 14), 3, fill=(200, 124, 60))
         d.rounded_rectangle((x + 1, y + 1, x + 12, y + 13), 3, fill=(255, 212, 140))
@@ -2293,15 +2449,18 @@ def fun_toaster(w):
         d.point((x + 10, y + 8), fill=(255, 150, 130))
 
     def paint(im, d, i, turn):
+        # kitchen tiles and a counter
         for y in range(0, 64, 8):
             for x in range((y // 8 % 2) * 8, 64, 16):
                 d.rectangle((x, y, x + 7, y + 7), fill=(150, 226, 224))
         d.rectangle((0, 52, 63, 63), fill=CREAM)
         d.line((0, 52, 63, 52), fill=(220, 200, 170))
+        # t runs from 0 to 1 while the toast is in the air
         t = (i - 8) / 20
         jump = 17 * math.sin(math.pi * t) if 0 < t < 1 else 0
         toast(d, 17, round(29 - jump), jump > 5)
         toast(d, 33, round(29 - jump * .82), jump > 5)
+        # the toaster trembles before it pops
         shake = round(math.sin(i * 2)) if i < 8 else 0
         d.rounded_rectangle((11 + shake, 32, 52 + shake, 55), 5, fill=CORAL)
         d.rectangle((15 + shake, 32, 48 + shake, 34), fill=PLUM)
@@ -2309,6 +2468,7 @@ def fun_toaster(w):
         for x in (24, 37):
             d.rectangle((x + shake, 42, x + 1 + shake, 44), fill=PLUM)
         d.arc((28 + shake, 42, 34 + shake, 47), 0, 180, fill=PLUM)
+        # the lever goes up together with the toast
         lever = 46 if i < 8 else 38
         d.rectangle((53 + shake, lever, 56 + shake, lever + 2), fill=PLUM)
         for x in (15, 45):
@@ -2348,22 +2508,27 @@ def fun_frog(w):
     def paint(im, d, i, turn):
         d.ellipse((42, 5, 56, 19), fill=(255, 240, 180))
         stars(d, i, 26)
+        # How far the world has moved. The frog itself stays in the middle.
         go = i / FRAMES * 64
+        # cattails
         for x in (0, 64):
             for off, h in ((8, 24), (14, 17), (44, 21)):
                 rx = x + off - go
                 d.line((rx, 42, rx, 42 - h), fill=(50, 150, 100), width=2)
                 d.rectangle((rx - 1, 42 - h, rx + 2, 49 - h), fill=(170, 104, 70))
+        # water with ripples
         d.rectangle((0, 38, 63, 63), fill=(30, 90, 130))
         for n in range(7):
             x = (n * 19 - go * 2) % 76 - 10
             d.line((x, 40 + n * 3, x + 9, 40 + n * 3), fill=(90, 160, 200))
         t = i / FRAMES * 2 % 1  # two leaps in a loop
+        # lily pads, one for each landing
         for x in range(-32, 128, 32):
             px = x + 28 - go
             d.ellipse((px - 14, 50, px + 14, 59), fill=(60, 180, 110))
             d.polygon([(px, 54), (px + 13, 49), (px + 14, 55)], fill=(30, 90, 130))
             d.ellipse((px - 9, 50, px - 6, 53), fill=BUBBLE)
+        # it is highest and longest halfway through a leap
         high = math.sin(math.pi * t)
         y, long = -round(20 * high), round(6 * high)
         green, dark = (120, 220, 100), (80, 180, 80)
@@ -2371,6 +2536,7 @@ def fun_frog(w):
         if air:  # legs stretched out behind
             d.line([(18, 48 + y), (9, 52 + y), (3, 58 + y)], fill=dark, width=4)
             d.line([(37, 46 + y), (44, 43 + y), (49, 45 + y)], fill=dark, width=3)
+        # body, belly and eyes
         d.ellipse((15 - long // 2, 36 + y + long // 3, 40 + long // 2, 54 + y - long // 3), fill=green)
         d.ellipse((20, 43 + y, 36, 54 + y - long // 3), fill=(220, 250, 170))
         for x in (17, 31):
@@ -2383,6 +2549,7 @@ def fun_frog(w):
             d.arc((20, 34 + y, 36, 44 + y), 15, 165, fill=PLUM)
             d.ellipse((11, 48, 21, 54), fill=dark)
             d.ellipse((34, 48, 44, 54), fill=dark)
+        # a fly that should be careful
         fx, fy = 54 + 5 * math.sin(turn * 2), 26 + 7 * math.cos(turn)
         d.line((fx - 3, fy, fx + 2, fy), fill=CORAL)
         d.rectangle((fx - 1, fy - (3 if i // 2 % 2 else -1), fx, fy + (0 if i // 2 % 2 else 3)), fill=WHITE)
@@ -2393,18 +2560,21 @@ def fun_train(w):
     """A train through the mountains."""
     def paint(im, d, i, turn):
         d.ellipse((8, 6, 22, 20), fill=(255, 236, 160))
+        # mountains, some with snow
         for x in (-60, 0, 60):
             m = x - i * 2 + 60
             d.polygon([(m - 6, 44), (m + 12, 16), (m + 30, 44)], fill=(120, 130, 200))
             d.polygon([(m + 7, 24), (m + 12, 16), (m + 17, 24)], fill=WHITE)
             d.polygon([(m + 20, 44), (m + 36, 24), (m + 56, 44)], fill=(150, 160, 220))
         d.rectangle((0, 42, 63, 63), fill=(104, 200, 120))
+        # trees and sleepers are near, so they go by faster
         for n in range(8):
             x = (n * 11 - i * 128 // FRAMES) % 88 - 10
             d.polygon([(x, 38), (x - 4, 47), (x + 4, 47)], fill=(40, 140, 100))
         for x in range(-8, 72, 8):
             d.rectangle((x - i * 128 // FRAMES % 8, 57, x + 3 - i * 128 // FRAMES % 8, 58), fill=(140, 90, 70))
         d.line((0, 56, 63, 56), fill=(90, 80, 110))
+        # two carriages and an engine rattle along
         y = 44 + (i // 2) % 2
         for n, c in enumerate((AQUA, SUN)):
             x = 2 + n * 17
@@ -2417,9 +2587,11 @@ def fun_train(w):
         d.rounded_rectangle((45, y + 1, 59, y + 9), 3, fill=CORAL)
         d.rectangle((52, y - 4, 55, y + 1), fill=PLUM)
         d.point((59, y + 4), fill=SUN)
+        # wheels
         for x in (4, 12, 21, 29, 38, 47, 54):
             d.ellipse((x, 52, x + 4, 56), fill=PLUM)
             d.point((x + 2 + (i // 2 % 2), 54), fill=WHITE)
+        # steam
         for n in range(6):
             q = (i / FRAMES * 2 + n / 6) % 1
             r = 2 + q * 4
@@ -2435,6 +2607,7 @@ def fun_dragon(w):
         for x in (0, 64):
             cloud(d, x + 6 - go, 10, 1, CREAM)
             cloud(d, x + 40 - go, 22, .8, (255, 220, 235))
+        # A castle far away and trees near by. Each has its own layer, which comes round again.
         far, near = Image.new("RGBA", (64, 64)), Image.new("RGBA", (64, 64))
         f, n = ImageDraw.Draw(far), ImageDraw.Draw(near)
         f.rectangle((34, 38, 56, 63), fill=(150, 130, 190))
@@ -2447,9 +2620,11 @@ def fun_dragon(w):
         n.rectangle((0, 58, 63, 63), fill=(60, 150, 120))
         roll(im, far, go)
         roll(im, near, go)
+        # From back to front: far wing, tail, body, legs, neck, head and near wing.
         g, belly = (110, 210, 130), (250, 240, 170)
         y = 32 + round(5 * math.sin(turn))
         beat = math.sin(turn * 2 + .8)
+        # one wing, which beats up and down
         wing = lambda x, c: d.polygon([(x, y - 2), (x - 10, y - 2 - 20 * beat), (x - 16, y - 15 * beat), (x - 13, y - 5 * beat), (x - 11, y + 1)], fill=c)
         wing(27, (220, 110, 70))
         d.line([(12, y + 2), (6, y + 3 * math.sin(turn * 2)), (1, y + 6 * math.sin(turn * 2 + 1))], fill=g, width=3)
@@ -2466,6 +2641,7 @@ def fun_dragon(w):
         d.point((40, y - 10), fill=PLUM)
         d.point((45, y - 8), fill=PLUM)
         wing(24, (255, 150, 90))
+        # it breathes fire for half of the loop
         if 9 <= i < 24:
             size = math.sin((i - 8) / 16 * math.pi)
             for n in range(8):
@@ -2477,6 +2653,7 @@ def fun_dragon(w):
 
 
 # ---------- for the Barcelona fans ----------
+# The club's colours are stripes of BLAU (blue) and GRANA (dark red).
 BLAU, GRANA, GOLD = (20, 70, 180), (180, 20, 70), (255, 200, 40)
 
 
@@ -2587,6 +2764,7 @@ def fun_barca_tifo(w):
 
 def fun_barcelona_city(w):
     """Sunset over the city, with a mosaic lizard keeping an eye on things."""
+    # one tower of the basilica: narrow at the top, with a golden cross
     def spire(d, x, top, wide, c, tip):
         for y in range(top, 46):
             half = wide * min(1, ((y - top) / (46 - top)) ** .55)
@@ -2597,6 +2775,7 @@ def fun_barcelona_city(w):
         d.point((x - 1, top - 1), fill=tip)
         d.point((x + 1, top - 1), fill=tip)
 
+    # The skyline is drawn once, and then only moves.
     skyline = Image.new("RGBA", (64, 64))
     s = ImageDraw.Draw(skyline)
     for x, h, c in ((0, 9, (190, 90, 120)), (36, 7, (170, 80, 120)), (43, 11, (200, 100, 120)), (52, 8, (180, 84, 124))):
@@ -2613,6 +2792,7 @@ def fun_barcelona_city(w):
 
     def paint(im, d, i, turn):
         go = i / FRAMES
+        # clouds, the sea and the skyline
         d.ellipse((38, 12, 58, 32), fill=(255, 236, 150))
         for x in (0, 64):
             cloud(d, x + 14 - go * 64, 9, .9, (255, 200, 180))
@@ -2632,14 +2812,17 @@ def fun_barcelona_city(w):
             d.line((x, 51, x - 6, 63), fill=(206, 184, 168))
         # The lizard, late for something
         sway = 1.5 * math.sin(turn * 2)
+        # the tail waves behind it
         for q in range(16):
             y = 57 + 4 * math.sin(q / 3 + turn * 2)
             half = .4 + q * .13
             d.line((3 + q, y - half, 3 + q, y + half), fill=(AQUA, SUN, BLAU)[q // 2 % 3])
         step = 1 if i * 4 // FRAMES % 2 else -1
+        # legs that run
         for x, way in ((22, step), (37, -step)):
             d.line((x, 59, x + 5 * way, 63), fill=(30, 140, 170), width=3)
             d.line((x + 4, 59, x + 4 - 5 * way, 63), fill=(50, 180, 200), width=3)
+        # the body, with tiles that change colour, and the head
         d.ellipse((17, 51, 43, 61), fill=AQUA)
         for n in range(16):
             d.rectangle((20 + (n * 7) % 19, 53 + (n * 5) % 7, 21 + (n * 7) % 19, 53 + (n * 5) % 7), fill=(SUN, CORAL, BLAU, WHITE)[(n + i * 4 // FRAMES) % 4])
@@ -2647,12 +2830,14 @@ def fun_barcelona_city(w):
         d.rectangle((48, 50 + sway, 50, 52 + sway), fill=WHITE)
         d.point((50, 52 + sway), fill=PLUM)
         d.arc((43, 50 + sway, 53, 57 + sway), 20, 90, fill=PLUM)
+        # out comes the tongue
         if i * 4 // FRAMES % 2:
             d.line((54, 55 + sway, 60, 53 + sway), fill=CORAL, width=2)
     return animate(gradient((90, 80, 190), (255, 130, 130), (255, 200, 130)), paint)
 
 
 # ---------- racket sports ----------
+# Tennis and badminton share their players.
 def racket_player(d, x, feet, facing, shirt, skin, swing, hair):
     """Side view. `swing` runs from 0 (ready) to 1 (follow through)."""
     d.rectangle((x - 1, feet - 17, x + 2, feet - 14), fill=skin)
@@ -2680,14 +2865,17 @@ def swing_at(i, hit):
 
 def fun_tennis(w):
     """The camera follows the ball."""
+    # The same number every time, so the crowd does not change from picture to picture.
     rnd = random.Random(8)
     faces = [rnd.choice(((255, 214, 176), (198, 134, 92), (140, 88, 60), (240, 186, 140))) for _ in range(200)]
     shirts = [rnd.choice((CORAL, SUN, AQUA, BUBBLE, CREAM)) for _ in range(200)]
+    # The court is 104 wide, and the wall shows the 64 around the ball.
     sky = gradient((90, 190, 250), (200, 238, 255)).resize((104, 64))
 
     def paint(im, d, i, turn):
         wide = sky.copy()
         c = ImageDraw.Draw(wide)
+        # The ball goes right in the first half of the loop, and left in the second.
         t = (i % 15) / 15
         out = i < 15
         x = 24 + 55 * t if out else 80 - 55 * t
@@ -2699,6 +2887,7 @@ def fun_tennis(w):
             c.rectangle((fx, 16 + row * 5 - up, fx + 2, 19 + row * 5 - up), fill=shirts[n])
             c.rectangle((fx, 13 + row * 5 - up, fx + 2, 15 + row * 5 - up), fill=faces[n])
         c.rectangle((0, 27, 103, 34), fill=(26, 70, 70))
+        # the clay court and its lines
         c.rectangle((0, 35, 103, 63), fill=(214, 108, 66))
         c.polygon([(12, 40), (91, 40), (100, 60), (3, 60)], fill=(240, 140, 90), outline=WHITE)
         c.line((30, 40, 24, 60), fill=WHITE)
@@ -2706,13 +2895,16 @@ def fun_tennis(w):
         run = round(6 * math.sin(turn))
         racket_player(c, 18 + run, 56, 1, AQUA, (226, 160, 116), swing_at(i, 0), (70, 40, 40))
         racket_player(c, 85 + run, 56, -1, BUBBLE, (140, 88, 60), swing_at(i, 15), (40, 26, 40))
+        # the net
         for y in range(42, 60):
             for nx in range(51, 54):
                 c.point((nx, y), fill=WHITE if y < 44 else (90, 80, 100) if (nx + y) % 2 else (200, 190, 200))
+        # How high the ball is: an arc over the net, a bounce, and a smaller arc.
         y = 43 - 17 * math.sin(math.pi * min(1, t / .72)) + 13 * min(1, t / .72) if t < .72 else 56 - 13 * math.sin((t - .72) / .28 * math.pi / 2)
         c.line((x - 1, 58, x + 2, 58), fill=(170, 80, 50))
         c.line((x - (7 if out else -7), y + 1, x, y), fill=(250, 220, 150))
         c.ellipse((x - 2, y - 2, x + 2, y + 2), fill=(220, 255, 70))
+        # what the camera sees
         im.paste(wide.crop((round(look), 0, round(look) + 64, 64)), (0, 0))
         write(d, "40", 5, 29, SUN)
         write(d, "LOVE", 44, 29, SUN)
@@ -2765,6 +2957,7 @@ def fun_badminton(w):
 
 
 # ---------- lights out ----------
+# Formula 1: a car from the side, a car from the front, and three scenes with them.
 def f1_side(d, x, y, colour, helmet, i):
     """A racing car from the side, 30 pixels long, nose to the right. y is the road."""
     dark, light = mix(colour, PLUM, .4), mix(colour, WHITE, .4)
@@ -2799,15 +2992,18 @@ def f1_front(d, x, y, colour, size=1.0):
 def fun_f1_start(w):
     """Five red lights, and they are off."""
     def paint(im, d, i, turn):
+        # a crowd that jumps when it starts
         for x in range(0, 64, 3):
             for y in (18, 21, 24):
                 d.point((x + y % 2, y - (i // 3 + x) % 2 * (i >= 20)), fill=POP[(x + y) % 5])
         d.rectangle((0, 27, 63, 63), fill=(96, 94, 116))
+        # the kerbs, which get wider closer to us
         for side in (0, 1):
             for k in range(6):
                 y = 28 + k * 6
                 e = (k + 1) * 1.4
                 d.rectangle((0, y, e, y + 5) if not side else (63 - e, y, 63, y + 5), fill=(CORAL, WHITE)[k % 2])
+        # picture 20: lights out, and away
         go = i >= 20
         rush = (i - 20) / 9 if go else 0
         for n in range(5):  # lights come on one at a time, then all go out
@@ -2820,13 +3016,16 @@ def fun_f1_start(w):
         if not go:
             for x, y in ((18, 33), (46, 41)):
                 d.line((x - 8, y + 1, x + 8, y + 1), fill=WHITE)
+        # the cars tremble while they wait
         shake = i % 2 if 12 < i < 20 else 0
+        # After the start each car grows and moves outwards, so it seems to drive past us.
         for x, y, c, size in ((46, 34, AQUA, .55), (20, 41, (255, 140, 40), .75), (40, 53, (225, 30, 50), 1.0)):
             grow = 1 + rush * 1.6 * size
             f1_front(d, x + (x - 32) * rush * 1.4 + shake * .6, y + rush * 34 * size, c, size * grow)
         if go:
             pop_centre(d, "GO GO GO!" if i % 4 < 3 else "", 28, SUN, 1)
         else:
+            # warm air above the engines
             for k in range(3):
                 q = (i / 8 + k / 3) % 1
                 d.point((28 + k * 9, 52 - q * 6), fill=(190, 190, 210))
@@ -2870,6 +3069,7 @@ def fun_f1_race(w):
 
 def fun_f1_pit(w):
     """In for new tyres."""
+    # one mechanic
     def crew(d, x, y, colour, busy, flip=1):
         d.ellipse((x - 2, y - 11, x + 2, y - 7), fill=colour)
         d.line((x - 1, y - 9, x + 1, y - 9), fill=PLUM)
@@ -2879,6 +3079,7 @@ def fun_f1_pit(w):
         d.line((x, y - 5, x + flip * 5, y - 4 + busy), fill=(200, 200, 220), width=2)
 
     def paint(im, d, i, turn):
+        # the garage, with tyres
         d.rectangle((0, 0, 63, 27), fill=(60, 66, 120))
         for x in (2, 23, 44):
             d.rectangle((x, 9, x + 17, 27), fill=(34, 32, 70))
@@ -2889,8 +3090,10 @@ def fun_f1_pit(w):
         # In, still, and away
         x = 17 - 60 * max(0, 1 - i / 6) ** 2 if i < 6 else 17 if i < 23 else 17 + (i - 22) ** 2 * 1.5
         stopped = 6 <= i < 22
+        # up on the jack
         lift = 2 if 8 <= i < 20 else 0
         f1_side(d, round(x), 52 - lift, (225, 30, 50), SUN, i if not stopped else 0)
+        # the old wheels come off and the new ones go on, with sparks
         if stopped:
             for wx in (22, 40):
                 off = 11 <= i < 15
@@ -2899,11 +3102,13 @@ def fun_f1_pit(w):
                     d.point((wx, 49 - lift), fill=(200, 200, 220))
                 if i % 2 and not off:
                     d.point((wx + 3, 46 - lift), fill=SUN)
+        # the crew steps back before the car leaves
         away = 0 if stopped else 3
         for n, cx in enumerate((16, 30, 46)):
             crew(d, cx, 60 + away // 2, (CORAL, WHITE, CORAL)[n], i % 2 if stopped else 0, 1 if n < 2 else -1)
         crew(d, 56, 47 - away, WHITE, 0, -1)
         d.rounded_rectangle((13, 0, 50, 7), 1, fill=(20, 16, 40))
+        # the stopwatch
         spent = max(0, min(2.1, (i - 6) * .13))
         centre(d, f"{spent:.1f} SEC", 1, MINT if i >= 22 else SUN)
         if i >= 23:
@@ -2912,6 +3117,7 @@ def fun_f1_pit(w):
 
 
 # ---------- a very good dog ----------
+# The dog is drawn from round curls, and turns up in several scenes.
 WOOL, WOOL_SHADE, SPOT = (255, 252, 244), (222, 214, 214), (168, 104, 60)
 
 
@@ -2925,25 +3131,31 @@ def curls(d, blobs, colour):
 
 def dog(d, x, y, i, wag=1, run=False, ball=False):
     """the dog from the side, about 26 pixels long. (x, y) is between the front paws."""
+    # front and back legs swing against each other
     beat = math.sin(TURN * i / 10)
     legs = ((0, beat), (-4, -beat), (-14, -beat), (-18, beat))
     for lx, s in legs:
         foot = x + lx + (round(3 * s) if run else 0)
         d.line((x + lx, y - 8, foot, y - 2), fill=WOOL_SHADE, width=3)
         d.ellipse((foot - 2, y - 4, foot + 2, y), fill=WOOL)
+    # a tail that wags
     tail = round(3 * math.sin(TURN * i / 6)) * wag
     d.line((x - 19, y - 12, x - 23, y - 18 + tail), fill=WOOL, width=2)
     curls(d, ((x - 23, y - 19 + tail, 3),), WOOL)
+    # the body is a row of curls with two brown spots
     curls(d, ((x - 17, y - 11, 5), (x - 11, y - 12, 5), (x - 5, y - 12, 5), (x, y - 12, 5), (x + 1, y - 16, 4)), WOOL)
     d.ellipse((x - 16, y - 15, x - 10, y - 10), fill=SPOT)
     d.ellipse((x - 5, y - 11, x - 2, y - 8), fill=SPOT)
+    # head, snout, nose and eye
     curls(d, ((x + 5, y - 21, 6), (x + 3, y - 26, 4), (x + 7, y - 27, 4)), WOOL)
     d.rounded_rectangle((x + 8, y - 21, x + 14, y - 17), 2, fill=WOOL)
     d.rectangle((x + 13, y - 21, x + 14, y - 20), fill=PLUM)
     d.point((x + 8, y - 22), fill=PLUM)
     d.point((x + 8, y - 23), fill=PLUM)
+    # the ears flop while it runs
     flop = round(beat) if run else 0
     curls(d, ((x + 1, y - 21 + flop, 3), (x, y - 17 + flop, 3)), SPOT)
+    # the collar
     d.line((x - 1, y - 13, x + 5, y - 15), fill=AQUA)
     if ball:
         d.ellipse((x + 12, y - 19, x + 16, y - 15), fill=(220, 255, 70))
@@ -2954,21 +3166,26 @@ def dog(d, x, y, i, wag=1, run=False, ball=False):
 def fun_dog(w):
     """A portrait, with the famous head tilt."""
     def paint(im, d, i, turn):
+        # beams of light turn behind it
         for ray in range(12):
             a = TURN * (ray + i / FRAMES) / 12
             d.polygon([(32, 30)] + [(32 + 60 * math.cos(a + e), 30 + 60 * math.sin(a + e)) for e in (0, .26)], fill=(116, 214, 226))
+        # The head is drawn on its own layer, so that it can tilt.
         head = Image.new("RGBA", (64, 64))
         h = ImageDraw.Draw(head)
         curls(h, ((20, 47, 9), (32, 49, 10), (44, 47, 9)), WOOL)
         h.ellipse((38, 46, 47, 54), fill=SPOT)
+        # the ears
         perk = round(1.5 * math.sin(turn * 2))
         curls(h, ((16, 22 - perk, 6), (13, 29, 6), (14, 35, 5)), SPOT)
         curls(h, ((48, 22 + perk, 6), (51, 29, 6), (50, 35, 5)), SPOT)
+        # a fluffy head with a brown patch
         curls(h, ((24, 24, 9), (40, 24, 9), (32, 30, 12), (24, 13, 6), (32, 10, 7), (40, 13, 6)), WOOL)
         h.ellipse((36, 17, 46, 29), fill=SPOT)
         for x, y in ((28, 8), (35, 6), (24, 14), (40, 12), (32, 14), (21, 24)):
             h.arc((x - 3, y - 2, x + 2, y + 3), 200, 340, fill=WOOL_SHADE)
         curls(h, ((28, 33, 5), (36, 33, 5)), WOOL)
+        # eyes that blink
         blink = i in (20, 21)
         for x in (24, 38):
             if blink:
@@ -2976,15 +3193,18 @@ def fun_dog(w):
             else:
                 h.ellipse((x, 22, x + 4, 27), fill=PLUM)
                 h.point((x + 1, 23), fill=WHITE)
+        # nose, mouth and tongue
         h.ellipse((28, 27, 36, 32), fill=PLUM)
         h.point((30, 28), fill=WHITE)
         h.line((32, 32, 32, 35), fill=PLUM)
         h.arc((26, 31, 32, 37), 20, 150, fill=PLUM)
         h.arc((32, 31, 38, 37), 30, 160, fill=PLUM)
         h.rounded_rectangle((30, 36, 34, 41 + (i // 4) % 2), 2, fill=(255, 120, 140))
+        # it tilts to one side, stays there a moment, and then tries the other
         tilt = 12 * max(-1, min(1, 1.8 * math.sin(turn)))
         head = head.rotate(tilt, Image.NEAREST, center=(32, 46))
         im.paste(head, (0, 1), head)
+        # a bandana
         d.polygon([(19, 45), (45, 45), (32, 55)], fill=CORAL)
         d.line((19, 45, 45, 45), fill=(255, 150, 130))
         d.rectangle((0, 54, 63, 63), fill=PLUM)
@@ -3001,6 +3221,7 @@ def fun_dog_fetch(w):
         d.ellipse((44, 5, 58, 19), fill=SUN)
         for x in (-60, 0, 60):
             cloud(d, x - i * 2 + 66, 9, .8, WHITE)
+        # hills, then trees, then grass: the nearer, the faster
         for x in (-30, 0, 30, 60, 90):
             d.ellipse((x - i, 32, x - i + 32, 66), fill=(130, 224, 140))
         for x in (-60, 0, 60):
@@ -3014,9 +3235,11 @@ def fun_dog_fetch(w):
             d.point((q, 48), fill=WHITE)
             d.point((q + 5, 51), fill=SUN)
             d.line((q + 8, 53, q + 9, 50), fill=(60, 170, 90))
+        # it bounces as it runs, over its shadow
         hop = round(3 * abs(math.sin(TURN * i / 10)))
         d.ellipse((12, 52, 42, 54), fill=(66, 170, 92))
         dog(d, 35, 53 - hop, i, run=True, ball=True)
+        # bits of grass fly up behind it
         for k in range(4):
             q = (i / 10 + k / 4) % 1
             d.point((12 - q * 9, 52 - q * 5), fill=mix(CREAM, (90, 200, 110), q))
@@ -3026,6 +3249,7 @@ def fun_dog_fetch(w):
 
 
 # ---------- match day ----------
+# Football, Formula 1 and tennis: for each a class that reads the scores, and the scenes that show them.
 def short_minute(text):
     """90'+4' becomes 90+4."""
     return text.replace("'", "").strip()
@@ -3056,12 +3280,15 @@ class Football:
                 text, play = c.get("text") or "", c.get("play") or {}
                 kind = (play.get("type") or {}).get("text") or ""
                 minute = short_minute((c.get("time") or {}).get("displayValue") or "")
+                # Somebody is written as "Player (Team)" somewhere in the sentence.
                 who = re.search(r"(?:^|conceded by |card to |upgraded |VAR: |[.!0-9] |by )([^.!:()]+?) \(([^()]+)\)", text)
                 name, ours = (self.surname(who[1]), who[2] == "Barcelona") if who else ("", None)
+                # Period 5 is the shootout. Its kicks are counted, and are not moments of their own.
                 if kind.startswith("Penalty - ") and ((play.get("period") or {}).get("number") == 5 or play["type"].get("id") in ("104", "115")):
                     kicks.append((ours, kind.endswith("Scored")))
                     continue
                 told = None
+                # What to tell: the kind of picture, and the big words on it.
                 if kind in ("Yellow Card", "Red Card"):
                     told = "yellow" if kind[0] == "Y" else "red", "2ND YELLOW" if text.startswith("Second yellow") else kind.upper()
                 elif text.startswith("Penalty conceded"):
@@ -3071,6 +3298,7 @@ class Football:
                 elif text.startswith("GOAL OVERTURNED"):
                     told = "var", "NO GOAL!"
                 elif text.startswith("VAR Decision:"):
+                    # the first beginning that fits
                     verdict = text[13:].strip(" .")
                     told = "var", next((say for start, say in (("No Goal", "NO GOAL!"), ("Goal", "GOAL STANDS"), ("No Penalty", "NO PENALTY"), ("Penalty", "PENALTY!"), ("Card upgraded", "RED CARD?")) if verdict.startswith(start)), "DECISION IN")
                     if told[1] == "RED CARD?":
@@ -3085,6 +3313,7 @@ class Football:
                 if told:
                     out.append({"id": str(play.get("id") or minute + text[:90]), "kind": told[0], "big": told[1], "who": name[:15], "ours": ours, "minute": minute})
             except (KeyError, TypeError, AttributeError, IndexError):
+                # one odd sentence should not hide the others
                 continue
         return out, kicks
 
@@ -3106,14 +3335,17 @@ class Football:
     def read(self, event, league):
         """One match from the feed, or None if it is not ours."""
         game = event["competitions"][0]
+        # The home and the away team, and which of them is ours.
         sides = {c["homeAway"]: c for c in game["competitors"]}
         ours = next((k for k, c in sides.items() if str(c["team"].get("id")) == self.TEAM), None)
         if not ours or len(sides) != 2:
             return None
         status = event.get("status") or game["status"]
+        # the few things the wall needs to know about a team
         side = lambda c: {"name": plain(c["team"].get("abbreviation") or c["team"]["displayName"])[:3],
                           "score": int(float(c["score"])) if isinstance(c.get("score"), (str, int, float)) else 0, "colour": c["team"].get("color") or ""}
         theirs = "away" if ours == "home" else "home"
+        # `goals` are ours, for the celebration. `every` has all of them, for the list.
         goals, every, reds = [], [], {"home": 0, "away": 0}
         for g in game.get("details") or []:
             if g.get("shootout"):
@@ -3129,6 +3361,7 @@ class Football:
                 who = (g.get("athletesInvolved") or [{}])[0]
                 goals.append((plain(who.get("shortName") or who.get("displayName") or "").split(".")[-1].strip(),
                               (g.get("clock") or {}).get("displayValue", "")))
+        # The feed gives the start in UTC.
         kick = calendar.timegm(time.strptime(event["date"][:16], "%Y-%m-%dT%H:%M"))
         kind = status["type"]
         off = kind.get("name", "") in ("STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_ABANDONED")
@@ -3221,16 +3454,19 @@ class Racing:
                 start = calendar.timegm(time.strptime(c["date"][:16], "%Y-%m-%dT%H:%M"))
                 state = c["status"]["type"]["state"]
                 keep = 6 * 3600 if kind == "RACE" else 3 * 3600
+                # What is worth showing: 0 is on now, 1 is a fresh result, 2 starts within a day, and 9 is not worth it.
                 rank = 0 if state == "in" else 1 if state == "post" and now - start < keep else 2 if state == "pre" and -3600 < start - now < 86400 else 9
                 if state == "pre" and start > now:
                     soonest = min(soonest, start - now)
                 if rank < 9 and (best is None or (rank, -start) < (best["rank"], -best["start"])):
+                    # the running order, with three letters for every driver
                     order = sorted((x for x in c.get("competitors") or [] if x.get("order")), key=lambda x: x["order"])
                     names = [plain((x.get("athlete") or {}).get("shortName") or "").split(".")[-1].strip()[:3] for x in order]
                     where = ((event.get("circuit") or {}).get("address") or {})
                     best = {"rank": rank, "kind": kind, "state": state, "start": start, "lap": c["status"].get("period") or 0,
                             "order": [n for n in names if n][:6], "where": plain(where.get("city") or where.get("country") or "")[:15].strip()}
         self.show, self.error = best, ""
+        # during a session every 45 seconds, and otherwise when the next one starts
         return 45 if best and best["state"] == "in" else max(30, min(4 * 3600, soonest))
 
     def live_race(self):
@@ -3242,6 +3478,7 @@ def scene_f1_live(m):
     """The running order, the podium, or a countdown."""
     left = max(0, m["start"] - time.time())
     top, post = m["order"], m["state"] == "post"
+    # Before the start, or without names yet: a race with the countdown on top.
     if m["state"] == "pre" or len(top) < 3:
         notes = [f"{m['kind']} {int(left // 3600)}H{int(left % 3600 // 60):02d}M" if left >= 60 else f"{m['kind']} TIME!", m["where"] or "F1 WEEKEND"]
         out = fun_f1_race(None)
@@ -3251,13 +3488,16 @@ def scene_f1_live(m):
             centre(d, turns(notes, i), 2, SUN)
         return out
 
+    # a chequered flag between two heights
     def flag(d, y0, y1, i):
         for y in range(y0, y1, 4):
             for x in range(0, 64, 4):
                 d.rectangle((x, y, x + 3, y + 3), fill=((240, 240, 250), (30, 26, 46))[(x // 4 + y // 4 + i // 5) % 2])
 
+    # after the race: the best three
     def podium(im, d, i, turn):
         confetti(d, i, 11, 26)
+        # second, third, and then the winner in the middle
         for x, h, n, name, c in ((3, 14, 2, top[1], (200, 206, 224)), (43, 10, 3, top[2], (214, 140, 90)), (22, 22, 1, top[0], GOLD)):
             y = 54 - h
             d.rectangle((x, y, x + 18, 54), fill=c)
@@ -3270,6 +3510,7 @@ def scene_f1_live(m):
         d.rectangle((0, 55, 63, 63), fill=PLUM)
         centre(d, turns((f"{m['kind']} RESULT", m["where"] or "WHAT A RACE!"), i), 57, SUN)
 
+    # during the race: the first five
     def order(im, d, i, turn):
         d.rectangle((0, 0, 63, 9), fill=(220, 30, 50))
         centre(d, (f"LAP {m['lap']}" if m["lap"] and m["kind"] != "QUALI" else m["kind"]), 2, WHITE)
@@ -3279,6 +3520,7 @@ def scene_f1_live(m):
             d.rectangle((3, y, 9, y + 6), fill=(GOLD, (200, 206, 224), (214, 140, 90), (90, 96, 140), (90, 96, 140))[n])
             write(d, str(n + 1), 5, y + 1, PLUM if n < 3 else WHITE)
             write(d, name, 13, y + 1, WHITE)
+            # a little car drives along each line
             x = 28 + (i * 2 + n * 9) % 30
             d.rectangle((x, y + 2, x + 3, y + 3), fill=POP[n])
             d.point((x - 2, y + 3), fill=(150, 150, 180))
@@ -3312,6 +3554,7 @@ class Tennis:
         found, soonest, bad = {}, 3600, None
         now = time.time()
         for tour in ("atp", "wta"):
+            # trouble with one tour should not hide the other
             try:
                 code, body, _ = fetch(self.URL.format(tour), limit=40_000_000)
                 if code != 200:
@@ -3322,6 +3565,7 @@ class Tennis:
                 continue
             for event in events:
                 for group in event.get("groupings") or []:
+                    # singles only
                     if not (group.get("grouping") or {}).get("slug", "").endswith("singles"):
                         continue
                     for c in group.get("competitions") or []:
@@ -3335,9 +3579,11 @@ class Tennis:
                             found[m["id"]] = m
         if bad and not found:
             raise bad
+        # Matches that are on come first, then the most important ones. Three will do.
         live = [m for m in found.values() if m["state"] == "in"]
         self.shows = sorted(live or found.values(), key=lambda m: (-m["rank"], -m["start"]))[:3]
         self.error = ""
+        # at 90 seconds while somebody plays
         return 90 if live else soonest
 
     def read(self, event, c, now):
@@ -3371,12 +3617,15 @@ class Tennis:
 
 def scene_tennis_score(m):
     """The sets of one match, and who won."""
+    # Each big tournament has the colours of its own court.
     court, lit = next((v for k, v in Tennis.COURTS.items() if k in m["title"]), ((30, 100, 190), (46, 124, 214)))
     over = m["state"] == "post"
+    # how many sets have been played
     played = max(len(s["sets"]) for s in m["sides"])
     notes = ([f"{next((s['name'] for s in m['sides'] if s['won']), '')[:10]} WINS!"] if over else [f"LIVE SET {max(1, played)}"]) + ([m["stage"]] if m["stage"] else [])
 
     def paint(im, d, i, turn):
+        # the court and the net
         for k in range(4):
             d.rectangle((k * 16, 34, k * 16 + 15, 54), fill=(court, lit)[k % 2])
         d.line((0, 36, 63, 36), fill=WHITE)
@@ -3384,16 +3633,19 @@ def scene_tennis_score(m):
         for y in range(38, 55):
             for x in (31, 32):
                 d.point((x, y), fill=WHITE if y == 38 else (200, 206, 220) if (x + y) % 2 else PLUM)
+        # the ball goes back and forth, and bounces once on each side
         t = i % 15 / 15
         x = 6 + 52 * t if i < 15 else 58 - 52 * t
         y = 46 - 9 * math.sin(math.pi * min(1, t / .7)) + 5 * min(1, t / .7) if t < .7 else 51 - 5 * math.sin((t - .7) / .3 * math.pi / 2)
         d.point((x, 52), fill=PLUM)
         d.rectangle((x - 1, y - 1, x + 1, y + 1), fill=(220, 255, 70))
+        # a racket on each side
         for px, c in ((3, CORAL), (60, SUN)):
             reach = 1 if (i < 3 or i > 27) == (px < 30) else 0
             d.ellipse((px - 2, 42 - reach, px + 2, 48 - reach), fill=CREAM, outline=c)
         d.rectangle((0, 0, 63, 9), fill=court)
         centre(d, m["title"], 2, WHITE)
+        # The names, and the games of each set. The set that is being played pulses.
         for n, s in enumerate(m["sides"]):
             y = 12 + n * 11
             d.rounded_rectangle((1, y, 62, y + 8), 1, fill=(44, 40, 82) if not (over and s["won"]) else (120, 80, 30))
@@ -3444,15 +3696,18 @@ def scene_live(m):
     period, half = m.get("period", 0), m["clock"] == "HT"
     minute = short_minute(m["clock"])
     top = "PENALTIES" if period == 5 else "EXTRA TIME HT" if half and period > 2 else "HALF TIME" if half else f"EXTRA TIME {minute}" if period > 2 else f"LIVE {minute}'" if minute else "LIVE"
+    # Goals, the newest first, four on a page and at most three pages.
     goals = m.get("every") or []
     newest = goals[::-1]
     pages = [newest[n:n + 4] for n in range(0, len(goals), 4)][:3] or [[]]
+    # Our colour is always blue. The other team's is made lighter, so it can be read on green.
     colour = {}
     for k in ("home", "away"):
         c = m[k]["colour"]
         colour[k] = (110, 150, 255) if k == m["ours"] else mix(tuple(int(c[n:n + 2], 16) for n in (0, 2, 4)), WHITE, .55) if re.fullmatch("[0-9a-fA-F]{6}", c) else (255, 190, 150)
 
     def paint(im, d, i, turn):
+        # the grass, the strip on top, the shields and the score
         for k in range(5):
             d.rectangle((0, 33 + k * 7, 63, 39 + k * 7), fill=((20, 66, 44), (24, 76, 50))[k % 2])
         d.rectangle((0, 0, 63, 6), fill=PLUM)
@@ -3462,6 +3717,7 @@ def scene_live(m):
         text = f"{m['home']['score']}-{m['away']['score']}"
         k = 2 if len(text) < 4 else 1
         pop(d, text, 32 - (len(text) * 4 - 1) * k // 2, 11 if k == 2 else 14, WHITE, k, PLUM)
+        # a light that pulses while they play
         if not half:
             d.rectangle((31, 24, 32, 25), fill=mix((90, 20, 50), CORAL, .5 + .5 * math.sin(turn * 2)))
         for k, x in (("home", 4), ("away", 49)):
@@ -3469,6 +3725,7 @@ def scene_live(m):
             for n in range(min(3, m.get("reds", {}).get(k, 0))):  # one little card for each player sent off
                 cx = x + 13 + n * 4 if k == "home" else x - 4 - n * 4
                 d.rectangle((cx, 27, cx + 2, 31), fill=(240, 40, 50))
+        # In a shootout every kick is a block: green when it went in, red when it did not.
         if period == 5:
             if m.get("pens"):
                 centre(d, f"{m['pens'][0]}-{m['pens'][1]} ON PENS", 35, SUN)
@@ -3479,6 +3736,7 @@ def scene_live(m):
                     d.rectangle((17 + n * 6, 44 + row * 9, 21 + n * 6, 48 + row * 9), fill=(90, 230, 120) if ok else (240, 60, 70))
             return
         page = pages[(i * 3 // FRAMES - 1) % len(pages)]  # the middle of the loop is what a Pixoo with stills shows first
+        # One line for each goal: who, "OG" for an own goal or "P" for a penalty, and when.
         for n, (k, name, at, tag) in enumerate(page):
             y = 35 + n * 7
             d.rectangle((0, y, 1, y + 4), fill=colour[k])
@@ -3496,23 +3754,29 @@ def scene_live(m):
 def scene_moment(m, e):
     """A card, a penalty or a word from the VAR."""
     kind, good = e["kind"], e["ours"]
+    # Each kind of moment has its own background.
     back = {"yellow": ((120, 84, 8), (60, 40, 10)), "red": ((120, 14, 30), (50, 8, 24)), "var": ((16, 30, 84), (10, 12, 40))}.get(kind, ((20, 90, 60), (10, 50, 40)))
+    # The team and the minute go at the bottom.
     team = m[m["ours"] if good else m["theirs"]]["name"] if good is not None else ""
     foot = f"{team} {e['minute']}'".strip() if e["minute"] else team
 
     def paint(im, d, i, turn):
         lift = round(math.sin(turn * 2))
+        # the card, with its shadow
         if kind in ("yellow", "red"):
             d.polygon([(24, 6 + lift), (41, 4 + lift), (43, 28 + lift), (26, 30 + lift)], fill=(60, 10, 20) if kind == "red" else (70, 50, 10))
             d.polygon([(23, 4 + lift), (40, 2 + lift), (42, 26 + lift), (25, 28 + lift)], fill=(250, 40, 56) if kind == "red" else (255, 220, 50))
+            # the first yellow one, behind it
             if e["big"] == "2ND YELLOW":
                 d.polygon([(14, 8 + lift), (22, 7 + lift), (24, 25 + lift), (16, 26 + lift)], fill=(255, 220, 50))
         elif kind == "var":
+            # the referee's screen
             d.rounded_rectangle((13, 3, 50, 27), 2, fill=(200, 210, 230))
             d.rectangle((15, 5, 48, 25), fill=(14, 20, 50))
             pop_centre(d, "VAR", 10, mix((120, 220, 255), WHITE, .5 + .5 * math.sin(turn * 2)), 2, (10, 60, 110))
             d.rectangle((28, 28, 35, 30), fill=(200, 210, 230))
         else:
+            # a goal with a net, and the ball in it or wide of it
             d.rectangle((12, 4, 13, 26), fill=WHITE)
             d.rectangle((50, 4, 51, 26), fill=WHITE)
             d.rectangle((12, 4, 51, 5), fill=WHITE)
@@ -3540,6 +3804,7 @@ def scene_match(m, phase):
     """The football match: before, during and after."""
     if phase == "live":
         return scene_live(m)
+    # Who won? After penalties the shootout decides.
     home, away, ours, theirs = m["home"], m["away"], m[m["ours"]], m[m["theirs"]]
     won, lost = ours["score"] > theirs["score"], ours["score"] < theirs["score"]
     if m.get("pens") and not won and not lost:
@@ -3556,6 +3821,7 @@ def scene_match(m, phase):
                  time.strftime("%a %I:%M%p", local).upper().replace(" 0", " "), m["cup"]]
 
     def paint(im, d, i, turn):
+        # the pitch, the floodlights and the shields
         for k in range(3):
             d.rectangle((0, 38 + k * 6, 63, 43 + k * 6), fill=((60, 170, 90), (74, 190, 102))[k % 2])
         d.arc((16, 44, 48, 70), 180, 360, fill=(190, 240, 200))
@@ -3567,6 +3833,7 @@ def scene_match(m, phase):
         shield(d, 50, 6 - lift, away, m["ours"] == "away", i)
         write(d, home["name"], 8, 28, WHITE)
         write(d, away["name"], 45, 28, WHITE)
+        # before the match a bouncing ball, and afterwards the score
         if phase == "today":
             pop_centre(d, "V", 12, GOLD, 2, PLUM)
             bx, by = 32, 50 - abs(math.sin(turn * 2)) * 9
@@ -3580,6 +3847,7 @@ def scene_match(m, phase):
             k = 3 if len(text) <= 5 else 2
             x = (64 - (len(text) * 4 - 1) * k) // 2
             pop(d, text, x, 37, WHITE, k, PLUM)
+        # won: confetti in the club's colours. Lost: a small cloud with rain
         if phase == "over" and won:
             for n in range(26):
                 x, y = (n * 29 + 7) % 64, (n * 17 + i * 64 * (1 + n % 2) // FRAMES) % 64
@@ -3609,6 +3877,7 @@ def scene_goal(m):
 
 
 # ---------- the living house ----------
+# A house cut open, with the people who are home, guests at a party, and a cat with plans of its own.
 def accent_of(cover):
     """The most colourful part of an album cover, brightened."""
     c = max(cover.resize((8, 8), Image.BOX).getdata(), key=lambda c: (max(c) - min(c)) * 2 + max(c))
@@ -3617,22 +3886,26 @@ def accent_of(cover):
 
 def person(d, x, feet, name, pose="stand", i=0, light=1.0):
     """Somebody five pixels wide. The same name always gets the same look."""
+    # The name starts the random numbers, so the same name always gives the same choices.
     rnd = random.Random("look" + name)
     skin = rnd.choice(((255, 214, 176), (240, 186, 140), (198, 134, 92), (140, 88, 60), (96, 60, 44)))
     hair = rnd.choice(((50, 30, 40), (112, 62, 40), (190, 110, 50), (240, 200, 100), (170, 60, 60), (90, 80, 100)))
     shirt, legs = rnd.choice(POP + ((90, 110, 240), CREAM)), rnd.choice((PLUM, (50, 70, 130), (120, 70, 90)))
     skin, hair, shirt, legs = (mix((18, 16, 50), c, light) for c in (skin, hair, shirt, legs))
     long_hair, step = rnd.random() < .5, i // 3 % 2
+    # dancers hop, and somebody who sits is lower
     if pose == "dance":
         feet -= (i // 3 + len(name)) % 2
     drop = 2 if pose == "sit" else 0
     top = feet - 9 + drop
+    # hair, face and shirt
     d.rectangle((x + 1, top, x + 3, top + 1), fill=hair)
     d.rectangle((x + 1, top + 1, x + 3, top + 2), fill=skin)
     d.point((x + 1, top + 1), fill=hair)
     if long_hair:
         d.line((x, top + 1, x, top + 3), fill=hair)
     d.rectangle((x + 1, top + 3, x + 3, top + 6), fill=shirt)
+    # arms
     if pose == "dance":
         up = (i // 3 + len(name)) % 2
         d.line((x, top + 3, x, top + 1 if up else top + 5), fill=skin)
@@ -3643,6 +3916,7 @@ def person(d, x, feet, name, pose="stand", i=0, light=1.0):
     else:
         d.point((x, top + 4), fill=skin)
         d.point((x + 4, top + 4), fill=skin)
+    # legs
     if pose == "sit":
         d.line((x + 1, feet - 0, x + 5, feet - 0), fill=legs)
     elif pose == "walk" and step:
@@ -3904,18 +4178,22 @@ def scene_house(w, family, guests=(), accent=None, song="", arrival=None, birthd
 
 
 # ---------- the daily routine ----------
+# What the wall shows from waking up to going dark.
 def scene_sunrise(name=""):
     """Good morning, or happy birthday."""
     today = plain(time.strftime("%A", time.localtime()))
     lines = [bday(name) if name else "GOOD MORNING", f"HAPPY {today}"[:16]]
 
     def paint(im, d, i, turn):
+        # The sun comes up, smiles for a while, and goes down before the loop starts again.
         rise = 34 - 10 * math.sin(min(1, i / 14) * math.pi / 2) if i < 24 else 24 + (i - 24) * 1.7
+        # its beams
         for ray in range(14):
             a = TURN * (ray + i / FRAMES) / 14
             d.polygon([(32, rise)] + [(32 + 70 * math.cos(a + e), rise + 70 * math.sin(a + e)) for e in (0, .22)], fill=(255, 206, 130))
         d.ellipse((17, rise - 15, 47, rise + 15), fill=SUN)
         d.ellipse((20, rise - 12, 44, rise + 12), fill=(255, 232, 120))
+        # a face that wakes up, and blinks once
         blink = i in (17, 18)
         for x in (25, 36):
             if blink or i < 6:
@@ -3927,6 +4205,7 @@ def scene_sunrise(name=""):
             d.line((x, rise + 3, x + 2, rise + 3), fill=CORAL)
         for x in (-60, 0, 60):
             cloud(d, x + i * 2 + 5, 8, .8, WHITE)
+        # three hills, then birds
         for x, y, r, c in ((8, 62, 24, (110, 214, 130)), (54, 64, 26, (84, 196, 120)), (32, 72, 26, (130, 226, 146))):
             d.ellipse((x - r, y - r, x + r, y + r), fill=c)
         for n in range(3):
@@ -3944,6 +4223,7 @@ def scene_forecast(w):
     sky, wet, hot = w["sky"], w.get("wet") or 0, w["c"]
     if not w["known"]:
         return scene_message("Set your location")
+    # One tip: the first of these that fits.
     tip = ("SNOW BOOTS!" if sky == "snow" else "TAKE UMBRELLA!" if sky in ("rain", "storm") or wet >= 50 else "GRAB A COAT" if hot < 7 else
            "SUNSCREEN DAY" if hot >= 26 else "HOLD YOUR HAT!" if sky == "wind" else "NICE DAY OUT" if sky == "clear" else "LIGHT JACKET" if hot < 16 else "ENJOY TODAY")
     notes = [tip]
@@ -3951,6 +4231,7 @@ def scene_forecast(w):
         notes.append(f"HIGH {w['high']} LOW {w['low']}")
 
     def paint(im, d, i, turn):
+        # the sun, and in front of it a cloud with whatever falls from it
         if sky in ("clear", "wind"):
             for k in range(8):
                 a = TURN * (k + i / FRAMES) / 8
@@ -3970,6 +4251,7 @@ def scene_forecast(w):
             if sky == "fog":
                 for n in range(3):
                     d.line((12 + round(3 * math.sin(turn + n)), 27 + n * 3, 50 + round(3 * math.sin(turn + n)), 27 + n * 3), fill=WHITE)
+        # the temperature, as large as it fits
         text = f"{w['temp']}{w['unit']}"
         pop_centre(d, text, 37, WHITE, 3 if len(text) <= 4 else 2)
         d.rectangle((0, 55, 63, 63), fill=PLUM)
@@ -3980,6 +4262,7 @@ def scene_forecast(w):
 def fun_brush_teeth(w):
     """Two minutes, please."""
     def paint(im, d, i, turn):
+        # bathroom tiles and a mirror
         for y in range(0, 64, 8):
             for x in range(0, 64, 8):
                 d.rectangle((x, y, x + 6, y + 6), fill=(150, 226, 232) if (x + y) // 8 % 2 else (134, 214, 224))
@@ -3987,6 +4270,7 @@ def fun_brush_teeth(w):
         d.rounded_rectangle((9, 6, 54, 49), 5, fill=(196, 240, 250))
         d.line((13, 18, 21, 10), fill=WHITE, width=2)
         skin, bob = (240, 186, 140), round(math.sin(turn * 2))
+        # somebody who is not quite awake
         d.rectangle((22, 42 + bob, 42, 49), fill=CORAL)
         d.ellipse((18, 14 + bob, 46, 44 + bob), fill=skin)
         for x, y, r in ((22, 15, 5), (30, 11, 6), (39, 13, 6), (44, 19, 4), (19, 21, 3)):  # bed hair
@@ -3996,6 +4280,7 @@ def fun_brush_teeth(w):
                 d.line((x, 26 + bob, x + 3, 26 + bob), fill=PLUM)
             else:
                 d.ellipse((x, 23 + bob, x + 3, 28 + bob), fill=PLUM)
+        # teeth, a brush and foam
         d.rounded_rectangle((25, 33 + bob, 39, 39 + bob), 2, fill=PLUM)
         d.rectangle((26, 34 + bob, 38, 37 + bob), fill=WHITE)
         scrub = round(4 * math.sin(turn * 5))
@@ -4005,6 +4290,7 @@ def fun_brush_teeth(w):
             r = 1 + (i // 3 + n) % 2
             x, y = 24 + n * 3, 38 + bob + n % 2 * 2
             d.ellipse((x - r, y - r, x + r, y + r), fill=WHITE)
+        # bubbles float up
         for n in range(5):
             t = (i / FRAMES + n / 5) % 1
             x, y = 12 + n * 9 + 3 * math.sin(t * 7), 46 - t * 40
@@ -4017,6 +4303,7 @@ def fun_brush_teeth(w):
 def fun_stretch(w):
     """Yoga, with the dog showing how a downward dog is done."""
     def paint(im, d, i, turn):
+        # a window, and two yoga mats
         d.rounded_rectangle((34, 4, 60, 28), 2, fill=CREAM)
         d.rectangle((36, 6, 58, 26), fill=(255, 220, 150))
         d.ellipse((42, 12, 54, 24), fill=SUN)
@@ -4024,6 +4311,7 @@ def fun_stretch(w):
         d.rectangle((0, 46, 63, 54), fill=(200, 140, 110))
         d.polygon([(2, 53), (29, 53), (26, 48), (5, 48)], fill=AQUA)
         d.polygon([(33, 53), (62, 53), (59, 48), (36, 48)], fill=BUBBLE)
+        # The legs stay where they are, and everything above leans to the side.
         skin, lean = (198, 134, 92), 5 * math.sin(turn)
         d.line((13, 49, 13, 40), fill=PLUM, width=3)
         d.line((18, 49, 18, 40), fill=PLUM, width=3)
@@ -4035,6 +4323,7 @@ def fun_stretch(w):
         d.point((hx + 2, hy + 1), fill=PLUM)
         for s in (-1, 1):
             d.line([(15.5 + lean * .5 + s * 3, 29), (hx + s * 6, 21), (hx + lean * .8 + s, 12)], fill=skin, width=2)
+        # The dog: front paws and head low, back high.
         push = round(1.5 * math.sin(turn))
         for x, y0 in ((40, 42), (43, 42)):
             d.line((x, y0, x - 3, 51), fill=WOOL, width=3)
@@ -4057,6 +4346,7 @@ def fun_stretch(w):
 def fun_make_bed(w):
     """The blanket goes flat, and the day can start."""
     def paint(im, d, i, turn):
+        # wallpaper, a picture on the wall, and the bed
         for x in range(0, 64, 8):
             d.rectangle((x, 0, x + 3, 45), fill=(255, 196, 150))
         d.rounded_rectangle((20, 4, 44, 18), 1, fill=CREAM)
@@ -4065,8 +4355,10 @@ def fun_make_bed(w):
         d.rectangle((4, 22, 8, 50), fill=(150, 90, 70))
         d.rectangle((56, 32, 60, 50), fill=(150, 90, 70))
         d.rectangle((8, 40, 57, 47), fill=WHITE)
+        # the pillow gets a pat
         fluff = max(0, math.sin(i / 12 * math.pi)) if i < 12 else 0
         d.rounded_rectangle((9, 31 - fluff * 4, 22, 40 - fluff * 4), 3, fill=WHITE, outline=(214, 220, 240))
+        # The blanket flies up and lands flat. It is drawn as 39 upright lines, each as high as the wave is there.
         lift = 13 * math.sin(math.pi * i / 14) if i < 14 else 0
         top = []
         for x in range(20, 59):
@@ -4079,6 +4371,7 @@ def fun_make_bed(w):
         for x, y in top:
             d.line((x, y, x, 48 - (lift * .25)), fill=(AQUA, (90, 220, 214))[x // 5 % 2])
             d.point((x, y), fill=WHITE)
+        # and out comes the cat
         if i >= 25 or i < 2:
             for x in (15, 21):
                 d.polygon([(x, 33), (x + 1, 29), (x + 3, 33)], fill=(255, 170, 80))
@@ -4094,14 +4387,17 @@ def fun_make_bed(w):
 def fun_breakfast_pets(w):
     """Two very hungry friends and a bag that is raining breakfast."""
     def paint(im, d, i, turn):
+        # kitchen wall and floor
         for y in range(0, 44, 8):
             d.rectangle((0, y, 63, y + 6), fill=(170, 230, 200))
         d.rectangle((0, 44, 63, 54), fill=(250, 214, 160))
         for x in range(0, 64, 8):
             d.rectangle((x, 44 + x // 8 % 2 * 5, x + 7, 48 + x // 8 % 2 * 5), fill=(240, 196, 140))
+        # they jump in turn
         up = round(14 * abs(math.sin(turn)))
         cat = round(14 * abs(math.cos(turn)))
         dog(d, 22, 54 - up, i)
+        # the cat: tail, body, head, ears, eyes and an open mouth
         fur, y = (255, 170, 80), -cat
         d.line([(62, 50 + y), (63, 42 + y)], fill=(226, 130, 50), width=2)
         d.ellipse((52, 37 + y, 63, 54 + y), fill=fur)
@@ -4111,6 +4407,7 @@ def fun_breakfast_pets(w):
         for x in (51, 56):
             d.rectangle((x, 33 + y, x + 1, 34 + y), fill=PLUM)
         d.chord((52, 34 + y, 56, 39 + y), 0, 180, fill=CORAL)
+        # somebody shakes the bag, and breakfast falls out
         shake = round(3 * math.sin(turn * 2))
         d.polygon([(28 + shake, 0), (48 + shake, 0), (45 + shake, 12), (31 + shake, 12)], fill=AQUA)
         d.rectangle((33 + shake, 3, 43 + shake, 8), fill=WHITE)
@@ -4118,6 +4415,7 @@ def fun_breakfast_pets(w):
             y = 12 + (n * 13 + i * 36 // FRAMES * 1) % 36
             x = 31 + (n * 7) % 15
             d.rectangle((x, y, x + 2, y + 2), fill=(150, 90, 60))
+        # the bowl
         d.polygon([(28, 54), (50, 54), (47, 46), (31, 46)], fill=CORAL)
         heart(d, 38, 49, WHITE)
         d.rectangle((0, 55, 63, 63), fill=PLUM)
@@ -4130,11 +4428,13 @@ def scene_goodnight():
     def paint(im, d, i, turn):
         stars(d, i, 46)
         sway = 1.5 * math.sin(turn)
+        # a crescent moon that rocks
         moon = Image.new("L", (64, 64))
         m = ImageDraw.Draw(moon)
         m.ellipse((12, 5 + sway, 52, 45 + sway), fill=255)
         m.ellipse((23, -2 + sway, 59, 34 + sway), fill=0)
         im.paste((255, 240, 180), (0, 0), moon)
+        # the cat sleeps on it. It breathes, and its tail hangs down
         fur, y = (255, 170, 80), 35 + sway
         breath = .6 * math.sin(turn)
         d.ellipse((24, y - 7 - breath, 42, y + 3), fill=fur)
@@ -4144,9 +4444,11 @@ def scene_goodnight():
         d.line((22, y - 2, 23, y - 2), fill=PLUM)
         d.line((26, y - 2, 27, y - 2), fill=PLUM)
         d.line([(41, y - 1), (45, y + 3), (44, y + 8 + sway)], fill=fur, width=2)
+        # three Zs float up
         for k in range(3):
             t = (i / FRAMES + k / 3) % 1
             write(d, "Z", 17 - round(t * 8), round(24 - t * 17 + sway), mix(WHITE, (40, 34, 100), t))
+        # clouds below
         for x in (-60, 0, 60):
             cloud(d, x + i * 2 + 10, 51, 1, (80, 70, 150))
         d.rectangle((0, 55, 63, 63), fill=(24, 18, 60))
@@ -4155,6 +4457,7 @@ def scene_goodnight():
 
 
 # ---------- work, and the days that matter ----------
+# Two scenes for work days, and special days from personal.json. The dates of those are never in this file.
 SKIN, HAIR, GOLD, MARIGOLD = (206, 146, 104), (40, 26, 34), (255, 206, 90), (255, 150, 30)
 
 
@@ -4278,10 +4581,12 @@ def fun_office(w):
     tiles = ((242, 80, 34), (127, 186, 0), (0, 164, 239), (255, 185, 0))
 
     def paint(im, d, i, turn):
+        # clouds and hills
         for x in (-64, 0, 64):
             cloud(d, x + i * 64 // FRAMES + 6, 7, .8, WHITE)
         d.ellipse((-30, 38, 60, 100), fill=(96, 190, 70))
         d.ellipse((10, 42, 110, 110), fill=(70, 166, 64))
+        # the tiles fall, bounce a little, and fly off at the end
         for n, c in enumerate(tiles):
             t = i - (n ^ 2) * 3  # the bottom two land first
             drop = -30 if t < 0 else -30 * (1 - t / 5) ** 2 if t < 5 else -3 * math.sin((t - 5) / 4 * math.pi) if t < 9 else 0
@@ -4289,6 +4594,7 @@ def fun_office(w):
                 drop = -(i - 26) * 14
             x, y = 13 + n % 2 * 13, 9 + n // 2 * 13 + round(drop)
             d.rectangle((x, y, x + 11, y + 11), fill=c)
+        # the paperclip: one rounded frame inside another, with eyes
         bob, blink = round(math.sin(turn * 2)), i in (12, 13)
         steel = (110, 122, 150)
         for box in ((46, 21 + bob, 57, 51 + bob), (49, 26 + bob, 55, 46 + bob)):
@@ -4299,6 +4605,7 @@ def fun_office(w):
                 d.line((x + 1, 30 + bob, x + 5, 30 + bob), fill=PLUM)
             else:
                 d.rectangle((x + 1, 29 + bob, x + 2, 31 + bob), fill=PLUM)
+        # what it says
         if 10 < i < 26:
             d.rounded_rectangle((41, 8, 60, 18), 3, fill=CREAM)
             d.polygon([(50, 18), (54, 18), (52, 21)], fill=CREAM)
@@ -4526,18 +4833,22 @@ def scene_family_birthday(w=None):
         rays(d, i, 32, 34, (255, 176, 200))
         confetti(d, i, 19, 26)
         pop_centre(d, "HAPPY BIRTHDAY", 3, WHITE)
+        # the letters of the name ride on a wave
         for c, ch in enumerate(who):
             pop(d, ch, 33 - 4 * len(who) + c * 8, 11 + round(2.5 * math.sin(turn - c * .7)), SUN, 2)
+        # the plate, and a cake that hops from side to side
         d.ellipse((8, 50, 55, 55), fill=(230, 236, 250))
 
         def cake(d):
             d.rectangle((13, 41, 50, 51), fill=CREAM)
             d.rectangle((19, 32, 44, 41), fill=BUBBLE)
+            # icing on both layers, and sprinkles
             for x0, x1, y, c in ((13, 50, 41, CORAL), (19, 44, 32, WHITE)):
                 for k, x in enumerate(range(x0, x1, 4)):
                     d.rectangle((x, y, min(x1, x + 3), y + 1 + k % 2 * 2), fill=c)
             for k, x in enumerate(range(16, 50, 6)):
                 d.rectangle((x, 47, x + 1, 48), fill=POP[k % 5])
+            # candles with flames that flicker
             for k, x in enumerate((23, 29, 35, 41)):
                 d.line((x, 27, x, 31), fill=POP[(k + 1) % 5])
                 lean = round(2 * math.sin(turn * 3 + k * 2))
@@ -4626,6 +4937,7 @@ def dates_today():
 
 
 # ---------- countdowns ----------
+# Days to go until something nice.
 SOON = 30  # birthdays and our own dates join in by themselves this many days ahead
 YEARLY = [(1, 1, "New Year")] + [(day["date"].month, day["date"].day, OUR_SCENES[k][1] or f"{day['name'] or 'Family'}'s birthday")
                                  for k, day in OURS["days"].items() if k in OUR_SCENES]
@@ -4710,6 +5022,7 @@ def scene_new_year(left):
 
 def scene_countdown(name, left):
     """How many days to go, in a big number, over a picture that suits the occasion."""
+    # The name decides the picture: a trip, a birthday, love, or simply a party.
     kind, lines = theme_of(name), wrap(name, 15, 2)
     digits, big = ("NOW!" if left == 0 else str(min(left, 9999))), left > 0
     under = "IT IS TODAY!" if left == 0 else "TOMORROW!" if left == 1 else "DAYS TO GO"
@@ -4731,16 +5044,19 @@ def scene_countdown(name, left):
             sway = round(math.sin(turn))
             for a, b in ((-5, 2), (-4, -1), (3, -1), (5, 2)):
                 d.line((58, 51, 58 + a + sway, 51 + b), fill=(40, 160, 90), width=2)
+            # a little plane with a trail
             x = i * 76 // FRAMES - 12
             for k in range(1, 5):
                 d.point((x - k * 3, 54 + round(1.5 * math.sin(turn * 2 - k * .4))), fill=WHITE)
             sprite(d, plane, x, 51 + round(1.5 * math.sin(turn * 2)), {"w": CORAL, "k": WHITE})
         elif kind == "birthday":
+            # balloons
             for n, x in enumerate((3, 9, 53, 59)):
                 y = 26 + n % 2 * 9 + round(2 * math.sin(turn + n * 1.6))
                 d.line((x + 1, y + 6, x + 1 + round(math.sin(turn + n)), y + 16), fill=WHITE)
                 d.ellipse((x - 2, y, x + 4, y + 7), fill=POP[(n + 1) % 5])
                 d.point((x, y + 2), fill=WHITE)
+            # a cake
             d.rectangle((22, 56, 41, 63), fill=CREAM)
             for k, x in enumerate(range(22, 42, 4)):
                 d.rectangle((x, 55, x + 3, 57 + k % 2), fill=CORAL)
@@ -4760,10 +5076,12 @@ def scene_countdown(name, left):
                 for k in range(8):
                     a = TURN * k / 8
                     d.point((x + 9 * t * math.cos(a), 56 + 7 * t * math.sin(a)), fill=mix(POP[n], (150, 60, 170), t))
+        # confetti for the last three days
         if left <= 3:
             confetti(d, i, 5, 14)
         for n, line in enumerate(lines):
             pop_centre(d, line, top + n * 7, WHITE)
+        # the number, which hops in the last week
         k = 4 if big else 3
         hop = round(1.6 * abs(math.sin(turn * 2))) if left <= 7 else round(.7 * math.sin(turn))
         pop_centre(d, digits, 19 - hop + (0 if big else 3), SUN, k)
@@ -4772,6 +5090,7 @@ def scene_countdown(name, left):
 
 
 # ---------- trash day and packages ----------
+# Which bins go out and when, and what is still to be delivered.
 BINS = {"trash": ((70, 74, 92), "TRASH"), "recycling": ((50, 120, 230), "RECYCLING"), "compost": ((60, 170, 90), "COMPOST")}
 EVENING, TRUCK = 17, 10  # reminders run from 5 PM the evening before until 10 AM
 
@@ -4874,8 +5193,10 @@ def scene_trash(when, bins):
     tonight = when == "tonight"
     back = gradient((30, 28, 84), (120, 70, 150), (240, 130, 120)) if tonight else gradient((250, 190, 150), (170, 220, 246))
     b = ImageDraw.Draw(back)
+    # In the evening every colour is darker.
     dim = .45 if tonight else 0
     lit = lambda c: mix(c, (30, 20, 70), dim)
+    # grass, the street and the house
     b.rectangle((0, 40, 63, 54), fill=lit((110, 200, 120)))
     b.rectangle((0, 49, 63, 54), fill=lit((190, 190, 200)))
     b.rectangle((38, 24, 60, 44), fill=lit((255, 236, 210)))
@@ -4883,6 +5204,7 @@ def scene_trash(when, bins):
     b.rectangle((46, 33, 52, 44), fill=lit((90, 60, 120)))
     for x in (40, 55):
         b.rectangle((x, 29, x + 3, 33), fill=(255, 222, 120) if tonight else (150, 210, 240))
+    # "ALL THREE BINS", or their names if those fit on the strip.
     names = [BINS[k][1] for k in bins]
     lines = ["BINS OUT TONIGHT" if tonight else "TRUCK IS COMING!"] + (["ALL THREE BINS"] if len(names) == 3 else ["+".join(names)] if len("+".join(names)) <= 16 else names)
 
@@ -4898,6 +5220,7 @@ def scene_trash(when, bins):
         else:
             d.ellipse((4, 4, 14, 14), fill=SUN)
             for n, k in enumerate(bins):
+                # the truck tips the bins one after the other
                 lift = round(9 * math.sin((i - 10 - n * 4) / 6 * math.pi)) if 0 < i - 10 - n * 4 < 6 else 0
                 wheelie(d, 3 + n * 14, 53 - lift, BINS[k][0], i, n)
             x = i * 118 // FRAMES - 44  # the truck goes past in front
@@ -4920,6 +5243,7 @@ def scene_package(name, left):
     under = "PACKAGE IS HERE!" if here else "ARRIVES TOMORROW" if left == 1 else "ARRIVING TODAY" if left == 0 else "ANY TIME NOW"
     back = blank((255, 196, 120))[0] if here else gradient((90, 200, 240), (200, 240, 250))
     b = ImageDraw.Draw(back)
+    # What stands still is drawn once: the front door, or a street with houses.
     if here:
         for y in range(0, 46, 6):  # shingles
             b.line((0, y, 63, y), fill=(244, 176, 100))
@@ -4943,6 +5267,7 @@ def scene_package(name, left):
             b.rectangle((x + 7, 37, x + 10, 44), fill=PLUM)
         b.rectangle((0, 44, 63, 54), fill=(110, 110, 130))
 
+    # a parcel with tape around it
     def box(d, x, y, w, h):
         d.rectangle((x, y, x + w, y + h), fill=(206, 150, 90))
         d.rectangle((x, y, x + w, y + 1), fill=(228, 178, 116))
@@ -4950,6 +5275,7 @@ def scene_package(name, left):
 
     def paint(im, d, i, turn):
         if here:
+            # the parcel hops, and the dog and the cat keep watch
             hop = round(4 * abs(math.sin(turn * 2))) if i < 15 else 0
             box(d, 24, 36 - hop, 15, 13)
             d.point([(28, 42 - hop), (35, 42 - hop)], fill=PLUM)
@@ -4961,6 +5287,7 @@ def scene_package(name, left):
                 a = TURN * k / 4 + turn
                 d.point((round(32 + 15 * math.cos(a)), round(36 + 11 * math.sin(a))), fill=SUN if (i // 3 + k) % 2 else WHITE)
         else:
+            # the van stays in the middle, and the street moves
             for x in (0, 64):
                 cloud(d, x - i * 64 // FRAMES + 40, 14, .7, WHITE)
             for k in range(5):
@@ -4976,6 +5303,7 @@ def scene_package(name, left):
             for x in (17, 41):
                 d.ellipse((x, 43, x + 7, 50), fill=(30, 28, 40))
                 d.rectangle((x + 3, 46, x + 4, 47), fill=WHITE)
+            # wind behind it
             for k in range(3):
                 x = 10 - (i * 2 + k * 5) % 14
                 d.point((x, 45 - k * 2), fill=WHITE)
@@ -4985,6 +5313,7 @@ def scene_package(name, left):
 
 
 # ---------- leaving on time, focus and memories ----------
+# Three helpers for a busy day: when to leave, a timer to work by, and photos from this week in other years.
 HEADS_UP, TAKE_OVER, TOO_LATE = 30, 10, -10  # minutes before it is time to go
 
 
@@ -5084,6 +5413,7 @@ def flower(d, x, foot, grown, turn):
 
 def scene_focus(name, phase, rounds, paused):
     """A plant grows while you work. In the break there is coffee, and the dog wants a word."""
+    # What is on, the minutes left, which round it is, and how far along (0 to 1).
     kind, left, turn_no, along = phase
     work = kind == "focus"
     title = wrap(name, 15, 1)[0]
@@ -5096,6 +5426,7 @@ def scene_focus(name, phase, rounds, paused):
                 d.point((x, y), fill=(120, 200, 196))
             flower(d, 32, 54, along, turn)
         else:
+            # a cup of coffee with steam
             d.rectangle((14, 38, 30, 53), fill=WHITE)
             d.arc((28, 41, 37, 50), 270, 90, fill=WHITE, width=2)
             d.rectangle((16, 40, 28, 42), fill=(130, 80, 50))
@@ -5103,6 +5434,7 @@ def scene_focus(name, phase, rounds, paused):
                 for k in range(4):
                     d.point((18 + n * 4 + round(1.5 * math.sin(turn + k + n)), 36 - k * 2), fill=CREAM)
             small_dog(d, 50, 53, i, True)
+        # the minutes left, with MIN next to them
         text = str(left)
         x = (64 - len(text) * 12 - 11) // 2
         pop(d, text, x, 2, WHITE if work else SUN, 3)
@@ -5137,6 +5469,7 @@ def scene_memory(frames, taken):
 
 
 # ---------- festivals ----------
+# Indian festivals, each with its own scene and dates.
 def rays(d, i, x, y, colour, count=12):
     """Wide beams of light that turn slowly around a point."""
     for k in range(count):
@@ -5198,21 +5531,26 @@ def scene_diwali():
 
 def scene_holi():
     """Clouds of colour."""
+    # Where each cloud starts, and its colour.
     puffs = [(12, 24, CORAL), (50, 22, AQUA), (32, 20, SUN), (6, 40, (120, 220, 90)), (58, 40, BUBBLE), (24, 32, (170, 90, 240)), (42, 32, (255, 140, 50))]
 
     def paint(im, d, i, turn):
         for n, (x, y, c) in enumerate(puffs):
+            # a cloud grows fast, and then thins out while it sinks
             t = ((i + n * 4) % FRAMES) / FRAMES
             r = 11 * min(1, t * 3)
+            # the same grains in every picture
             rnd = random.Random(n)
             for k in range(26):
                 a, q = rnd.random() * TURN, rnd.random() ** .5 * r * (1 + t * .4)
                 if rnd.random() > t * .8 - .1:
                     d.rectangle((x + q * math.cos(a), y + q * math.sin(a) + t * 5, x + q * math.cos(a) + 1, y + q * math.sin(a) + t * 5 + 1), fill=c)
         d.rectangle((0, 50, 63, 54), fill=(120, 210, 120))
+        # two dancers in white, who throw colour
         up = 9 if i % 15 < 8 else 3
         suited(d, 20, 52 - (i // 4 % 2), 1, WHITE, (236, 236, 246), 1, up)
         dressed(d, 44, 52 - (i // 4 + 1) % 2, -1, WHITE, (BUBBLE, AQUA, SUN), 0, up)
+        # some of it lands on their clothes
         for x, y, c in ((18, 40, BUBBLE), (21, 43, AQUA), (19, 37, SUN), (43, 39, CORAL)):
             d.rectangle((x, y, x + 1, y + 1), fill=c)
         pop_centre(d, "HAPPY HOLI", 3, WHITE)
@@ -5385,6 +5723,7 @@ def festivals_today():
 
 
 # ---------- cricket ----------
+# Scores come as text such as "187/4 (18.2/20 ov, target 201)", so innings() takes them apart first.
 def innings(text):
     """'247 & 200/2 (49 ov, target 300)' as (score, overs, target, runs) for the latest innings."""
     text = str(text or "")
@@ -5437,18 +5776,22 @@ class Cricket:
         if not self.cfg["cricket"]:
             self.match = None
             return 60
+        # Today's matches, and tomorrow's too if nothing is on.
         found = {m["id"]: m for m in self.matches(now)}
         if not any(m["state"] == "in" for m in found.values()):
             found.update({m["id"]: m for m in self.matches(now + 86400)})
         self.error, self.looked_at = "", now
+        # When did each match end? Its result stays up for half a day. Zero for old ones, which are never shown.
         for m in found.values():
             if m["state"] == "post" and m["id"] not in self.seen:
                 was = self.match and self.match["id"] == m["id"]
                 self.seen[m["id"]] = now if was or m["kind"] != "TEST" and now - m["at"] < 72000 else 0
         worth = [m for m in found.values() if m["state"] == "in" or m["state"] == "pre" and now - 7200 < m["at"] < now + 86400
                  or m["state"] == "post" and now - self.seen[m["id"]] < 43200]
+        # What is on, then results, then what is coming.
         worth.sort(key=lambda m: (("in", "post", "pre").index(m["state"]), m["rank"], m["at"]))
         self.match = worth[0] if worth else None
+        # every minute and a half during play, every ten minutes during a break
         if self.match and self.match["state"] == "in":
             return 600 if self.match["resting"] else 90
         coming = [m["at"] - now for m in worth if m["state"] == "pre"]
@@ -5471,7 +5814,9 @@ def scene_cricket(m, phase):
     ours, theirs = m["sides"][m["ours"]], m["sides"][1 - m["ours"]]
     kind = f"WOMEN'S {m['kind'][:7]}".strip() if ours["full"].endswith(" WOMEN") else m["kind"]
     told = [innings(c["score"]) for c in m["sides"]]
+    # Who is batting, if anybody.
     bat = next((n for n, c in enumerate(m["sides"]) if c["id"] == m["batting"]), None)
+    # The strip below: what they need, which kind of match, and the overs.
     if phase in ("live", "resting"):
         notes = [m["said"][:15] if phase == "resting" else f"LIVE {kind}".strip() if len(kind) <= 10 else kind]
         if bat is not None:
@@ -5485,6 +5830,7 @@ def scene_cricket(m, phase):
         left = max(0, m["at"] - time.time())
         notes = [f"IN {int(left // 3600)}H{int(left % 3600 // 60):02d}M" if left >= 60 else "STARTING!", time.strftime("%a %I:%M%p", time.localtime(m["at"])).upper().replace(" 0", " "), kind or "CRICKET"]
 
+    # a team's colour, lighter if it is very dark
     def tint(c):
         try:
             rgb = tuple(int(c["colour"][k:k + 2], 16) for k in (0, 2, 4))
@@ -5493,11 +5839,13 @@ def scene_cricket(m, phase):
         return mix(rgb, WHITE, .3) if sum(rgb) < 300 else rgb
 
     def paint(im, d, i, turn):
+        # the ground, the pitch and the floodlights
         d.ellipse((-14, 34, 77, 74), fill=(70, 180, 96))
         d.ellipse((4, 41, 59, 66), fill=(92, 200, 112))
         d.polygon([(18, 45), (52, 45), (56, 51), (12, 51)], fill=(224, 196, 140))
         for x in (3, 60):
             d.rectangle((x - 2, 29, x + 2, 32), fill=(255, 250, 210))
+        # The scores. Before the match only the names, with a V between them.
         for n, c in enumerate(m["sides"]):
             y = 2 + n * 13
             if phase == "today":
@@ -5517,6 +5865,7 @@ def scene_cricket(m, phase):
         blue = tint(ours)
         for x in (15, 17, 19):
             d.line((x, 41, x, 48), fill=CREAM)
+        # the bat swings when the ball arrives
         swing = 11 <= i <= 17
         d.line((24, 44, 23, 49), fill=WHITE, width=1)
         d.line((26, 44, 27, 49), fill=WHITE, width=1)
@@ -5527,6 +5876,7 @@ def scene_cricket(m, phase):
             d.line((27, 39, 34, 35), fill=(230, 180, 100), width=2)
         else:
             d.line((28, 39, 29, 47), fill=(230, 180, 100), width=2)
+        # the ball bounces once, and then flies off in a high arc
         if i < 13:
             bx, by = 62 - i * 2.2, 38 + 8 * abs(math.sin(i / 12 * math.pi * 1.2))
         else:
@@ -5535,6 +5885,7 @@ def scene_cricket(m, phase):
         d.rectangle((bx - 1, by - 1, bx, by), fill=(230, 50, 50))
         if phase == "over" and ours["won"]:
             confetti(d, i, 31, 20)
+        # a red light while they play
         if phase == "live" and i % 15 < 9:
             d.rectangle((60, 57 - 5, 61, 57 - 4), fill=CORAL)
         caption(d, i, *notes)
@@ -5550,6 +5901,7 @@ def recap_day():
 
 
 # ---------- party games ----------
+# Guests play on their phones, and the wall shows the question, the drawing or the storm of emoji.
 PAINT = 32
 PAINTS = ((30, 16, 52), WHITE, CORAL, (255, 150, 50), SUN, (110, 210, 100), AQUA, (70, 110, 240), (160, 90, 230), BUBBLE, (150, 95, 60), (214, 150, 110))
 MOJI = {  # nine pixels wide
@@ -5584,10 +5936,12 @@ def scene_poll(question, options, counts, done):
     winners = [o for o, c in zip(options, counts) if c == best]
     asked = wrap(question, 15, 3)
     asked = [line for line in asked if line]
+    # The more answers, the thinner the bars.
     top = 3 + len(asked) * 7
     high = min(12, (54 - top) // len(options))
 
     def paint(im, d, i, turn):
+        # when it is over: the winner, or a tie
         if done:
             confetti(d, i, 41, 24)
             if not total:
@@ -5599,6 +5953,7 @@ def scene_poll(question, options, counts, done):
                     k = 2 if len(o) <= 7 and len(winners) < 3 else 1
                     pop_centre(d, o, (34 if len(winners) > 1 else 40) - 14 + n * 14 + round(math.sin(turn * 2 + n)), SUN, k)
             return caption(d, i, f"{best} OF {total} VOTES" if total else "TRY AGAIN")
+        # while it runs: the question, and a bar for every answer. The one with most votes is full
         for n, line in enumerate(asked):
             centre(d, line, 2 + n * 7, WHITE)
         for n, (o, c) in enumerate(zip(options, counts)):
@@ -5677,6 +6032,7 @@ def scene_drawing(grid):
 
 
 # ---------- the wheel ----------
+# A wheel that decides. The winner is chosen first, and the wheel is drawn so that it stops there.
 def read_wheel(line):
     """'Dinner: Tacos, Dosa' as (name, choices), or None."""
     name, _, rest = str(line).partition(":")
@@ -5726,6 +6082,7 @@ def scene_picked(name, choices, pick):
 
 
 # ---------- love notes ----------
+# A letter that opens, for now or for a time that somebody picked.
 def scene_note(text, who):
     """A love note."""
     lines = [line for line in wrap(text, 13, 5) if line]
@@ -5750,6 +6107,7 @@ def scene_note(text, who):
 
 
 # ---------- the year ----------
+# At the end of the year: what the wall saw, one number at a time.
 def scene_recap(year, card):
     """One line of the year: (heading, big, small)."""
     title, big, small = card
@@ -5779,6 +6137,7 @@ def minutes(text, fallback):
 
 
 # ---------- the world outside ----------
+# The weather, which animation suits it (FUN), and QR codes.
 class Weather:
     """The weather at home and in the other cities."""
     URL = "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&current=temperature_2m,weather_code,is_day,wind_speed_10m&daily=sunset,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=1&timezone=auto"
@@ -5907,16 +6266,20 @@ def choose_fun(w, dice, lately=(), every=False):
 def qr_code(text):
     """A QR code as rows of True (dark) and False. Byte mode, error correction L, up to 106 letters."""
     data = text.encode()
+    # The smallest of five sizes that the text fits in.
     version = next((v for v, room in enumerate((17, 32, 53, 78, 106), 1) if len(data) <= room), 0)
     if not version:
         raise ValueError("Too long for a QR code")
+    # How many bytes hold the text, and how many are for checking.
     total, spare = (19, 34, 55, 80, 108)[version - 1], (7, 10, 15, 20, 26)[version - 1]
+    # The text as bits: 0100 for "plain bytes", the length, the bytes, and two numbers in turn to fill what is left.
     bits = "0100" + f"{len(data):08b}" + "".join(f"{b:08b}" for b in data) + "0000"
     words = [int(bits[i:i + 8], 2) for i in range(0, len(bits), 8)]
     words += [(0xEC, 0x11)[i % 2] for i in range(total - len(words))]
 
     # Reed-Solomon check bytes, so a smudged code still scans.
     power, log, x = [], {}, 1
+    # Tables that turn multiplying into adding, in the arithmetic with 256 numbers that QR codes use.
     for i in range(255):
         power.append(x)
         log[x] = i
@@ -5924,6 +6287,7 @@ def qr_code(text):
 
     def times(a, b):
         return power[(log[a] + log[b]) % 255] if a and b else 0
+    # Dividing by this leaves a remainder, and the remainder is the check bytes.
     divisor = [1]
     for i in range(spare):
         divisor = [a ^ times(b, power[i]) for a, b in zip(divisor + [0], [0] + divisor)]
@@ -5934,24 +6298,29 @@ def qr_code(text):
             rest[i + j] ^= times(c, lead)
     stream = "".join(f"{b:08b}" for b in words + rest[total:])
 
+    # The square itself. `fixed` marks the points that every code of this size has.
     n = version * 4 + 17
     grid, fixed = [[False] * n for _ in range(n)], [[False] * n for _ in range(n)]
 
     def put(x, y, on):
         if 0 <= x < n and 0 <= y < n:
             grid[y][x], fixed[y][x] = bool(on), True
+    # two dotted lines, by which a phone counts the rows
     for i in range(n):
         put(i, 6, i % 2 == 0)
         put(6, i, i % 2 == 0)
+    # a small square in the corner that has no big one
     if version > 1:
         for dx in range(-2, 3):
             for dy in range(-2, 3):
                 put(n - 7 + dx, n - 7 + dy, max(abs(dx), abs(dy)) != 1)
+    # the three big squares in the corners, with a light edge
     for cx, cy in ((3, 3), (n - 4, 3), (3, n - 4)):
         for dx in range(-4, 5):
             for dy in range(-4, 5):
                 put(cx + dx, cy + dy, max(abs(dx), abs(dy)) not in (2, 4))
 
+    # writes down, twice, which mask was used
     def stamp(mask):
         code = rest = 8 | mask  # 01 means level L
         for _ in range(10):
@@ -5963,6 +6332,7 @@ def qr_code(text):
             put(n - 1 - i if i < 8 else 7 if i == 8 else 14 - i, 8, on)
         put(8, n - 8, True)
     stamp(0)
+    # The bits go up and down in a zigzag of two columns, around everything that is fixed.
     i, up = 0, True
     for right in range(n - 1, 0, -2):
         right -= right <= 6
@@ -5973,6 +6343,7 @@ def qr_code(text):
                     i += 1
         up = not up
     plain_grid = grid
+    # Eight masks that flip points in a pattern. Try them all, and keep the one that is easiest to scan.
     masks = (lambda x, y: (x + y) % 2, lambda x, y: y % 2, lambda x, y: x % 3, lambda x, y: (x + y) % 3,
              lambda x, y: (x // 3 + y // 2) % 2, lambda x, y: x * y % 2 + x * y % 3,
              lambda x, y: (x * y % 2 + x * y % 3) % 2, lambda x, y: ((x + y) % 2 + x * y % 3) % 2)
@@ -5985,6 +6356,7 @@ def qr_code(text):
         for line in ["".join("01"[on] for on in row) for row in grid + [list(c) for c in zip(*grid)]]:
             ugly += sum(len(m[0]) - 2 for m in re.finditer(r"0{5,}|1{5,}", line))
             ugly += 40 * len(re.findall(r"(?=10111010000|00001011101)", line))
+        # about half of the points should be dark
         ugly += abs(sum(map(sum, grid)) * 20 // (n * n) - 10) * 10
         if best is None or ugly < best[0]:
             best = ugly, grid
@@ -6051,6 +6423,7 @@ def scene_wifi(text):
 
 
 # ---------- trains ----------
+# Caltrain, with a free key from 511.org.
 class Trains:
     """The next Caltrains from their station, from 511, the Bay Area's transit service."""
     URL = "https://api.511.org/transit/StopMonitoring?"
@@ -6109,23 +6482,27 @@ class Trains:
 def scene_trains(station, trains):
     """The next three trains."""
     now = time.time()
+    # When each one leaves, and in how many minutes.
     rows = [(t, time.strftime("%I:%M", time.localtime(t["at"])).lstrip("0"), f"{int((t['at'] - now) // 60)}M") for t in trains]
     late = next((t for t in trains if t["late"] >= 3), None)
     notes = [*([f"{late['late']} MIN LATE"] if late else []), f"NEXT: {trains[0]['kind']}", plain(station)[:15]]
 
     def paint(im, d, i, turn):
+        # the timetable: which way, when, and how long
         for n, (t, clock, left) in enumerate(rows):
             y = 2 + n * 9
             d.rounded_rectangle((1, y, 11, y + 8), 1, fill=CORAL if t["north"] else (20, 140, 170))
             write(d, "SF" if t["north"] else "SJ", 3, y + 2, WHITE)
             write(d, clock, 15, y + 2, (255, 170, 150) if t["late"] >= 3 else WHITE)
             write(d, left, 63 - len(left) * 4, y + 2, SUN)
+        # the track
         d.rectangle((0, 50, 63, 54), fill=(90, 90, 110))
         for x in range(-8, 72, 8):
             d.line((x, 51, x + 3, 51), fill=(150, 130, 110))
         d.line((0, 53, 63, 53), fill=(210, 210, 220))
         # it rolls in, waits, and rolls out again
         x = round(-66 + 72 * (1 - (1 - i / 9) ** 2)) if i < 9 else 6 if i < 20 else round(6 + 70 * ((i - 20) / 9) ** 2)
+        # the wire above, and the train with its red nose, stripe and windows
         d.line((0, 30, 63, 30), fill=(90, 100, 150))
         d.line((x + 20, 34, x + 24, 30), fill=(200, 200, 210))
         d.rounded_rectangle((x - 60, 35, x + 52, 50), 3, fill=WHITE)
@@ -6134,6 +6511,7 @@ def scene_trains(station, trains):
         d.polygon([(x + 47, 37), (x + 50, 37), (x + 53, 43), (x + 47, 43)], fill=(40, 40, 70))
         for q in range(-56, 38, 10):
             d.rectangle((x + q, 38, x + q + 6, 43), fill=(120, 190, 230))
+        # while it stands still the door is open
         if 10 <= i < 20:
             d.rectangle((x + 24, 38, x + 30, 49), fill=(50, 40, 60))
             person(d, x + 27, 49, plain(OURS["names"][0]), i=i)
@@ -6145,6 +6523,7 @@ def scene_trains(station, trains):
 
 
 # ---------- backup ----------
+# A backup never holds passwords, keys or the PIN. One that comes back is checked before anything changes.
 def make_backup(cfg):
     """Settings and pictures as one zip in a temporary file. Passwords and keys stay behind."""
     f = tempfile.TemporaryFile(dir=os.path.dirname(CONFIG))
@@ -6185,6 +6564,7 @@ def restore_photos(z):
     here, added, skipped = set(photos()), 0, 0
     for info in z.infolist():
         name = info.filename.removeprefix("photos/")
+        # Only names that the wall gives its own pictures. Nothing else gets out of the zip.
         if not info.filename.startswith("photos/") or not re.fullmatch(r"\d+-[0-9a-f]{8}\.png", name) or name in here:
             continue
         if len(here) >= ROLL or info.file_size > 12_000_000:
@@ -6192,6 +6572,7 @@ def restore_photos(z):
             continue
         try:
             raw = z.read(info)
+            # It has to be a real picture of a sensible size before it is kept.
             with Image.open(io.BytesIO(raw), formats=("PNG",)) as im:
                 if max(im.size) > PHOTO or getattr(im, "n_frames", 1) > FRAMES + 1:
                     raise ValueError
@@ -6199,6 +6580,7 @@ def restore_photos(z):
         except Exception:
             skipped += 1
             continue
+        # Written next to its place first, so a power cut never leaves half a picture.
         tmp = os.path.join(MEDIA, name + ".tmp")
         with open(tmp, "wb") as out:
             out.write(raw)
@@ -6209,6 +6591,7 @@ def restore_photos(z):
 
 
 # ---------- photos and GIFs ----------
+# Uploads are never kept as they came: each is opened, cut square, made small and written anew.
 Image.MAX_IMAGE_PIXELS = 30_000_000
 PHOTO = 96  # kept a little larger than the board, to leave room for the zoom
 
@@ -6234,6 +6617,7 @@ def add_photo(raw, folder=None):
     if count == 1:
         frames, ms = [square(im, PHOTO)], 1000
     else:
+        # At most thirty pictures, spread over the whole GIF, and each up for longer so that it takes as long as before.
         keep = {round(n * count / FRAMES) for n in range(FRAMES)} if count > FRAMES else set(range(count))
         for n in range(count):
             im.seek(n)
@@ -6241,6 +6625,7 @@ def add_photo(raw, folder=None):
             if n in keep:
                 frames.append(square(im, 64))
         ms = max(40, round(ms / len(frames)))
+    # The name starts with the time, so sorting by name is sorting by age.
     name = f"{int(time.time())}-{secrets.token_hex(4)}.png"
     frames[0].save(os.path.join(folder, name), "PNG", save_all=len(frames) > 1, **(
         {"append_images": frames[1:], "duration": ms, "loop": 0} if len(frames) > 1 else {}))
@@ -6460,6 +6845,7 @@ class Pixoo:
             try:
                 code, raw = post_whole(f"http://{self.cfg['pixoo']}{door}", json.dumps(body).encode())
                 reply = json.loads(raw) if code == 200 else {}
+            # Nobody listens at this door, so try the other one. Any other trouble means that the Pixoo is away.
             except urllib.error.URLError as e:
                 self.door = None
                 if not isinstance(e.reason, ConnectionRefusedError):
@@ -6468,6 +6854,7 @@ class Pixoo:
                 continue
             except ValueError:
                 code, reply = "no sense in its answer", {}
+            # The two models have different names for the result. 0 means that it went well.
             result = reply.get("error_code", reply.get("ReturnCode")) if isinstance(reply, dict) else None
             if result != 0:
                 if not self.door and door != self.DOORS[-1]:
@@ -6478,6 +6865,7 @@ class Pixoo:
                 self.since = time.time()
                 LOG.say("pixoo", "connected" + (" (the newer model)" if door == self.DOORS[1] else ""), **self.facts())
             self.door, self.slow, self.heard_at = door, door == self.DOORS[1], time.time()
+            # The newer model numbers its answers. A jump means that it restarted since the last one.
             before, self.number = self.number, figure(reply.get("PacketFlag"))
             if self.slow and before and self.number and not 0 <= self.number - before <= self.JUMP:
                 self.jumped = True
@@ -6718,6 +7106,7 @@ class Finds:
         try:
             dice, added = random.Random(), 0
             topics = list(self.cfg["topics"])
+            # The topics take turns until there are enough, or until it has tried twice for each.
             dice.shuffle(topics)
             for turn in range(self.A_DAY * 2):
                 if added >= self.A_DAY or not topics:
@@ -6725,6 +7114,7 @@ class Finds:
                 topic = topics[turn % len(topics)]
                 choices = [g for g in self.search(topic, dice.randrange(0, 60)) if g.get("id") and g["id"] not in self.book["seen"]]
                 dice.shuffle(choices)
+                # the first one that can be used; what was tried never comes back
                 for g in choices[:3]:
                     self.book["seen"] = (self.book["seen"] + [g["id"]])[-1500:]
                     if self.take(g, topic):
@@ -6781,6 +7171,7 @@ class Finds:
 
 
 # ---------- the board ----------
+# The heart of the program. direct() decides what is up, draw() makes the pictures, and the rest answers the pages.
 class Board:
     """What is on the wall, and why. One lock guards everything, because the web server and all services come in at once."""
     def __init__(self, cfg):
@@ -7140,18 +7531,22 @@ class Board:
         return self.in_turn(dates_today() or [scene for *_, scene in DATES] + [scene for _, scene in FESTIVE])()
 
     def draw_countdown(self):
+        """The countdowns take turns."""
         waiting = self.counting()
         return scene_countdown(*self.in_turn(waiting)) if waiting else scene_message("Add a countdown")
 
     def draw_leave(self):
+        """How long until somebody has to go."""
         alert = self.alert()
         return alert and scene_leave(alert[0]["name"], alert[1], self.weather.now())
 
     def draw_focus(self):
+        """The focus timer, while it runs."""
         phase = focus_phase(self.focus, time.time()) if self.focus else None
         return phase and scene_focus(self.focus["name"], phase, self.focus["rounds"], self.focus["paused"])
 
     def draw_party(self):
+        """The game that is on: a drawing, two truths and a lie, or a poll."""
         g = self.game
         if not g:
             return None
@@ -7168,21 +7563,26 @@ class Board:
         return scene_note(n["text"], n["name"]) if n else scene_message("Leave a love note on the host page")
 
     def draw_hostcode(self):
+        """The QR code of the host page. The page still asks for the PIN."""
         return self.address and scene_scan(self.address[:-1], True)
 
     def draw_wifi(self):
+        """The QR code that joins the Wi-Fi."""
         text = wifi_text(self.cfg)
         return text and scene_wifi(text)
 
     def draw_trains(self):
+        """The next trains, or why there are none."""
         coming = self.trains.next()
         return scene_trains(self.cfg["station"], coming) if coming else scene_message("No trains right now" if self.cfg["transit_key"] else "Add a 511 key for trains")
 
     def draw_cricket(self):
+        """The cricket match that matters most."""
         phase = self.cricket.phase()
         return scene_cricket(self.cricket.match, phase) if phase else scene_message("No cricket today")
 
     def draw_memory(self):
+        """A photo from this week in another year."""
         found = self.memories()
         if not found:
             return scene_message("No photos from this week yet")
@@ -7190,15 +7590,18 @@ class Board:
         return scene_memory(load_photo(name), taken)
 
     def draw_trash(self):
+        """The bins that are due. If none are, the next ones as they will look."""
         return scene_trash(*(self.trash.due() or ("tonight", (self.trash.next() or (0, 0, list(BINS)))[2])))
 
     def draw_package(self):
+        """The packages take turns."""
         parcels = self.parcels()
         return scene_package(*self.in_turn(parcels)) if parcels else scene_message("No packages today")
 
     def draw_morning(self):
         """What to know before going out takes turns with the sunrise, the forecast and the morning animations."""
         step, alert, due = self.step, self.alert(), self.trash.due()
+        # Being on time comes up every other turn, the bins every fourth.
         if alert and step % 2 == 0:
             return scene_leave(alert[0]["name"], alert[1], self.weather.now())
         if due and step % 4 == 2 and self.allowed("trash"):
@@ -7212,6 +7615,7 @@ class Board:
         special = dates_today()
         if special and step % 3 == 2 and self.allowed("dates"):
             return special[0]()
+        # Everything else goes through MORNING in order.
         part, w = MORNING[(step - 1) % len(MORNING)], self.weather.now()
         if part == "sunrise":
             return scene_sunrise(self.birthday())
@@ -7220,18 +7624,23 @@ class Board:
         return part(w)
 
     def draw_match(self):
+        """The football match, whichever part of it this is."""
         m = self.football.match
         return m and scene_match(m, self.football.phase() or "today")
 
     def draw_tennis(self):
+        """The big match, or a few that take turns."""
         shows = self.tennis.shows
         return shows and scene_tennis_score(shows[0] if self.tennis.big() else self.in_turn(shows))
 
     def draw_house(self):
+        """Who is home, who is visiting, and what is playing."""
         music = self.spotify.playing()
+        # the lights in the house take the colour of the cover
         cover = self.spotify.cover or Image.new("RGB", (8, 8), CORAL)
         names = [g["name"] for g in self.home() if g["name"] != self.extra]
         out = self.phones.out()
+        # `out` are the phones that are not on the Wi-Fi
         family = [n for n in self.cfg["family"] if n not in out] if self.cfg["family"] else None
         return scene_house(self.weather.now(), family, names, accent_of(cover) if music else None,
                            self.spotify.track["title"] if music else "", self.extra, self.birthday(), self.caper)
@@ -7246,6 +7655,7 @@ class Board:
                                      + [(f, False, True) for f in self.cfg["house_facts"]] * 2), self.seed)
 
     def draw_photos(self):
+        """A picture from the camera roll."""
         names = photos()
         return names and scene_picture(load_photo(self.pick(names)))
 
@@ -7378,6 +7788,7 @@ class Board:
             elif do == "draw":
                 self.new_game({"kind": "draw", "question": "", "options": []})
             elif do == "end" and g:
+                # a poll shows its result first, and goes away the second time
                 if g["kind"] == "draw" or g["done"]:
                     self.game = None
                 else:
@@ -7392,6 +7803,7 @@ class Board:
                 drawing(self.grid).resize((192, 192), Image.NEAREST).save(out, "PNG")
                 add_photo(out.getvalue())
                 return "Saved to the camera roll."
+            # a new game stops the focus timer, and has the wall for up to an hour
             if do in ("poll", "draw"):
                 self.focus, self.up_until = None, time.time() + 3600
                 self.until, self.extra = 0, None
@@ -7405,10 +7817,12 @@ class Board:
             if not self.cfg["guests"]:
                 raise ValueError("Guest requests are switched off right now.")
             if do == "vote":
+                # The number of the game makes sure that a late vote does not count for the next question.
                 if not g or g["id"] != new.get("id") or g["done"] or g["kind"] == "draw":
                     raise ValueError("That one just finished.")
                 if type(new.get("pick")) is not int or not 0 <= new["pick"] < len(g["options"]):
                     raise ValueError("Pick one of the answers.")
+                # One vote for each phone, and room for 200 of them.
                 if len(g["votes"]) < 200 or who in g["votes"]:
                     g["votes"][who] = new["pick"]
                 self.up_until = now + 3600
@@ -7420,6 +7834,7 @@ class Board:
                     raise ValueError("The drawing board is closed.")
                 if not isinstance(cells, list) or len(cells) > 400:
                     raise ValueError("Slow down a little.")
+                # points that make no sense are skipped
                 for cell in cells:
                     if isinstance(cell, list) and len(cell) == 3 and all(type(v) is int for v in cell) and 0 <= cell[0] < PAINT and 0 <= cell[1] < PAINT and 0 <= cell[2] < len(PAINTS):
                         self.grid[cell[1] * PAINT + cell[0]] = cell[2]
@@ -7431,8 +7846,10 @@ class Board:
                     raise ValueError("Pick an emoji.")
                 if g or self.focus or self.night():
                     raise ValueError("The wall is busy right now. Try again in a bit.")
+                # everybody's emoji from the last minute rain down together
                 self.storm = [q for q in self.storm if now - q[0] < 60][-15:] + [(now, new["emoji"])]
                 self.fresh += 1
+                # one storm at a time, with a pause in between
                 if self.kind != "storm" and not any(q[0] == "storm" for q in self.queue) and now - self.stormed > 25:
                     self.stormed = now
                     self.queue.append(("storm", 15, True))
@@ -7487,6 +7904,7 @@ class Board:
         """Settings from a backup replace the ones here; pictures are added to the ones here."""
         z, settings = read_backup(f)
         with self.lock:
+            # Try the new settings on everything that reads them. If anything fails, the old ones come back.
             before = copy.deepcopy(self.cfg)
             try:
                 self.cfg.update(settings)
@@ -7524,6 +7942,7 @@ class Board:
         """Add a love note, for now or for later, or take one back."""
         with self.lock:
             now, notes = time.time(), self.cfg["notes"]
+            # Take one back, also if it is waiting in line or up right now.
             if "id" in new:
                 self.cfg["notes"] = [n for n in notes if n["id"] != new["id"]]
                 self.queue = [q for q in self.queue if not (q[0] == "note" and q[2]["id"] == new["id"])]
@@ -7533,6 +7952,7 @@ class Board:
                 text, at = str(new.get("text") or "")[:60].strip(), now
                 if not plain(text):
                     raise ValueError("Write something first.")
+                # with a day and a time it waits, and without them it goes up now
                 if new.get("day") or new.get("time"):
                     try:
                         at = time.mktime(time.strptime(f"{new.get('day')} {new.get('time')}", "%Y-%m-%d %H:%M"))
@@ -7540,6 +7960,7 @@ class Board:
                         raise ValueError("Pick both a day and a time, or neither.")
                     if at < now - 60:
                         raise ValueError("That time has already passed.")
+                # a note that was shown stays for twelve hours
                 keep = [n for n in notes if not n["shown"] or now - n["shown"] < 43200]
                 if len(keep) >= 30:
                     raise ValueError("That is a lot of love. Remove one first.")
@@ -7598,6 +8019,7 @@ class Board:
         """Add something to be on time for, say everyone is on their way, or remove it."""
         with self.lock:
             c = self.cfg
+            # Something on the list: everybody has left, or it can go.
             if "id" in new:
                 found = next((p for p in c["leaving"] if p["id"] == new["id"]), None)
                 if not found:
@@ -7609,6 +8031,7 @@ class Board:
                 else:
                     c["leaving"].remove(found)
             else:
+                # Something new. All of it is checked, because a page can send anything.
                 try:
                     day = datetime.date.fromisoformat(str(new.get("day")))
                 except ValueError:
@@ -7622,6 +8045,7 @@ class Board:
                     raise ValueError("Pick how often.")
                 if repeat == "once" and datetime.datetime.combine(day, datetime.time(at // 60, at % 60)) < local_now():
                     raise ValueError("That time has already passed.")
+                # old ones make room
                 old = (today() - datetime.timedelta(1)).isoformat()
                 keep = [p for p in c["leaving"] if p["repeat"] != "once" or p["day"] >= old]
                 if len(keep) >= 20:
@@ -7695,6 +8119,7 @@ class Board:
         """Add a package, say it has come, or take it off the list."""
         with self.lock:
             c = self.cfg
+            # A package on the list: it has come, or it can go.
             if "id" in new:
                 found = next((p for p in c["packages"] if p["id"] == new["id"]), None)
                 if not found:
@@ -7711,6 +8136,7 @@ class Board:
                     raise ValueError("Pick the day it should arrive.")
                 if not -3 <= (day - today()).days <= 366:
                     raise ValueError("Pick a day from today on.")
+                # one that nobody ticked off disappears after two weeks
                 keep = [p for p in c["packages"] if p["here"] or (today() - datetime.date.fromisoformat(p["day"])).days < 14]
                 if len(keep) >= 12:
                     raise ValueError("That is a lot of packages. Remove one first.")
@@ -7803,6 +8229,7 @@ class Board:
 
     def change_settings(self, new):
         """Everything with one value."""
+        # Each value is only taken if it makes sense, and the rest stays as it is.
         c = self.cfg
         if new.get("mode") in ("auto", *SCENES):
             c["mode"], self.until = new["mode"], 0
@@ -7833,6 +8260,7 @@ class Board:
         for k in ("wake", "wake_weekend", "sleep"):
             if k in new and minutes(new[k], None) is not None:
                 c[k] = str(new[k]).strip()
+        # the guests have left
         if new.get("goodbye"):
             self.inside = []
         if new.get("reset_scores"):
@@ -7871,9 +8299,11 @@ class Board:
         with self.lock:
             if not self.cfg["guests"]:
                 raise ValueError("Guest requests are switched off right now.")
+            # three waiting for each phone, and thirty in all
             if sum(g["who"] == who for g in self.pending) >= 3 or len(self.pending) >= 30:
                 raise ValueError("You have a few waiting already. Give the host a nudge!")
             text, image, truths = str(new.get("text") or "")[:60].strip(), None, None
+            # One of three things: two truths and a lie, a message, or a picture.
             if "truths" in new:
                 said = [str(t)[:40].strip() for t in new["truths"]][:3] if isinstance(new["truths"], list) else []
                 if len(said) != 3 or not all(plain(t) for t in said):
@@ -7889,12 +8319,14 @@ class Board:
                     image = base64.b64decode(str(new.get("image")), validate=True)
                 except ValueError:
                     image = b""
+                # Three bytes for every point, and nothing else. There is no file to open, so nothing can hide in one.
                 if len(image) != PHOTO * PHOTO * 3:
                     raise ValueError("That picture did not arrive properly. Try again.")
             g = {"id": secrets.token_hex(6), "who": who, "name": plain(str(new.get("name") or ""))[:10] or "A GUEST",
                  "text": text, "image": image}
             if truths:
                 g["truths"], g["text"] = truths, "Two truths and a lie: " + " / ".join(truths["options"])
+            # it waits for the host, or goes up at once if the host does not want to be asked
             if self.cfg["approve"]:
                 self.pending.append(g)
                 return "Sent! It goes up as soon as the host says yes."
@@ -9787,6 +10219,7 @@ def our_name(host):
 
 def handler(board):
     """The web server's rules for one board."""
+    # `door` counts wrong PINs. `made` keeps the last preview, so that many phones cost no more than one.
     door, moving, made = Door(), threading.Lock(), {"of": None, "gif": b""}
 
     class H(BaseHTTPRequestHandler):
@@ -9813,6 +10246,7 @@ def handler(board):
             self.json({"say": no}, 403)
             return False
 
+        # Only answer to the Pi's own name. That stops other websites from using a visitor's browser to get in.
         def parse_request(self):
             if not super().parse_request():
                 return False
@@ -9823,6 +10257,7 @@ def handler(board):
             return False
 
         def do_GET(self):
+            # The pages themselves are open to everybody on the Wi-Fi. Whatever is private asks for the PIN with self.host().
             path = self.path.split("?")[0]
             if path in ("/", "/g"):
                 self.reply("text/html; charset=utf-8", (HOST if path == "/" else GUEST).encode())
@@ -9901,8 +10336,10 @@ def handler(board):
             if limit is None or (self.path not in ("/photo", "/restore") and self.headers.get("Content-Type") != "application/json"):
                 self.close_connection = True
                 return self.reply("text/plain", b"Not found", 404)
+            # These three are for guests. Everything else needs the PIN.
             if self.path not in ("/guest", "/score", "/play") and not self.host():
                 return
+            # The size is checked before anything is read.
             if not 0 < size <= limit:
                 self.close_connection = True
                 return self.json({"say": "That is too big. Try a smaller one."}, 413)
@@ -9963,6 +10400,7 @@ def handler(board):
                     return self.json({"ok": True, "best": best, "scores": board.cfg["scores"]})
                 else:
                     return self.json({"ok": True, "say": board.ask(new, self.client_address[0])})
+            # A ValueError holds a sentence for whoever pressed the button.
             except ValueError as e:
                 return self.json({"say": str(e)}, 400)
             self.json({"ok": True})
@@ -10015,6 +10453,7 @@ def connect_spotify(cfg):
 def setup():
     """Ask for everything the wall needs. Enter keeps what is there."""
     cfg = load()
+    # The Pixoo: look for it, or type its address.
     if input("Look for your Pixoo? This asks Divoom's website, so set it up in their app first (y/n): ").strip().lower().startswith("y"):
         try:
             found = Pixoo.find()
@@ -10033,6 +10472,7 @@ def setup():
             cfg["pixoo"] = home_ip(new)
         else:
             print("Skipped: that isn't a home network address like 10.0.0.25.")
+    # Keys. Each is optional, and what it is for stays off without it.
     new = input("Spotify Client ID (Enter to keep or skip): ").strip()
     if new:
         cfg["client_id"] = new
@@ -10043,6 +10483,7 @@ def setup():
     new = input("511.org key for Caltrain times (Enter to keep or skip): ").strip()
     if new:
         cfg["transit_key"] = new
+        # Try the key at once, so that a typing mistake shows now.
         trains = Trains(cfg)
         try:
             trains.poll()
@@ -10052,6 +10493,7 @@ def setup():
                 print(f"  The key works, but nothing is leaving {cfg['station']} right now. Stations with trains: {', '.join(trains.stations) or 'none'}")
         except Exception as e:
             print("  Saved, but the test failed:", e if isinstance(e, RuntimeError) else type(e).__name__)
+    # For the guests' QR code. The password stays hidden while it is typed.
     new = input("Wi-Fi name for the guest QR code (Enter to keep or skip): ").strip()
     if new:
         old = cfg["wifi_name"], cfg["wifi_password"]
@@ -10061,6 +10503,7 @@ def setup():
         except ValueError:
             cfg["wifi_name"], cfg["wifi_password"] = old
             print("Skipped: that name and password are too long for a QR code.")
+    # A flight to follow, and where home is.
     new = input(f"Flight number to track, e.g. DL417 (Enter to keep '{cfg['flight']}'): ").strip()
     if new:
         cfg["flight"] = clean_flight(new)
@@ -10070,9 +10513,11 @@ def setup():
             lat, lon = (float(v) for v in new.split(","))
             if not (-90 <= lat <= 90 and -180 <= lon <= 180):
                 raise ValueError
+            # Two decimals are about a kilometre: plenty for the weather, and not somebody's front door.
             cfg["lat"], cfg["lon"] = round(lat, 2), round(lon, 2)
         except ValueError:
             print("Skipped: that needs two numbers with a comma between them.")
+    # The PIN is made once, and kept.
     cfg["pin"] = cfg["pin"] or f"{secrets.randbelow(10 ** 6):06d}"
     print(f"Your host PIN is {cfg['pin']}. Keep it from the guests!")
     save(cfg)

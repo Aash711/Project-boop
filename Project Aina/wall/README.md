@@ -2,6 +2,11 @@
 
 `board.py` is the whole program: it draws the pictures, sends them to the Pixoo, and runs the web pages for the host and guests. It needs Python 3 and Pillow, nothing else.
 
+| ![The living house](../docs/images/house.gif) | ![An album cover](../docs/images/music.gif) | ![The dog](../docs/images/dog.gif) | ![The dragon](../docs/images/dragon.gif) |
+|---|---|---|---|
+
+[Every scene](../docs/SCENES.md) · [How it works](../docs/HOW-IT-WORKS.md) · [The full guide](../GUIDE.md)
+
 ## Commands
 
 | Command | What it does |
@@ -17,6 +22,10 @@
 | `http://<pi address>:8080` | The host. Needs the PIN. |
 | `http://<pi address>:8080/g` | Guests. No PIN. |
 | `http://<pi address>:8080/qr` | Printable QR cards |
+
+| ![Host page, plans](../docs/images/page-plans.png) | ![Host page, photos](../docs/images/page-photos.png) | ![Host page, setup](../docs/images/page-setup.png) | ![The guests' mini game](../docs/images/page-guest-game.png) |
+|:---:|:---:|:---:|:---:|
+| Plans: leaving, focus, packages | Photos and daily GIFs | Setup: times and brightness | Guests: beat the high score |
 
 ## Add your names, birthdays and anniversaries
 

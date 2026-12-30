@@ -2,14 +2,37 @@
 
 This makes the wall show up in the Google Home app. It uses Matter, the shared smart home standard, so it talks to your Google speaker or display directly over your home Wi-Fi.
 
+| ![Good night](../docs/images/goodnight.gif) | ![The living house](../docs/images/house-party.gif) |
+|:---:|:---:|
+| "Turn on Wall bedtime" | "Turn on Wall living house" |
+
 | In Google Home | What it does |
 |---|---|
 | **Party wall** | On, off and brightness, like a light |
 | **Wall bedtime** | Dark until the next morning |
-| **Wall living house** | Shows the pixel house |
+| **Wall living house** | Shows the pixel house: who's home, your guests, and the real weather |
 | **Wall guest code** | The guest page's QR code, until you turn it off |
 | **Wall host code** | The host page's QR code, for a minute. The page still asks for the PIN. |
 | **Wall Wi-Fi code** | A code to join your Wi-Fi, for a minute |
+
+## What you can say
+
+Start with "Hey Google":
+
+| Say | What happens |
+|---|---|
+| "turn on **Party wall**" | The wall comes on |
+| "turn off **Party wall**" | Dark, until you turn it on again |
+| "set **Party wall** to 50%" | Changes the brightness |
+| "turn on **Wall bedtime**" | Good night. Dark until the next morning. |
+| "turn off **Wall bedtime**" | Wakes it up again |
+| "turn on **Wall living house**" | Keeps the pixel house up. It shows who's home, your guests and the real weather, and dances when music plays. |
+| "turn off **Wall living house**" | Back to the usual mix |
+| "turn on **Wall guest code**" | The guest page's QR code, until you turn it off |
+| "turn on **Wall host code**" | The host page's QR code, for a minute |
+| "turn on **Wall Wi-Fi code**" | A code to join your Wi-Fi, for a minute. Save the Wi-Fi in setup first. |
+
+If you rename something in the Google Home app, say your own name for it.
 
 ## Install
 

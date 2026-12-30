@@ -1,5 +1,7 @@
 # The whole guide
 
+[← Back to the overview](README.md)
+
 What we built, how it works and how to build it yourself. Swap in your own names, dates and addresses as you go. Anything in `<angle brackets>` is yours to fill in.
 
 1. [How it fits together](#1-how-it-fits-together)
@@ -29,12 +31,12 @@ flowchart LR
     wall --> pixoo["Pixoo 64"]
 ```
 
-- **The Pi does the thinking.** `board.py` picks what to show, draws it as 30 small pictures, and sends them to the Pixoo over Wi-Fi.
-- **The Pixoo is only the screen.** It plays the 30 pictures as a loop.
+- **The Pi does the thinking.** `board.py` picks what to show, draws it as 30 small pictures, and sends them to the Pixoo over Wi-Fi. The newer Pixoo 64 II is slower, so it gets the best three or four.
+- **The Pixoo is only the screen.** It plays what it gets as a loop.
 - **Phones use web pages from the Pi.** There's no app to install.
 - **It stays at home.** The Pi goes out to fetch weather, music and scores, but nothing from the internet needs to come in.
 
-**How it picks what to show.** Every second it checks what matters most, roughly in this order: turned off or asleep, time to leave, the focus timer, something a guest sent, a live match, the morning routine, a new song, a plane overhead. Otherwise it draws from a shuffled mix, so nothing repeats back to back.
+**How it picks what to show.** Every second it checks what matters most, roughly in this order: turned off or asleep, time to leave, the focus timer, something a guest sent, a live match, the morning routine, a new song, a plane overhead. Otherwise it draws from a shuffled mix, so nothing repeats back to back. [How it works](docs/HOW-IT-WORKS.md) has the details, with diagrams.
 
 **New Year's Eve.** The wall stays up past its bedtime. It counts down from a quarter to twelve, sets off fireworks at midnight and goes dark at half past. Good night still sends it to bed at once.
 
@@ -85,6 +87,8 @@ You also need a computer with an SD card reader, and 2.4 GHz Wi-Fi. The Zero W c
    ```
 5. Open `http://<pi address>:8080` on your phone and enter the PIN. You'll see a live preview, even without a Pixoo.
 
+   <img src="docs/images/page-host.png" width="260" alt="The host page with a live preview of the wall">
+
 ## 5. Add your birthdays and anniversaries
 
 **For special days with their own scene,** use the private file:
@@ -102,6 +106,10 @@ You also need a computer with an SD card reader, and 2.4 GHz Wi-Fi. The Zero W c
 [wall/README.md](wall/README.md) explains every setting.
 
 **For friends' birthdays and countdowns,** use the host page. No file needed.
+
+| ![A birthday cake](docs/images/birthday.gif) | ![Days until a trip](docs/images/countdown.gif) | ![The living house](docs/images/house.gif) |
+|:---:|:---:|:---:|
+| A family birthday | A countdown | Who's home |
 
 **Who's home (optional).** Each person opens the host page on their own phone and taps **This is my phone** under **Setup**. The living house then shows who is in. The Pi only checks if that phone is on the Wi-Fi, once a minute, and keeps no history. Someone shows as out after about 20 minutes. Ask everyone first: guests can see the wall too.
 
@@ -139,6 +147,10 @@ Weather, planes and scores need no key.
 
 ## 7. Bring in your guests
 
+| ![A printable QR card](docs/images/page-card.png) | ![The guest page](docs/images/page-guest.png) | ![A message on the wall](docs/images/message.gif) |
+|:---:|:---:|:---:|
+| They scan a card | They send something | It's on the wall |
+
 1. Guests join your Wi-Fi. The wall can show a code for that.
 2. They scan the guest code, from the wall or a card printed from `http://<pi address>:8080/qr`.
 3. They can send a message or drawing, vote, play the mini game or throw emoji.
@@ -146,7 +158,24 @@ Weather, planes and scores need no key.
 
 ## 8. Add it to Google Home
 
-Follow [google-home/README.md](google-home/README.md). You get on, off, brightness, bedtime and the three QR codes, by tap or by voice.
+Follow [google-home/README.md](google-home/README.md). You get on, off, brightness, bedtime, the living house and the three QR codes, by tap or by voice.
+
+Start with "Hey Google":
+
+| Say | What happens |
+|---|---|
+| "turn on **Party wall**" | The wall comes on |
+| "turn off **Party wall**" | Dark, until you turn it on again |
+| "set **Party wall** to 50%" | Changes the brightness |
+| "turn on **Wall bedtime**" | Good night. Dark until the next morning. |
+| "turn off **Wall bedtime**" | Wakes it up again |
+| "turn on **Wall living house**" | Keeps the pixel house up. It shows who's home, your guests and the real weather, and dances when music plays. |
+| "turn off **Wall living house**" | Back to the usual mix |
+| "turn on **Wall guest code**" | The guest page's QR code, until you turn it off |
+| "turn on **Wall host code**" | The host page's QR code, for a minute |
+| "turn on **Wall Wi-Fi code**" | A code to join your Wi-Fi, for a minute. Save the Wi-Fi in setup first. |
+
+If you rename something in the Google Home app, say your own name for it.
 
 **If it says "IPv6 is switched off",** run this on the Pi, then run the installer again. Google Home needs IPv6, and some Pi setups leave it off.
 
