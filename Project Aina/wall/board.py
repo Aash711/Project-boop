@@ -374,6 +374,30 @@ def stars(d, i, below):
         d.point((x, y), fill=mix((30, 34, 80), (255, 250, 225), glow))
 
 
+def lines_of(text, most, width=15):
+    """All of the text in up to `most` lines that stay still. Extras like (feat. X) go first if it is too long."""
+    def fold(t):
+        out = [""]
+        for w in plain(t).split():
+            while len(w) > width:  # a very long word breaks where the line ends
+                if out[-1]:
+                    out.append("")
+                out[-1], w = w[:width], w[width:]
+                out.append("")
+            if len(out[-1]) + len(w) + bool(out[-1]) > width:
+                out.append("")
+            out[-1] = (out[-1] + " " + w).strip()
+        return [x for x in out if x]
+    short = re.sub(r"\s*[(\[].*?[)\]]|\s+-\s.*$", "", text).strip()
+    whole = fold(text)
+    if len(whole) > most and fold(short):
+        whole = fold(short)
+    if len(whole) > most:
+        whole = whole[:most]
+        whole[-1] = whole[-1][:width - 2].rstrip() + ".."
+    return whole
+
+
 def scene_art(sp):
     t = sp.track
     if not t:
@@ -385,47 +409,43 @@ def scene_art(sp):
     cover = sp.cover or Image.new("RGB", (64, 64), (90, 60, 140))
     back = ImageEnhance.Brightness(cover.filter(ImageFilter.GaussianBlur(9))).enhance(.42)
     accent = accent_of(cover)
-    small = cover.resize((36, 36), Image.LANCZOS)
-    label = cover.resize((13, 13), Image.LANCZOS)
-    hole = Image.new("L", (13, 13))
-    ImageDraw.Draw(hole).ellipse((0, 0, 12, 12), fill=255)
-    lines = []
-    for text, y, ink in ((t["title"], 45, WHITE), (t["artist"], 52, mix(accent, WHITE, .35))):
-        text, room = plain(text), FRAMES * 3 // 4 - 2  # longest text that scrolls in one loop
-        if len(text) > room:
-            text = text[:room + 1].rsplit(" ", 1)[0][:room]
-        lines.append((text, y, ink))
+    title = lines_of(t["title"], 4)
+    artist = lines_of(t["artist"], max(1, min(2, 5 - len(title))))
+    top = 58 - 6 * (len(title) + len(artist))  # the more words, the smaller the record
+    size = min(38, top - 4)
+    small = cover.resize((size, size), Image.LANCZOS)
     at = t["at"] + (time.time() - t["seen"] if t["playing"] else 0)
-    done = min(1, at / t["length"]) if t["length"] else 0
+    done = min(1, max(0, at / t["length"])) if t["length"] else 0
+    radius = size // 2
+    cx, cy = 62 - radius, 2 + radius
     out = []
     for i in range(FRAMES if t["playing"] else 1):
         im = back.copy()
         d = ImageDraw.Draw(im)
-        turn = TURN * i / FRAMES
-        cx, cy = 42, 21
-        d.ellipse((cx - 20, cy - 20, cx + 20, cy + 20), fill=(20, 19, 24), outline=(74, 70, 84))
-        for radius in (18, 15, 12, 9):
-            box = (cx - radius, cy - radius, cx + radius, cy + radius)
+        # The record looks the same after half a turn, so a loop of only four pictures still spins evenly.
+        half = 180 * i / FRAMES
+        d.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), fill=(20, 19, 24), outline=(74, 70, 84))
+        for ring in range(radius - 2, 6, -3):
+            box = (cx - ring, cy - ring, cx + ring, cy + ring)
             d.ellipse(box, outline=(46, 43, 54))
-            for half in (0, 180):  # light catching the grooves
-                a = math.degrees(turn) + half + radius * 2
-                d.arc(box, a, a + 44, fill=mix((46, 43, 54), mix(accent, WHITE, .4), .85))
-        im.paste(label.rotate(-math.degrees(turn), Image.BICUBIC), (cx - 6, cy - 6), hole)
-        d.rectangle((cx, cy, cx, cy), fill=(0, 0, 0))
-        im.paste(small, (1, 3))
-        d.line((37, 4, 37, 39), fill=(6, 6, 8))
-        d.line((2, 39, 37, 39), fill=(6, 6, 8))
-        for text, y, ink in lines:
-            if len(text) > 16:
-                for x in (2 - i * 3, 2 - i * 3 + FRAMES * 3):
-                    write(d, text, x, y, ink)
-            else:
-                centre(d, text, y, ink)
+            for side in (0, 180):  # light catching the grooves
+                a = half + side
+                d.arc(box, a, a + 40, fill=mix((46, 43, 54), mix(accent, WHITE, .4), .85))
+        d.ellipse((cx - 5, cy - 5, cx + 5, cy + 5), fill=accent)
+        for side in (0, 180):
+            a = math.radians(half + side)
+            x, y = round(cx + 3 * math.cos(a)), round(cy + 3 * math.sin(a))
+            d.rectangle((x - 1, y - 1, x, y), fill=mix(accent, WHITE, .75))
+        d.point((cx, cy), fill=(0, 0, 0))
+        im.paste(small, (2, 2))
+        d.line((2 + size, 3, 2 + size, 2 + size), fill=(6, 6, 8))
+        d.line((3, 2 + size, 2 + size, 2 + size), fill=(6, 6, 8))
+        for n, text in enumerate(title + artist):
+            centre(d, text, top + 6 * n, WHITE if n < len(title) else mix(accent, WHITE, .35))
         d.rectangle((2, 60, 61, 61), fill=mix(back.getpixel((32, 60)), WHITE, .18))
         x = 2 + round(59 * done)
         d.rectangle((2, 60, x, 61), fill=accent)
-        pulse = .5 + .5 * math.cos(turn * 2)
-        d.rectangle((max(2, x - 1), 59, min(61, x + 1), 62), fill=mix(accent, WHITE, .4 + .6 * pulse))
+        d.rectangle((max(2, x - 1), 59, min(61, x + 1), 62), fill=mix(accent, WHITE, .8))
         out.append(im)
     return out
 
@@ -5593,9 +5613,9 @@ class Pixoo:
     # The newer one needs about 1.5 seconds for each picture, shows an hourglass until a loop is complete, and
     # restarts itself when it is rushed. So it gets stills, with a rest after each; short loops only if the host asks.
     # Every restart makes the wall more careful for the next two hours: longer rests and less light, as light is power.
-    LOOP, NEXT, CAREFUL = 8, 20, 7200
+    LOOP, NEXT, CAREFUL, LISTEN = 4, 20, 7200, 5
     REST, EVERY, LIGHT = (4, 8, 15, 30), (15, 20, 30, 60), (0.45, 0.30, 0.22, 0.16)
-    MOVING = ("house", "trippy", "fun", "dates", "photos")
+    MOVING = ("house", "trippy", "fun", "dates", "photos", "art")
     MOMENTS = (1 / 2, 5 / 6, 1 / 6)  # the best moment of a scene is usually halfway
 
     def __init__(self, cfg):
@@ -5603,6 +5623,7 @@ class Pixoo:
         self.lit, self.level, self.looked_at, self.door = None, None, 0, None
         self.slow, self.turn = False, 0
         self.falls, self.since, self.sent_count, self.was = [], None, 0, ""
+        self.heard_at, self.channel, self.put_back = 0, None, 0
 
     @property
     def care(self):
@@ -5668,9 +5689,24 @@ class Pixoo:
             if not self.door:
                 self.since = time.time()
                 print("pixoo: connected" + (" (the newer model)" if door == self.DOORS[1] else ""), flush=True)
-            self.door, self.slow = door, door == self.DOORS[1]
-            return
+            self.door, self.slow, self.heard_at = door, door == self.DOORS[1], time.time()
+            return reply
         raise refused or RuntimeError("Nothing there answers like a Pixoo")
+
+    def listen(self):
+        """A quick restart between two pictures would go unseen, so say hello every few seconds. Raises if nobody is there."""
+        if not self.slow or not self.door or time.time() - self.heard_at < self.LISTEN:
+            return
+        try:
+            channel = self.ask(Command="Channel/GetIndex").get("SelectIndex")
+        except Refused:
+            self.heard_at = time.time()
+            return
+        if self.channel is None:
+            self.channel = channel
+        elif channel != self.channel and self.lit and time.time() - self.put_back > 60:
+            print(f"pixoo: went back to its own face {time.time() - self.sent_at:.0f}s after {self.was or 'nothing'}", flush=True)
+            self.put_back, self.scene, self.sent, self.channel = time.time(), None, None, None
 
     def light(self, on, level):
         """Screen on or off, and how bright. Only sent when it changes."""
@@ -5683,6 +5719,7 @@ class Pixoo:
 
     def upload(self, frames, ms=None):
         ms = ms or getattr(frames, "ms", STEP_MS)
+        self.channel = None  # look again once this is up
         # Without a reset, the Pixoo stops responding after about 300 images.
         self.command(Command="Draw/ResetHttpGifId")
         for n, im in enumerate(frames):  # never stop halfway: that leaves the Pixoo loading for ever
@@ -5701,16 +5738,17 @@ class Pixoo:
             if fresh and raw == self.sent and age < 900:
                 self.scene = scene
                 return False
-            if not (fresh or (raw != self.sent and age >= 240) or age >= 900):
+            if not (fresh or (raw != self.sent and age >= (120 if scene[0] == "art" else 240)) or age >= 900):
                 return False
-            step = -(-len(frames) // self.LOOP)
-            self.upload(self.dim(list(frames[::step]), scene[0]), getattr(frames, "ms", STEP_MS) * step)
+            count = min(self.LOOP, len(frames))
+            some = [frames[n * len(frames) // count] for n in range(count)]
+            self.upload(self.dim(some, scene[0]), round(getattr(frames, "ms", STEP_MS) * len(frames) / count))
         else:
             turn = 0 if fresh else self.turn + 1
             at = 1 if scene[0] == "spin" else self.MOMENTS[turn % len(self.MOMENTS)]  # a wheel has to end on the winner
             still = frames[min(len(frames) - 1, int(len(frames) * at))]
             raw = hashlib.sha256(still.tobytes()).digest()
-            pause, same = max(self.NEXT, 2 * self.REST[self.care]), raw == self.sent
+            pause, same = max(10 if scene[0] == "art" else self.NEXT, 2 * self.REST[self.care]), raw == self.sent
             if fresh and same and age < 180:  # it is up already
                 self.scene, self.turn = scene, 0
                 return False
@@ -6858,6 +6896,7 @@ class Board:
                 if misses and self.pixoo.slow:
                     time.sleep(10)  # it has probably just restarted, and is still waking up
                 misses = 0
+                self.pixoo.listen()
                 if scene[0] == "off":
                     self.pixoo.error, wait = "", 2
                     time.sleep(wait)
@@ -7076,7 +7115,7 @@ details{background:#fff4e0;border-radius:22px;margin:12px 0;padding:0 18px}detai
 <div id=app hidden><h1>On the wall now</h1><p id=now role=status></p><img id=im alt="Live board view"><div class=row id=top><button id=skip>Next scene</button><button class=q id=pow1>Turn off</button></div>
 <p id=stay hidden><span id=stayt></span> <button id=back>Back to the mix</button></p>
 <section class=c id=ask hidden><h2>Guests are asking</h2><div id=pend></div></section>
-<div class=pane id=p-scenes><section><h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button><label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label><div id=lp hidden><label class=s><input type=checkbox id=loops>Moving scenes</label><p class=n>Some scenes move, after an hourglass of about 12 seconds. Off is steadier.</p></div></section>
+<div class=pane id=p-scenes><section><h2>What should be up?</h2><button id=auto class=big>Auto mix<small>A bit of everything you switch on below</small></button><label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label><div id=lp hidden><label class=s><input type=checkbox id=loops>Moving scenes</label><p class=n>Some scenes move, after an hourglass of about 6 seconds. Off is steadier.</p></div></section>
 <p class=n>Tap <b>Show</b> to keep one scene up. The switch decides if it joins the auto mix.</p><div id=groups></div></div>
 <div class=pane id=p-party hidden><details open><summary>QR codes for guests</summary><p>Tap one to make it bigger or print it.</p><div class=codes><a href="/qr#guest"><img src="/qr/guest.png" alt="Guest page QR code">Guest</a><a href="/qr#host"><img src="/qr/host.png" alt="Host page QR code">Host</a></div><div class=row style="margin-top:14px"><button id=scanb>Show guest code on the wall</button><button id=wfb>Show Wi-Fi code on the wall</button><a class=file id=wfc href="/qr#both">Guest + Wi-Fi card</a></div><p id=wfm role=status style="margin:12px 0 0"></p></details>
 <details><summary>Vote or draw together</summary><p id=gs role=status></p><div class=row id=gb style="margin-bottom:12px"><button id=ge></button><button class=q id=gc>Clear drawing</button><button class=q id=gk>Keep drawing</button></div>

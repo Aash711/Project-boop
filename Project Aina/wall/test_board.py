@@ -496,6 +496,29 @@ class T(unittest.TestCase):
             b.change({"mode":"match"})
             for _ in range(600): b.direct(); p.show(b.frames(),b.scene()); now[0]+=1
         s.assertEqual(b.view(),"match"); s.assertLessEqual(n.count("Draw/SendHttpGif"),600//20+2)
+    def test_record(s):
+        """The whole title stays still on the screen, and the record and the bar move."""
+        from types import SimpleNamespace as N
+        s.assertEqual(B.lines_of("Yellow",4),["YELLOW"]); s.assertEqual(B.lines_of("Song (feat. Somebody With A Really Long Name And Friends)",2),["SONG"])
+        for text in ("Everybody Wants To Rule The World","Supercalifragilisticexpialidocious","(","a "*200,"I Bet You Look Good On The Dancefloor While The Lights Go Down"):
+            s.assertTrue(all(0<len(l)<=15 for l in B.lines_of(text,4))); s.assertLessEqual(len(B.lines_of(text,4)),4)
+        s.assertEqual("".join(B.lines_of("Everybody Wants To Rule The World",4)).replace(" ",""),"EVERYBODYWANTSTORULETHEWORLD")
+        def art(at,title="Everybody Wants To Rule The World",playing=True): return B.scene_art(N(track=dict(title=title,artist="Tears For Fears",at=at,length=200,seen=time.time(),playing=playing),cover=Image.new("RGB",(64,64),(200,60,60))))
+        f=art(50); s.assertEqual(len(f),B.FRAMES); s.assertEqual(len({x.crop((0,34,64,64)).tobytes() for x in f}),1); s.assertGreater(len({x.crop((32,0,64,32)).tobytes() for x in f}),20)
+        s.assertNotEqual(f[0].crop((0,59,64,63)).tobytes(),art(120)[0].crop((0,59,64,63)).tobytes()); s.assertEqual(len(art(50,playing=False)),1)
+        for title in ("","!","\u6f22\u5b57","a "*200): art(0,title); art(999,title)
+    def test_listen(s):
+        """A restart between two pictures is noticed."""
+        x=B.Pixoo({"animate":True,"loops":True,"pixoo":"h"}); now=[1e9]; x.slow,x.door,x.lit,x.level=True,x.DOORS[1],True,50; got=[]; index=[4]
+        def post(u,b): got.append(json.loads(b)["Command"]); return 200,json.dumps({"ReturnCode":0,"SelectIndex":index[0]}).encode()
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(B,"post_whole",post),mock.patch("builtins.print") as said:
+            for _ in range(20): x.listen(); now[0]+=1
+            s.assertEqual(got,["Channel/GetIndex"]*4); x.scene=x.sent="a"; index[0]=0; now[0]+=5; x.listen(); s.assertIsNone(x.scene); s.assertIn("own face",said.call_args[0][0])
+            now[0]+=5; x.listen(); index[0]=4; x.scene="b"; now[0]+=5; x.listen(); s.assertEqual(x.scene,"b")  # at most once a minute
+            with mock.patch.object(B,"post_whole",side_effect=urllib.error.URLError(ConnectionRefusedError())):
+                now[0]+=5
+                with s.assertRaises(urllib.error.URLError): x.listen()
+            x.door,x.slow="/post",False; n=len(got); now[0]+=60; x.listen(); s.assertEqual(len(got),n)
     def test_power_cut(s):
         import tempfile
         with tempfile.TemporaryDirectory() as d,mock.patch.object(B,"CONFIG",d+"/config.json"),mock.patch("builtins.print"):
@@ -651,7 +674,7 @@ class P(unittest.TestCase):
         got.clear(); same=[c[3]]*30; now[0]+=20; s.assertTrue(x.show(same,("qr",)))
         for _ in range(90): now[0]+=1; s.assertFalse(x.show(same,("qr",)))
         x.show(c,("spin",1)); s.assertEqual(sent()[-1][2],29); got.clear(); now[0]+=20
-        x.cfg["loops"]=True; s.assertEqual((x.stay("house"),x.stay("clock")),(60,15)); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(8,400)]*8)
+        x.cfg["loops"]=True; s.assertEqual((x.stay("house"),x.stay("clock")),(60,15)); s.assertTrue(x.show(c,("house",1))); s.assertEqual([k[:2] for k in sent()],[(4,750)]*4)
         for _ in range(200): now[0]+=1; s.assertFalse(x.show(c[1:],("house",1)))
         code[0]=1; got.clear()
         with mock.patch.object(B.time,"sleep") as nap,s.assertRaises(RuntimeError): x.show(c,("sky",))
