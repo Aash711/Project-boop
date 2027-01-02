@@ -91,16 +91,16 @@ If this ever closes a-Shell, start Pit Wall again. It notices, and goes back to 
 
 a-Shell isn't allowed to use the microphone, so Siri does the listening. Build this once in the **Shortcuts** app:
 
-1. Tap **+** and name the shortcut **Pit Wall**.
+1. Tap **+** and name the shortcut **Race Engineer**.
 2. Add **Dictate Text**.
 3. Add **URL Encode**. It should use the dictated text.
-4. Add **Get Contents of URL**. Type the address below, then add the **URL Encoded Text** variable right after it.
+4. Add **Get Contents of URL**. Clear the field, type the address below as plain text, then add the **URL Encoded Text** variable right after the `=`.
    ```
    http://127.0.0.1:8080/talk?text=
    ```
 5. Add **Speak Text**. It should use the contents of the URL.
 
-Say "Hey Siri, Pit Wall", then ask. Avoid the words "radio" and "play" in the name, because Siri may start Apple Music instead. Keep Pit Wall on the screen. [What you can say](docs/ENGINEER.md)
+Say "Hey Siri, **run** Race Engineer", wait for the microphone, then ask. The name matters: "Race radio" started Apple Music, and "Pit Wall" was heard as "Pitbull". Keep Pit Wall on the screen. [What you can say](docs/ENGINEER.md)
 
 ## 7. Use your wheel or controller
 
@@ -133,7 +133,8 @@ Your laps and settings are in the `pitwall_data` folder beside the app, and upda
 | **Format is not supported** | Set UDP Format to 2026. |
 | **Could not start** | Another copy is running. Swipe a-Shell closed and open it again. |
 | **Command not found** | Type one line at a time. a-Shell may not understand `;` between commands. |
-| **Siri plays music** | Rename the shortcut to **Pit Wall**. Names with "radio" or "play" in them can start Apple Music. |
+| **Siri plays music or searches the web** | Name the shortcut **Race Engineer** and say "run" before it. |
+| **"Couldn't convert from Rich Text to URL"** | The address field holds only a variable. Delete that step and add it again, with the address typed as plain text before the variable. |
 | **No voice** | Tap **Start the radio**, check the volume, then try **Radio check** in Setup. |
 | **"Some packets look different"** | The game's data may have changed in an update. Tap **Show report** in Setup and keep the text. It shows which packets to look at. |
 
@@ -145,7 +146,7 @@ Your laps and settings are in the `pitwall_data` folder beside the app, and upda
 |---|---|
 | Receiving data from a PlayStation 5 on an iPad | Worked with version 0.2 |
 | Corner analysis, answers and wheel buttons | Tested with simulated races only |
-| Opening full screen inside a-Shell | Written from a-Shell's source code, not yet confirmed on an iPad |
+| Opening full screen inside a-Shell | Works on an iPad (A16), with a-Shell's own bar along the top |
 | Natural voices | Tested against a stand-in for Apple's speech engine only |
 | The Siri shortcut | The web address is tested. The shortcut itself isn't. |
 | Xbox and PC | Should work the same way. Not tried. |
