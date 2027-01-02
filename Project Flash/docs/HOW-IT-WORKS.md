@@ -92,7 +92,7 @@ It averages each corner over your last four clean laps against your quickest run
 
 ## Talking through Siri
 
-The shortcut turns your words into text and sends them to `/talk`. Pit Wall speaks the answer and holds its reply back until it should have finished. Only then does the shortcut start listening again, so Siri doesn't hear the engineer and answer it.
+The shortcut turns your words into text and sends them to `/talk`. Pit Wall replies at once, because Siri gives up on slow shortcuts. The page then speaks the answer about a second later, when Siri has let go of the speaker.
 
 ## The voice
 

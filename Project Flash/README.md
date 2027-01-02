@@ -30,7 +30,7 @@ Gaps, tyre wear, fuel, battery, the pit window, flags, safety cars, penalties, d
 
 ### You can talk to it
 
-Use Siri, spare buttons on your wheel or controller, or the box on the screen.
+One button on your wheel or controller runs a whole conversation: where am I losing, why, what else? You can also use Siri or the box on the screen.
 
 > **You:** Where am I losing time?
 > **Engineer:** Corner 4, the slow left one. It costs about 3 tenths a lap. You braked 20 m early. Move your braking point about 10 m later next lap.

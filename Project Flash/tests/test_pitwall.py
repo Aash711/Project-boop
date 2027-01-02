@@ -116,6 +116,17 @@ class Race(unittest.TestCase):
         press(1 << 20 | 1)                              # still held: must not ask twice
         press(0)
         self.assertEqual(e.msgId, before + 1)
+        heard = [e.messages[-1]["heard"]]
+        for _ in range(3):                              # the same button carries the conversation on
+            press(1 << 20)
+            press(0)
+            heard.append(e.messages[-1]["heard"])
+        self.assertEqual(heard, ["where am i losing time", "why", "what else", "why"])
+        self.assertNotIn("didn't get", e.lastSaid)
+        e.pressedAt -= 31                               # after a pause it starts again
+        press(1 << 20)
+        press(0)
+        self.assertEqual(e.messages[-1]["heard"], "where am i losing time")
         press(1 << 25)
         self.assertEqual(e.level, "quiet")
         press(0)
@@ -161,21 +172,17 @@ class Safety(unittest.TestCase):
         self.assertEqual(app.real.total, sent)
         self.assertEqual(app.real.sizes, {})
 
-    def test_siri_waits_for_the_answer(self):
+    def test_siri_gets_a_quick_reply(self):
         app = P.App(tempfile.mkdtemp())
         web = P.Web(("127.0.0.1", 0), P.make_handler(app))
         threading.Thread(target=web.serve_forever, daemon=True).start()
         base = "http://127.0.0.1:%d/talk?text=" % web.server_port
         start = time.time()
-        text = urllib.request.urlopen(base + "radio%20check").read().decode()
-        took = time.time() - start
-        self.assertEqual(text, "Loud and clear.")
-        self.assertGreater(took, 2)                     # long enough to say it
+        self.assertEqual(urllib.request.urlopen(base + "radio%20check").read(), b"Loud and clear.")
+        self.assertEqual(urllib.request.urlopen(base).read(), b"")
+        self.assertLess(time.time() - start, 1)
         last = app.engine.view()["messages"][-1]
         self.assertTrue(last["say"] and last["radio"])  # the page speaks it
-        start = time.time()
-        self.assertEqual(urllib.request.urlopen(base).read(), b"")
-        self.assertLess(time.time() - start, 1)         # silence: listen again at once
         web.shutdown()
         web.server_close()
 

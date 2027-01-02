@@ -21,7 +21,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.2"
+VERSION = "1.3"
 UDP_PORT = 20777
 WEB_PORT = 8080
 STEP = 5                       # metres between points on a stored lap
@@ -39,7 +39,7 @@ TRACKS = {0: "Melbourne", 2: "Shanghai", 3: "Sakhir", 4: "Catalunya", 5: "Monaco
           26: "Zandvoort", 27: "Imola", 29: "Jeddah", 30: "Miami", 31: "Las Vegas", 32: "Losail",
           39: "Silverstone (reverse)", 40: "Austria (reverse)", 41: "Zandvoort (reverse)",
           42: "Madrid"}
-BUTTONS = [("Where am I losing?", "where am i losing time"), ("Gaps", "gaps"), ("Tyres", "tyres"),
+BUTTONS = [("Engineer: press again for more", "engineer"), ("Gaps", "gaps"), ("Tyres", "tyres"),
            ("Strategy", "strategy"), ("Say again", "say again"), ("Quiet / coach me", "toggle")]
 WORDS = {w: str(i) for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split())}
 TYRES = {16: "Soft", 17: "Medium", 18: "Hard", 7: "Intermediate", 8: "Wet"}
@@ -99,11 +99,6 @@ def spoken(text):
     text = re.sub(r"(\d) m\b", r"\1 metres", text)
     text = re.sub(r"\b1 metres\b", "1 metre", text)
     return re.sub(r"\bP(\d)", r"P \1", text)
-
-
-def talk_seconds(text):
-    """Roughly how long it takes to say something, with a moment to spare."""
-    return min(40, 1.5 + len(text) / 14.0)
 
 
 def you(title):
@@ -474,6 +469,7 @@ class Engine:
         self.messages, self.queue, self.msgId, self.cool = deque(maxlen=40), [], 0, {}
         self.store = None
         self.topic, self.planAt, self.lastSaid, self.buttons = None, 0, "", 0
+        self.pressed, self.pressedAt = 0, -99.0
         self.uid = None
         self.new_session(None)
 
@@ -627,7 +623,9 @@ class Engine:
                 bit = 1 << (20 + k)                     # UDP Action 1, 2, 3...
                 if now & bit and not self.buttons & bit:
                     words = BUTTONS[k][1]
-                    if words == "toggle":
+                    if words == "engineer":
+                        words = self.next_question()
+                    elif words == "toggle":
                         words = "be quiet" if self.level == "coach" else "coach me"
                     self.talk(words)
             self.buttons = now
@@ -964,6 +962,16 @@ class Engine:
             self.lastSaid = text
             self.tell(text, kind="answer", force=True, heard=heard, radio=radio)
             return text
+
+    def next_question(self):
+        """One wheel button holds a whole conversation: where, why, what else, why..."""
+        now = self.now()
+        self.pressed = self.pressed + 1 if now - self.pressedAt < 30 else 0
+        self.pressedAt = now
+        if self.pressed == 0 or self.topic is None:
+            self.pressed = 0
+            return "where am i losing time"
+        return "why" if self.pressed % 2 else "what else"
 
     def corner_rows(self):
         """Your latest clean lap against your quickest run through each corner."""
@@ -1721,10 +1729,8 @@ def make_handler(app):
                 self.reply(app.engine.report() + ("\nNetwork: " + app.netError if app.netError else ""))
             elif url.path == "/talk":                   # used by the Siri shortcut
                 words = q.get("text", "").strip()
-                text = spoken(app.engine.talk(words, radio=True)) if words else ""
-                if text:                                # the page is speaking: don't let Siri listen to it
-                    time.sleep(talk_seconds(text))
-                self.reply(text)
+                # answer at once, because Siri gives up on slow shortcuts. The page does the speaking.
+                self.reply(spoken(app.engine.talk(words, radio=True)) if words else "")
             elif url.path == "/debrief":
                 self.reply(json.dumps(app.engine.debrief(q.get("lap"), q.get("ref"))), "application/json")
             elif url.path == "/events":

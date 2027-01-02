@@ -89,6 +89,8 @@ If this ever closes a-Shell, start Pit Wall again. It notices, and goes back to 
 
 ## 6. Talk to it with Siri
 
+**While driving, use a [wheel button](#7-use-your-wheel-or-controller) instead.** It's quicker and noise can't confuse it. Siri is for questions the buttons don't cover.
+
 a-Shell isn't allowed to use the microphone, so Siri does the listening. Build this once in the **Shortcuts** app:
 
 1. Tap **+** and name the shortcut **Race Engineer**.
@@ -98,28 +100,29 @@ a-Shell isn't allowed to use the microphone, so Siri does the listening. Build t
    ```
    http://127.0.0.1:8080/talk?text=
    ```
-5. Add **Run Shortcut** and choose **Race Engineer** itself. This makes it listen again after every answer.
 
-Open Pit Wall and tap **Start the radio**. Say "Hey Siri, **run** Race Engineer", wait for the microphone, then ask. Pit Wall speaks the answer, and the microphone opens again when it has finished. Tap the microphone away to end the conversation.
+Open Pit Wall and tap **Start the radio**. Say "Hey Siri, **run** Race Engineer", wait for the microphone, then ask one question. Pit Wall speaks the answer once Siri has closed.
 
-- **Want one question at a time?** Leave out step 5.
 - **The name matters.** "Race radio" started Apple Music, and "Pit Wall" was heard as "Pitbull".
-- **Background sound counts as talking.** Keep the game's volume down, or use headphones with a microphone. If you say nothing for a while, the shortcut may stop by itself.
+- **Don't make it restart itself.** We tried keeping the conversation open that way, and Siri kept stopping with "Something went wrong".
+- **Background sound counts as talking.** Keep the game's volume down, or use headphones with a microphone.
 
 [What you can say](docs/ENGINEER.md)
 
 ## 7. Use your wheel or controller
 
-In the game's control settings, give a spare button to each UDP Action you want:
+In F1 25, go to **Settings > Controls, Vibration & Force Feedback**, choose your wheel or controller, then **Edit Mapping**. Scroll to the UDP Actions and give each one you want a spare button.
 
 | Button | Does |
 |---|---|
-| UDP Action 1 | Where am I losing? |
+| UDP Action 1 | **Your engineer.** Press for where you're losing time. Press again for why, and again for the next corner. |
 | UDP Action 2 | Gaps |
 | UDP Action 3 | Tyres |
 | UDP Action 4 | Strategy |
 | UDP Action 5 | Say again |
 | UDP Action 6 | Switch between quiet and coaching |
+
+Pressing while it's talking moves on at once. After 30 seconds without a press, button 1 starts from the top again.
 
 ## 8. Update it and keep your laps
 
@@ -141,7 +144,8 @@ Your laps and settings are in the `pitwall_data` folder beside the app, and upda
 | **Command not found** | Type one line at a time. a-Shell may not understand `;` between commands. |
 | **Siri plays music or searches the web** | Name the shortcut **Race Engineer** and say "run" before it. |
 | **"Couldn't convert from Rich Text to URL"** | The address field holds only a variable. Delete that step and add it again, with the address typed as plain text before the variable. |
-| **"Session activation failed"** | The **Speak Text** step couldn't use the speaker. Delete it. Pit Wall speaks the answer itself since version 1.2. |
+| **"Session activation failed"** | The **Speak Text** step couldn't use the speaker. Delete it. Pit Wall speaks the answer itself. |
+| **Siri says "Something went wrong"** | Remove any second **Dictate Text** and any **Run Shortcut** step, and use version 1.3 or later. |
 | **No voice** | Tap **Start the radio**, check the volume, then try **Radio check** in Setup. |
 | **"Some packets look different"** | The game's data may have changed in an update. Tap **Show report** in Setup and keep the text. It shows which packets to look at. |
 
@@ -155,7 +159,7 @@ Your laps and settings are in the `pitwall_data` folder beside the app, and upda
 | Corner analysis, answers and wheel buttons | Tested with simulated races only |
 | Opening full screen inside a-Shell | Works on an iPad (A16), with a-Shell's own bar along the top |
 | Natural voices | Tested against a stand-in for Apple's speech engine only |
-| The Siri shortcut | Questions reach Pit Wall on an iPad. Spoken answers and listening again aren't confirmed yet. |
+| The Siri shortcut | Questions reach Pit Wall on an iPad. Siri was unreliable with version 1.2, so 1.3 is simpler. Not confirmed yet. |
 | Xbox and PC | Should work the same way. Not tried. |
 
 When something here is confirmed, or turns out to be broken, update this table.
