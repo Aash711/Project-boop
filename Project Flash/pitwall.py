@@ -11,6 +11,9 @@ On an iPad it sends nothing anywhere. On a Mac it can also pass your open questi
 with a summary of the session, to Claude through the Claude Code app you signed in to.
 """
 import atexit
+import csv
+import gzip
+import io
 import ipaddress
 import json
 import math
@@ -30,13 +33,14 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "2.0"
+VERSION = "2.1"
 UDP_PORT = 20777
 WEB_PORT = 8080
 PHONE_PORT = 8081              # the only part other devices at home can reach
 LISTEN = 15                    # seconds to wait for a question after the button opens a microphone
 STEP = 5                       # metres between points on a stored lap
-MAX_LAPS = 10                  # full laps kept for each track
+MAX_LAPS = 10                  # laps each track works with day to day. The archive keeps every lap.
+PIT_LOSS = 22.0                # seconds a stop costs, until one has been measured at this track
 HEADER = struct.Struct("<HBBBBBQfIIBB")
 LAP = struct.Struct("<IIHBHBHBHBfff15B")
 TEL = struct.Struct("<HfffBbHBBH4H4B4B")
@@ -58,7 +62,8 @@ FILLER = set("please the my our whats what is are hows how give me tell a of s s
 QUICK = set("""gap|gaps|gap ahead|gap behind|gap in front|who behind|who ahead|whos behind|whos ahead|tyres|tires|tyre wear|tire wear|fuel|battery
 penalties|damage|laps left|laps go|position|strategy|weather|last lap|delta|pace|where am i losing time|say again|repeat that|quiet|be quiet
 shut up|silence|stop talking|coach|full coaching|race calls|race calls only|no coaching|stop coaching|radio check|can you hear|box|box box
-box this lap|boxing this lap|pitting this lap|thanks|thank you""".replace("\n", "|").split("|"))
+strategies|options|plan|plan b|plan c|plan d|box this lap|boxing this lap|pitting this lap|thanks|thank you""".replace("\n", "|").split("|"))
+HUSH = re.compile(r"\b(shut up|be quiet|stop talking|leave me alone|zip it)\b")
 SESSIONS = {18: "Time trial"}
 SESSIONS.update({i: "Practice" for i in range(1, 5)})
 SESSIONS.update({i: "Qualifying" for i in range(5, 15)})
@@ -74,6 +79,8 @@ def layout(pid, fmt):
     cars = 24 if new else 22
     row = {0: (29, 54 if new else 60, 0), 2: (29, 57, 2), 4: (30, 60 if new else 57, 0),
            6: (29, 59 if new else 60, 3), 7: (29, 59 if new else 55, 0), 10: (29, 46, 0)}.get(pid)
+    if pid == 12:
+        return 30, 10, 231                              # one car's 20 tyre sets, and which one is fitted
     if pid == 16 and new:
         row = (29, 10, 0)
     return (row[0], row[1], row[0] + cars * row[1] + row[2]) if row else None
@@ -354,6 +361,24 @@ def diagnose(g, r, c, who="your best lap"):
     return tip("Small losses all the way through", "Nothing big to fix. Focus on one smooth turn-in and a clean exit.", "Smooth and clean.")
 
 
+# (words in the diagnosis, the habit, what to practise)
+HABITS = [
+    (r"early$", "Braking too early", "Pick one corner and move your braking point 5 m later each lap until you just miss the apex. Then go back 5 m."),
+    (r"overshot|Too fast in", "Going in too fast", "Brake a touch earlier and get the car turned. Time lost on the way out costs more than time gained on the way in."),
+    (r"pressure too soft", "Soft first hit on the brake", "Hit the pedal hard in the first moment, when grip is highest. Then ease off as you turn."),
+    (r"Held the brake", "Staying on the brake too long", "Start easing off when you turn in, so the brake is gone by the apex."),
+    (r"too slow at the apex|Gear too low|gear too low", "Slowing down too much", "Trust the grip. Release the brake a little sooner and carry 2 or 3 km/h more each lap."),
+    (r"Coasted", "Coasting between the pedals", "Be on one pedal or the other. Brake later so there's no gap before the throttle."),
+    (r"Full throttle|Slower on the exit", "Late on the throttle", "Finish the turning earlier. When the steering starts to open, the throttle starts to go down."),
+    (r"lift again", "Throttle too early, then lifting", "Wait until you can press it once and keep it down."),
+    (r"Lifted more|Braked where", "Too careful in fast corners", "Try a smaller lift and hold it steady. Build up over a few laps."),
+]
+TECHNIQUE = {
+    "slow": "In a slow corner the exit matters most. Get the car turned early, so you can straighten the steering and use the throttle.",
+    "medium": "In a medium corner, ease off the brake as you turn in and let the car roll to the apex. Then squeeze the throttle once.",
+    "fast": "In a fast corner, be smooth. One small lift or brake before you turn, then steady throttle. Sudden moves cost the most here."}
+
+
 def habits(g, length):
     """Driving style across a whole lap, in share of lap time."""
     n = len(g["t"])
@@ -374,7 +399,7 @@ class Recorder:
     """Builds laps for one car from its samples, and copes with flashbacks."""
 
     def __init__(self, gap):
-        self.gap, self.lap = gap, None
+        self.gap, self.lap, self.before = gap, None, 0
         self.clear()
 
     def clear(self):
@@ -388,7 +413,7 @@ class Recorder:
             if self.lap is not None and lap == self.lap + 1 and last_ms > 0 and len(p) > 50 and p[0][0] < 80 and p[-1][0] > length - 130 \
                     and max(p[i + 1][0] - p[i][0] for i in range(len(p) - 1)) < 160 and p[-1][1] <= last_ms / 1000.0 + .05:
                 done = (p, last_ms, self.invalid, self.pit, self.rewound)
-            self.lap = lap
+            self.lap, self.before = lap, last_ms
             self.clear()
         self.invalid = invalid
         self.pit = self.pit or pit
@@ -410,6 +435,7 @@ class Store:
     def __init__(self, folder, key, length):
         self.path = os.path.join(folder, key + ".json") if folder else None
         self.length, self.laps, self.best, self.corners, self.cornerMs, self.next, self.history = length, [], None, [], 0, 1, []
+        self.pits, self.first, self.total = [], 0, 0      # measured pit stops, your first pace here, clean laps so far
         if self.path and os.path.exists(self.path):
             try:
                 with open(self.path) as f:
@@ -417,6 +443,7 @@ class Store:
                 if abs(d["length"] - length) < 20:
                     self.laps, self.best, self.corners = d["laps"], d["best"], d["corners"]
                     self.cornerMs, self.next, self.history = d["cornerMs"], d["next"], d["history"]
+                    self.pits, self.first, self.total = d.get("pits", []), d.get("first", 0), d.get("total", len(self.history))
             except (OSError, ValueError, KeyError) as error:
                 print("Could not read saved laps:", error)
 
@@ -427,20 +454,40 @@ class Store:
         self.next += 1
         self.laps.append(lap)
         if lap["clean"]:
-            self.history = (self.history + [[lap["id"], lap["ms"]]])[-60:]
+            self.total += 1
             if not self.best or lap["ms"] < self.best["ms"]:
                 self.best = lap
                 if not self.corners or lap["ms"] < self.cornerMs * .98:
                     self.corners, self.cornerMs = find_corners(lap["g"]), lap["ms"]
+                    kept = {x["id"]: x for x in self.laps}      # the sections moved, so time the laps we still have again
+                    self.history = [h[:2] + ([self.sections(kept[h[0]])] if h[0] in kept else []) for h in self.history]
+            self.history = (self.history + [[lap["id"], lap["ms"], self.sections(lap)]])[-500:]
+            if not self.first and len(self.history) >= 3:
+                self.first = sorted(x[1] for x in self.history[:3])[1]
         del self.laps[:-MAX_LAPS]
         self.save()
         return before
+
+    def flip(self):
+        """-1 if the game's map is a mirror image: its bends go one way while the steering goes the other."""
+        g, votes = self.best["g"] if self.best else None, 0
+        for c in self.corners if g else []:
+            i = c["apex"]
+            lo, hi = max(0, i - 8), min(len(g["x"]) - 1, i + 8)
+            turn = (g["x"][i] - g["x"][lo]) * (g["z"][hi] - g["z"][i]) - (g["z"][i] - g["z"][lo]) * (g["x"][hi] - g["x"][i])
+            if c["n"] and abs(turn) > 20:
+                votes += 1 if (turn > 0) == ("right" in c["kind"]) else -1
+        return -1 if votes < 0 else 1
+
+    def sections(self, lap):
+        return [round(section_time(lap["g"], c), 3) for c in self.corners]
 
     def save(self):
         if not self.path:
             return
         data = {"length": self.length, "laps": list(self.laps), "best": self.best, "corners": self.corners,
-                "cornerMs": self.cornerMs, "next": self.next, "history": self.history}
+                "cornerMs": self.cornerMs, "next": self.next, "history": self.history,
+                "pits": self.pits, "first": self.first, "total": self.total}
         threading.Thread(target=write_json, args=(self.path, data), daemon=True).start()
 
     def all(self):
@@ -463,6 +510,143 @@ def write_json(path, data):
             os.replace(path + ".new", path)
         except OSError as error:
             print("Could not save laps:", error)
+
+
+class Archive:
+    """Every lap ever driven, in one folder for each session. Nothing here is ever deleted by Pit Wall."""
+    SUMMARY = ("id", "lap", "ms", "clean", "invalid", "pit", "tyre", "age", "wear", "s", "when", "position", "wet", "fuel")
+    lock = threading.RLock()
+    cache = {}
+
+    def __init__(self, folder):
+        self.root = os.path.join(folder, "archive")
+
+    def start(self, uid):
+        """A new session's name. Starting Pit Wall again in the same session carries on with the old one."""
+        tag = "%08x" % ((uid or 0) & 0xffffffff)
+        for name in self.names():
+            if uid and name.endswith("_" + tag):
+                return name
+        return time.strftime("%Y-%m-%d_%H%M%S_") + tag
+
+    def names(self):
+        try:
+            return sorted((x for x in os.listdir(self.root) if re.match(r"^[\w-]+$", x)), reverse=True)
+        except OSError:
+            return []
+
+    def add(self, name, info, lap=None):
+        def work():
+            with self.lock:
+                old = self.read(name) or {"id": name, "started": int(time.time()), "laps": [], "radio": []}
+                radio = old["radio"] + [x for x in info.get("radio", []) if x not in old["radio"][-2000:]]
+                laps = old["laps"]
+                if lap and all(x["id"] != lap["id"] for x in laps):
+                    try:
+                        os.makedirs(os.path.join(self.root, name), exist_ok=True)
+                        path = os.path.join(self.root, name, "lap_%d.json.gz" % lap["id"])
+                        with gzip.open(path + ".new", "wt", encoding="utf-8") as f:
+                            json.dump(lap, f, separators=(",", ":"))
+                        os.replace(path + ".new", path)
+                    except OSError as error:
+                        print("Could not save a lap:", error)
+                        return
+                    laps = laps + [{k: lap.get(k) for k in self.SUMMARY}]
+                old.update(info, laps=laps, radio=radio, finished=old.get("finished") or info.get("finished", False))
+                write_json(os.path.join(self.root, name, "session.json"), old)
+                self.cache.pop((self.root, name), None)
+        t = threading.Thread(target=work)               # not a daemon, so closing Pit Wall waits for the save
+        t.start()
+        return t
+
+    def read(self, name):
+        if not re.match(r"^[\w-]+$", name or ""):
+            return None
+        with self.lock:
+            if (self.root, name) not in self.cache:
+                try:
+                    with open(os.path.join(self.root, name, "session.json")) as f:
+                        self.cache[self.root, name] = json.load(f)
+                except (OSError, ValueError):
+                    return None
+            return self.cache[self.root, name]
+
+    def list(self, key=None):
+        out = []
+        for name in self.names():
+            d = self.read(name)
+            if d and d["laps"] and (not key or d["key"] == key):
+                clean = [x["ms"] for x in d["laps"] if x["clean"]]
+                out.append({"id": name, "started": d["started"], "track": d["name"], "session": d["session"], "laps": len(d["laps"]), "clean": len(clean),
+                            "best": min(clean) if clean else 0, "position": d["position"] if d["finished"] else 0})
+        return out
+
+    def lap(self, name, n):
+        if not self.read(name):
+            return None
+        try:
+            with gzip.open(os.path.join(self.root, name, "lap_%d.json.gz" % int(n)), "rt", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError, EOFError):
+            return None
+
+    def engine(self, folder, name):
+        """An engine holding an old session, so the Debrief page can show it like a new one."""
+        d = self.read(name)
+        if not d:
+            return None
+        e = Engine(None)
+        e.store = Store(folder, d["key"], d["length"])  # your all-time best here, to compare with
+        e.store.path = None
+        e.store.laps = [x for x in (self.lap(name, y["id"]) for y in d["laps"]) if x and len(x["g"]["t"]) == int(d["length"] // STEP) + 1]
+        if not e.store.best:
+            clean = [x for x in e.store.laps if x["clean"]]
+            e.store.best = min(clean, key=lambda x: x["ms"]) if clean else None
+        e.store.corners = e.store.corners or d["corners"]
+        return e
+
+    def csv(self, name, n=None):
+        """A table for a spreadsheet: one row for each lap, or one for every 5 metres of a lap."""
+        d, f = self.read(name), io.StringIO()
+        out = csv.writer(f)
+        if n is None:
+            out.writerow(["lap", "time_s", "clean", "track_limits", "pit_lap", "sector_1_s", "sector_2_s", "tyre", "tyre_age", "tyre_wear_percent", "position", "driven"])
+            for x in d["laps"]:
+                out.writerow([x["lap"], x["ms"] / 1000.0, x["clean"], x["invalid"], x["pit"], x["s"][0] / 1000.0, x["s"][1] / 1000.0, x["tyre"], x["age"], x["wear"], x["position"], time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(x["when"]))])
+        else:
+            g = (self.lap(name, n) or {"g": {"t": []}})["g"]
+            out.writerow(["distance_m", "time_s", "speed_kmh", "throttle", "brake", "steering", "gear", "x", "z"])
+            for i in range(len(g["t"])):
+                out.writerow([i * STEP] + [g[k][i] for k in ("t", "v", "thr", "brk", "str", "gear", "x", "z")])
+        return f.getvalue()
+
+    def adopt(self, folder):
+        """Bring in the laps that versions before 2.1 kept, once."""
+        done = os.path.join(self.root, "older_laps_copied")
+        if os.path.exists(done):
+            return
+        try:
+            files = [x for x in os.listdir(folder) if re.match(r"^track-?\d+_.*\.json$", x)]
+        except OSError:
+            return
+        for x in files:
+            name = "earlier_" + re.sub(r"[^\w-]", "", x[:-5])
+            try:
+                with open(os.path.join(folder, x)) as f:
+                    d = json.load(f)
+                track = int(re.match(r"track(-?\d+)", x).group(1))
+                laps = d["laps"] + ([d["best"]] if d["best"] and all(y["id"] != d["best"]["id"] for y in d["laps"]) else [])
+                laps.sort(key=lambda y: y["id"])
+                for lap in laps:
+                    self.add(name, {"track": track, "name": TRACKS.get(track, "Track %d" % track), "key": x[:-5], "length": d["length"], "session": "Earlier laps",
+                                    "position": 0, "totalLaps": 0, "corners": d["corners"], "started": laps[0]["when"]}, lap).join()
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                print("Could not copy older laps:", error)
+        try:
+            os.makedirs(self.root, exist_ok=True)
+            open(done, "w").close()
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------- the engine
@@ -512,18 +696,22 @@ class Engine:
         self.gapLog = {}
         self.queue = []
         self.section = None
+        self.radio, self.archiveId = [], None
+        self.sets, self.used, self.stops, self.plans, self.plansKey = {}, set(), {}, [], None
         self.rev += 1
 
     # ------------------------------------------------------------ talking
 
-    def tell(self, text, say=None, kind="info", urgent=False, key=None, wait=0, force=False, heard="", radio=False):
-        """Queue one radio call. key and wait stop the same subject coming up too often."""
+    def tell(self, text, say=None, kind="info", urgent=False, key=None, wait=0, force=False, heard="", radio=False, vital=False):
+        """Queue one radio call. key and wait stop the same subject coming up too often.
+
+        urgent calls don't wait for a straight. vital ones are also made when the driver wants silence."""
         now = self.now()
         if key and not force:
             if now - self.cool.get(key, -9999) < wait:
                 return
             self.cool[key] = now
-        if self.level == "quiet" and not urgent and not force:
+        if self.level == "quiet" and not vital and not force:
             return
         self.queue.append({"text": text, "say": spoken(text if say is None else say), "heard": heard, "radio": radio, "kind": kind, "urgent": urgent or force, "born": now})
         if force or urgent:
@@ -545,6 +733,7 @@ class Engine:
                 self.msgId += 1
                 self.messages.append({"id": self.msgId, "text": m["text"], "say": m["say"], "heard": m["heard"], "radio": m["radio"], "kind": m["kind"],
                                       "urgent": m["urgent"], "lap": car["lap"], "at": now})
+                self.radio.append([int(time.time()), car["lap"], m["heard"], m["text"]])
                 self.cool["_spoke"] = now
             elif age < 30:
                 keep.append(m)
@@ -604,6 +793,8 @@ class Engine:
                 self.on_status(b, size[1])
             elif pid == 10:
                 self.on_damage(b, 29 + me * size[1])
+            elif pid == 12:
+                self.on_sets(b)
             elif pid == 16:
                 o = 29 + me * 10
                 self.car["overtakeReady"], self.car["overtake"], self.car["regs26"] = b[o + 4] != 0, b[o + 5] != 0, b[o + 8] != 0
@@ -615,12 +806,16 @@ class Engine:
         safety = b[o + 124]
         if safety != car["safety"]:
             if safety == 1:
-                self.tell("Safety car. Slow down and hold position.", kind="flag", urgent=True)
+                self.tell("Safety car. Slow down and hold position.", kind="flag", urgent=True, vital=True)
             elif safety == 2:
-                self.tell("Virtual safety car. Keep your delta positive.", kind="flag", urgent=True)
+                self.tell("Virtual safety car. Keep your delta positive.", kind="flag", urgent=True, vital=True)
             elif safety == 0 and car["safety"] in (1, 2):
-                self.tell("Track is green. Push now.", kind="flag", urgent=True)
+                self.tell("Track is green. Push now.", kind="flag", urgent=True, vital=True)
             car["safety"] = safety
+            plans = self.strategies() if safety in (1, 2) else []
+            now = next((p for p in plans if p["stops"] and p["stops"][0][0] == car["lap"]), None)
+            if now and not car["pit"] and plans[0] is now:
+                self.tell("A stop is cheap under the safety car, about %d seconds. Box this lap for %ss." % (now["pit"] / len(now["stops"]), now["stops"][0][1].lower()), kind="strategy", urgent=True, vital=True)
         self.ideal, self.latest, self.rejoin = b[o + 653], b[o + 654], b[o + 655]
         self.forecast = []
         for i in range(min(64, b[o + 126])):
@@ -633,7 +828,7 @@ class Engine:
                     self.tell("Rain is likely in about %d minutes. %d percent chance." % (mins, rain), kind="weather", key="rain", wait=420)
                     break
         elif self.seen.get("weather", 0) < 3 and "weather" in self.seen:
-            self.tell("It's raining. Be careful on the painted lines and kerbs.", kind="weather", urgent=True)
+            self.tell("It's raining. Be careful on the painted lines and kerbs.", kind="weather", urgent=True, vital=True)
         self.seen["weather"] = car["weather"]
         if car["length"] > 500:
             key = "track%d_f%d_%s_%s_%d" % (car["track"], car["formula"], "26" if car["regs26"] else "25", "wet" if car["weather"] >= 3 else "dry", car["length"])
@@ -664,9 +859,10 @@ class Engine:
         elif code == "LGOT":
             self.tell("Lights out. Go, go, go!", kind="flag", urgent=True)
         elif code == "RDFL":
-            self.tell("Red flag. Red flag. Slow down and come back to the pits.", kind="flag", urgent=True)
+            self.tell("Red flag. Red flag. Slow down and come back to the pits.", kind="flag", urgent=True, vital=True)
         elif code == "CHQF":
             p = self.car["position"]
+            self.keep(None, finished=True)
             if self.racing() and p == 1:
                 self.tell("Chequered flag. P1! Grande, grande! What a drive!", kind="win", urgent=True)
             else:
@@ -696,6 +892,8 @@ class Engine:
         if compound != car["compound"] or b[o + 27] < car["tyreAge"]:
             self.wearLog = []
         car["compound"], car["tyreAge"] = compound, b[o + 27]
+        if self.racing() and car["lap"]:
+            self.used.add(compound)
         flag = struct.unpack_from("<b", b, o + 28)[0]
         if flag != car["flag"]:
             if flag == 3:
@@ -721,13 +919,13 @@ class Engine:
         car["wear"] = [num(w, 1) for w in struct.unpack_from("<4f", b, o)]
         wing = max(b[o + 28], b[o + 29])
         if wing >= car["wing"] + 10:
-            self.tell("Front wing damage, %d percent. %s" % (wing, "We should box and change it." if wing >= 40 else "Expect less grip at the front."), kind="car", urgent=True)
+            self.tell("Front wing damage, %d percent. %s" % (wing, "We should box and change it." if wing >= 40 else "Expect less grip at the front."), kind="car", urgent=True, vital=wing >= 40)
         car["wing"] = wing
         worst = max(car["wear"])
         for mark, text in ((75, "Tyres are at %d percent wear. Box as soon as you can."), (55, "Tyres are at %d percent wear. Start thinking about the stop."), (35, "Tyre wear is %d percent. Look after them out of the slow corners.")):
             if worst >= mark:
                 if self.seen.get("wear", 0) < mark and self.racing():
-                    self.tell(text % round(worst), kind="tyres", urgent=mark == 75)
+                    self.tell(text % round(worst), kind="tyres", urgent=mark == 75, vital=mark == 75)
                 self.seen["wear"] = mark
                 break
         else:
@@ -737,14 +935,14 @@ class Engine:
         rows = [LAP.unpack_from(b, 29 + i * 57) for i in range(self.ncars)]
         self.cars = rows
         car, r = self.car, rows[self.me]
-        old = car["position"], car["penalties"], self.seen.get("cuts", 0), car["lap"]
+        old = car["position"], car["penalties"], car["invalid"], car["lap"]
         car["lastLap"], car["lapTime"] = r[0], r[1]
         car["s1"], car["s2"] = r[2] + r[3] * 60000, r[4] + r[5] * 60000
         car["distance"], car["position"], car["lap"] = num(r[10], 1), r[13], r[14]
         car["pit"], car["stops"], car["sector"], car["invalid"] = r[15], r[16], r[17] + 1, r[18] != 0
         car["penalties"], car["status"] = r[19], r[25]
-        cuts = r[21]
-        self.seen["cuts"] = cuts
+        self.seen["cuts"] = r[21]
+        self.count_stops(rows)
         if self.racing() and old[3]:
             if r[13] < old[0]:
                 self.tell("Good move. P%d." % r[13], kind="good", key="pos", wait=8)
@@ -752,8 +950,10 @@ class Engine:
                 self.tell("We lost a place. P%d. Stay calm." % r[13], kind="info", key="pos", wait=8)
         if r[19] > old[1]:
             self.tell("Time penalty. We now have %d seconds to serve." % r[19], kind="flag", urgent=True)
-        if cuts > old[2]:
-            self.tell("Track limits warning. That's %d now. Keep it inside the white line." % cuts, kind="flag", key="cuts", wait=5)
+        elif r[19] < old[1]:
+            self.tell("Penalty served. You're clear.", kind="good")
+        if old[2] and not car["invalid"] and old[3] and not r[15]:
+            self.tell("Track limits cleared. This lap counts.", kind="good", key="clear", wait=10)
         self.pair(frame, 2, rows)
 
     def on_telemetry(self, b, size, frame):
@@ -780,7 +980,12 @@ class Engine:
             rec = self.rec.get(i)
             if rec is None:
                 rec = self.rec[i] = Recorder(1.5 if i == self.me else 4)
-            done = rec.add(s, l[14], l[0], l[18] != 0, l[15] != 0, length)
+            lap = l[14]
+            if l[26] == 3 and rec.lap == lap:           # finished: the lap number stops, so close the last lap by its time
+                if l[0] <= 0 or l[0] == rec.before:
+                    continue
+                lap += 1
+            done = rec.add(s, lap, l[0], l[18] != 0, l[15] != 0, length)
             if done:
                 (self.my_lap if i == self.me else self.rival_lap)(i, *done)
         self.live_coach(got[2][self.me])
@@ -804,12 +1009,14 @@ class Engine:
                "s": self.sectors, "g": resample(pts, store.length, ms)}
         before = store.add(lap)
         self.sessionLaps.append([lap["lap"], ms, clean])
+        lap.update(position=car["position"] if self.racing() else 0, wet=car["weather"] >= 3, fuel=car["fuel"])
+        self.keep(lap)
         if car["wear"]:
             self.wearLog.append(max(car["wear"]))
         self.choose_focus()
         self.rev += 1
         self.lap_call(lap, before)
-        if self.racing():
+        if self.racing() and prev[26] == 2:
             self.race_call(prev)
 
     sectors = (0, 0)
@@ -871,9 +1078,7 @@ class Engine:
         ms = lap["ms"]
         if lap["pit"]:
             return
-        if lap["invalid"]:
-            return self.tell("That lap doesn't count, track limits. %s." % clock(ms), "That lap won't count. Track limits.", kind="lap")
-        if not lap["clean"]:
+        if not lap["clean"]:                            # the screen shows a deleted lap, so there's no need to say it
             return
         text, say = "%s." % clock(ms), say_time(ms) + "."
         mode = "rival" if self.refMode == "rival" and self.rival else "best"
@@ -918,10 +1123,14 @@ class Engine:
             self.tell("Last lap. Bring it home.", kind="flag", urgent=True, key="last", wait=60)
         elif left in (5, 10):
             self.tell("%d laps to go." % left, kind="info", key="left", wait=30)
-        if self.ideal and not car["stops"] and car["lap"] == self.ideal - 1:
-            self.tell("Pit window opens next lap. We'd come out around P%d." % self.rejoin, kind="strategy")
-        elif self.ideal and not car["stops"] and car["lap"] == self.ideal:
-            self.tell("This is the ideal lap to box. Box, box if you want it.", kind="strategy", urgent=True)
+        plans = self.strategies()
+        stop = plans[0]["stops"][0] if plans and plans[0]["stops"] else None
+        if stop and stop[0] == car["lap"] + 1:
+            self.tell("We stop next lap, for the %ss." % stop[1].lower(), kind="strategy", key="stop", wait=240)
+        elif stop and stop[0] == car["lap"]:
+            self.tell("Box this lap, box this lap. %ss are ready." % stop[1], kind="strategy", urgent=True, vital=True, key="box", wait=240)
+        elif car["lap"] == 3 and len(plans) > 1 and not car["stops"]:
+            self.tell(self.strategy_text(), kind="strategy", key="plans", wait=900)
         for side, (i, gap) in (("ahead", self.ahead()), ("behind", self.behind())):
             if i is None or gap <= 0:
                 continue
@@ -1000,6 +1209,8 @@ class Engine:
         """True for short questions and commands that need no thought, so they never wait for Claude."""
         t = re.sub(r"[^a-z0-9 ]", " ", words.lower().replace("'", "").replace("\u2019", "")).split()
         t = [w for w in t if w != "engineer"]
+        if len(t) <= 9 and HUSH.search(" ".join(t)):
+            return True
         return " ".join(t) in QUICK or " ".join(w for w in t if w not in FILLER) in QUICK
 
     def facts(self):
@@ -1025,6 +1236,9 @@ class Engine:
                 out["note"] = "This is the built-in demo race, not a real drive."
             if v["race"]:
                 out["race_order"] = [{"p": r[0], "name": "DRIVER" if r[5] else r[1], "gap_to_car_ahead_s": r[2], "tyre": TYRES.get(r[3], "?"), "tyre_age": r[4]} for r in v["order"]]
+            if self.strategies():
+                out["strategies"] = {"plans_quickest_first": [{"plan": p["plan"], "what": p["title"], "slower_than_plan_A_s": p["cost"], "time_in_pits_s": p["pit"], "worst_tyre_wear_percent": p["wear"], "note": p["note"]} for p in self.strategies()],
+                                     "one_stop_costs_s": self.pit_loss()[0], "stop_cost_measured_here": self.pit_loss()[1], "not_included": "traffic"}
             if s and s.all():
                 out["best_lap"], out["best_corners_together"] = clock(s.best["ms"]) if s.best else None, clock(self.ideal_ms()) if s.corners else None
                 out["last_laps"] = [{"lap": x["lap"], "time": clock(x["ms"]), "clean": x["clean"]} for x in s.laps[-6:]]
@@ -1032,6 +1246,12 @@ class Engine:
                 out["last_clean_lap_by_corner"] = [corner(r) for r in rows if r["loss"] >= .03]
                 out["corners_matched_on_last_clean_lap"] = [r["name"] for r in rows if r["loss"] < .03]
                 out["work_on_next"] = [{"corner": p["name"], "average_loss_s": p["mean"], "cause": p["title"], "advice": p["fix"], "laps": p["laps"]} for p in self.plan()]
+                out["habits_across_corners"] = [{k: h[k] for k in ("name", "loss", "corners", "how")} for h in self.patterns()]
+                p = self.progress()
+                if p:
+                    out["progress"] = {"first_pace": clock(p["first"]), "pace_now": clock(p["now"]), "percent_of_the_way_to_best_corners_together": p["percent"], "spread_of_last_laps_s": p["spread"]}
+                if self.folder:
+                    out["past_sessions_here"] = [{"date": time.strftime("%Y-%m-%d", time.localtime(x["started"])), "type": x["session"], "clean_laps": x["clean"], "best": clock(x["best"]) if x["best"] else None} for x in Archive(self.folder).list(self.storeKey)[:8]]
                 clean = [x for x in s.laps if x["clean"]]
                 if self.rival and clean:
                     worst = sorted(self.compare(clean[-1], "rival")[0], key=lambda r: -r["loss"])[:4]
@@ -1070,9 +1290,9 @@ class Engine:
         # commands first
         if has("say again", "repeat( that)?", "come again", "didnt (hear|catch)( that| you)?", "what did you say"):
             return self.lastSaid or "Nothing to repeat yet."
-        if has("shut up", "be quiet", "quiet", "silence", "stop talking", "leave me alone", "i know what im doing"):
+        if has("shut up", "be quiet", "quiet", "silence", "stop talking", "leave me alone", "zip it", "i know what im doing"):
             self.level = "quiet"
-            return "Copy. Urgent calls only. Ask if you need me."
+            return "Copy."
         if has("coach me", "full coaching", "talk (to me )?more", "keep talking", "help me drive", "start coaching"):
             self.level = "coach"
             return "Copy. Full coaching is on. I'll talk you through your weakest corner."
@@ -1127,7 +1347,10 @@ class Engine:
             return now + (" Rain possible in about %d minutes, %d percent chance." % wet[0] if wet else " No rain in the forecast.")
         if has("damage", "wing", "is the car (ok|okay|alright|fine)", "hows the car", "how is the car"):
             return "Front wing is at %d percent damage. %s" % (car["wing"], "Box and change it." if car["wing"] >= 40 else "You can live with that." ) if car["wing"] else "No wing damage. The car is good."
-        if has("box", "pit", "pits", "stop", "stops", "strategy", "plan [abc]", "undercut", "overcut"):
+        m = re.search(r"\bplan ([abcd])\b", t)
+        if m and self.strategies():
+            return self.plan_text(m.group(1).upper())
+        if has("box", "pit", "pits", "stop", "stops", "strategy", "strategies", "options", "plans?", "undercut", "overcut"):
             return self.ask("strategy")
         if has("tyres?", "tires?", "grip", "rubber", "degradation", "wear"):
             return self.ask("tyres")
@@ -1218,6 +1441,8 @@ class Engine:
         elif q == "strategy":
             if not self.racing():
                 text = "No race strategy in this session. Let's work on lap time."
+            elif self.strategies():
+                text = self.strategy_text()
             elif car["stops"]:
                 text = "We've stopped %s. Look after the tyres, and watch for a safety car." % ("once" if car["stops"] == 1 else "%d times" % car["stops"])
             elif not self.ideal:
@@ -1230,6 +1455,339 @@ class Engine:
             if best and best < store.best["ms"] - 5:
                 text += " Put your best corners together and it's %s. That's %s you already have." % (clock(best), say_gap((store.best["ms"] - best) / 1000.0))
         return text
+
+    # ------------------------------------------------------------ race strategy
+
+    def on_sets(self, b):
+        """The game's own list of tyre sets: life left, and pace against the set on the car."""
+        if b[29] != self.me:
+            return
+        sets, fitted = {}, b[230]
+        for i in range(20):
+            _, kind, wear, free, _, left, life, delta, on = struct.unpack_from("<7BhB", b, 30 + i * 10)
+            if kind not in (16, 17, 18):
+                continue
+            s = {"wear": wear, "life": life, "left": left, "delta": delta / 1000.0}
+            if i == fitted or on:
+                sets["fitted"] = dict(s, kind=kind)
+            elif free and (kind not in sets or wear < sets[kind]["wear"]):
+                sets[kind] = s
+        if sets:
+            self.sets = sets
+
+    def count_stops(self, rows):
+        """Measure what a pit stop really costs here, by watching every car that makes one."""
+        if not self.racing() or not self.store:
+            return
+        for i, r in enumerate(rows):
+            if r[26] != 2:
+                continue
+            c = self.stops.setdefault(i, {"lap": r[14], "pit": False, "bad": True, "normal": [], "stop": []})
+            if r[14] != c["lap"]:
+                if r[14] == c["lap"] + 1 and r[0] > 0 and not c["bad"]:
+                    if c["pit"]:
+                        c["stop"].append(r[0] / 1000.0)
+                    else:
+                        if c["stop"] and len(c["normal"]) >= 2:
+                            usual = sorted(c["normal"][-5:])[len(c["normal"][-5:]) // 2]
+                            loss = sum(c["stop"]) - usual * len(c["stop"])
+                            if 8 < loss < 50:
+                                self.store.pits = (self.store.pits + [round(loss, 1)])[-30:]
+                        c["stop"] = []
+                        c["normal"].append(r[0] / 1000.0)
+                else:
+                    c["stop"] = []
+                c.update(lap=r[14], pit=False, bad=False)
+            c["pit"] = c["pit"] or r[15] != 0
+            if self.car["safety"] or r[14] == 1:        # slow laps would spoil the sum
+                c["bad"], c["stop"] = True, []
+
+    def pit_loss(self):
+        """(seconds, True if it was measured here)"""
+        seen = sorted(self.store.pits) if self.store else []
+        return (seen[len(seen) // 2], True) if seen else (PIT_LOSS, False)
+
+    def strategies(self):
+        """Up to four ways to finish the race, quickest first, with what each one costs.
+
+        Tyre pace comes from the game's tyre sets, and wear from your own laps. Traffic isn't included.
+        """
+        car = self.car
+        if not self.racing() or car["totalLaps"] < 4 or not car["lap"] or car["compound"] not in (16, 17, 18) or car["weather"] >= 3:
+            return []
+        key = (car["lap"], car["compound"], car["stops"], car["safety"], car["pit"], tuple(self.wearLog[-1:]), len(self.sets), self.ideal)
+        if key == self.plansKey:
+            return self.plans
+        left = car["totalLaps"] - car["lap"] + 1        # this lap included
+        loss = self.pit_loss()[0]
+        life = {16: 16, 17: 24, 18: 34}
+        fitted = self.sets.get("fitted")
+        for k, v in list(self.sets.items()) + ([(fitted["kind"], fitted)] if fitted else []):
+            if k in life and v["life"]:
+                life[k] = v["life"]
+        mine, worn, log = car["compound"], max(car["wear"]), self.wearLog
+        rate = (log[-1] - log[0]) / (len(log) - 1.0) if len(log) >= 2 and log[-1] > log[0] else worn / car["tyreAge"] if car["tyreAge"] >= 2 and worn else 70.0 / life[mine]
+        rate = min(max(rate, .3), 25)
+
+        def slow(w):                                    # seconds a lap that wear costs: gentle, then a cliff
+            return .02 * w + .1 * max(0, w - 70)
+        base = {16: 0.0, 17: .5, 18: 1.0}
+        base = {k: v - base[mine] for k, v in base.items()}
+        options = [k for k in (16, 17, 18) if not self.sets or k in self.sets]
+        for k in options:
+            if k in self.sets:
+                base[k] = min(3.0, max(-4.0, self.sets[k]["delta"] - slow(self.sets[k]["wear"]) + slow(fitted["wear"] if fitted else worn)))
+        stint = {}
+
+        def drive(kind, start, n):
+            """(seconds lost to tyres over n laps, wear at the end)"""
+            if (kind, start) not in stint:
+                r, total, out = rate * life[mine] / life[kind], 0.0, [0.0]
+                for i in range(left):
+                    total += (0 if start == worn and kind == mine else base[kind]) + slow(start + r * (i + .5))
+                    out.append(total)
+                stint[kind, start] = out, r
+            out, r = stint[kind, start]
+            return out[n], start + r * n
+        must = self.ideal > 0 and not car["stops"]      # the game plans a stop, so the rules want one
+        pit_now = loss * (.55 if car["safety"] in (1, 2) else 1)
+        fresh = {k: self.sets[k]["wear"] if k in self.sets else 0 for k in options}
+        found = {}
+
+        def offer(kind, cost, stops, end, pit):
+            if end <= 92 and (kind not in found or cost < found[kind]["raw"]):
+                found[kind] = {"raw": cost, "stops": [[car["lap"] + k - 1, TYRES[c]] for k, c in stops], "wear": int(round(end)), "pit": round(pit, 1)}
+        if not must and not car["pit"]:
+            c, w = drive(mine, worn, left)
+            offer("stay", c, [], w, 0)
+        for k in range(1, left):
+            first, w1 = drive(mine, worn, k)
+            pit = pit_now if k == 1 else loss
+            for c in options:
+                legal = not must or len(self.used | {c}) > 1
+                if legal:
+                    second, w = drive(c, fresh[c], left - k)
+                    cost = first + second + pit
+                    offer("one", cost, [(k, c)], max(w, w1), pit)
+                    offer("one" + str(c), cost, [(k, c)], max(w, w1), pit)
+                    if k == 1:
+                        offer("now", cost, [(k, c)], max(w, w1), pit)
+                    if car["lap"] + k - 1 == self.ideal:
+                        offer("game", cost, [(k, c)], max(w, w1), pit)
+                if left >= 12 and k >= 1:
+                    second_part = None
+                    for j in range(k + 4, left - 3):
+                        mid, wm = drive(c, fresh[c], j - k)
+                        for e in options:
+                            if must and len(self.used | {c, e}) < 2:
+                                continue
+                            last, w = drive(e, fresh[e], left - j)
+                            second_part = first + mid + last + pit + loss
+                            offer("two", second_part, [(k, c), (j, e)], max(w1, wm, w), pit + loss)
+        if "game" in found and "one" in found and found["game"]["raw"] - found["one"]["raw"] < 1.5:
+            found["one"] = dict(found["game"], raw=min(found["game"]["raw"], found["one"]["raw"]))     # as good, and the game agrees
+        picks = sorted(found.values(), key=lambda p: p["raw"])
+        wanted = sorted((found[k] for k in ("stay", "one", "two", "now") if k in found), key=lambda p: p["raw"])
+        plans = []
+        for p in wanted + picks:
+            # a real choice means other tyres or another number of stops. Boxing right now is always worth showing.
+            tyres = [x[1] for x in p["stops"]]
+            if len(plans) < 4 and all(p["stops"] != q["stops"] and (p is found.get("now") or tyres != [x[1] for x in q["stops"]]) for q in plans):
+                plans.append(p)
+        plans.sort(key=lambda p: p["raw"])
+        kinds = [[x[1] for x in p["stops"]] for p in plans]
+        twin = [p for i, p in enumerate(plans) if kinds[i] in kinds[:i]]
+        plans = [p for p in plans if p not in twin] + twin      # the same plan with another lap goes last
+        out = []
+        for i, p in enumerate(plans):
+            n, s = len(p["stops"]), p["stops"]
+            title = "Stay out to the end" if not n else "%s, %s" % ("One stop" if n == 1 else "Two stops", " and ".join("lap %d for %ss" % (a, b.lower()) for a, b in s))
+            notes = []
+            if p["wear"] > 72:
+                notes.append("Risky: the tyres reach about %d%% wear." % p["wear"])
+            if s and s[0][0] == car["lap"]:
+                notes.append("Boxing now brings you out around P%d." % self.rejoin_at(pit_now))
+            out.append({"plan": "ABCD"[i], "title": title, "stops": s, "cost": round(p["raw"] - plans[0]["raw"], 1), "pit": p["pit"], "wear": p["wear"], "note": " ".join(notes)})
+        self.plans, self.plansKey = out, key
+        return out
+
+    def rejoin_at(self, loss):
+        """Your place if you lost this many seconds right now."""
+        rows, me = self.cars, self.cars[self.me]
+        mine = me[8] / 1000.0 + me[9] * 60 + loss
+        return 1 + sum(1 for i, r in enumerate(rows) if i != self.me and r[13] and r[26] == 2 and (r[13] < me[13] or r[8] / 1000.0 + r[9] * 60 < mine))
+
+    @staticmethod
+    def seconds(x):
+        return "about the same" if x < 1 else "about %d second%s slower" % (round(x), "" if round(x) == 1 else "s")
+
+    def strategy_text(self):
+        plans = self.strategies()
+        loss, measured = self.pit_loss()
+        bits = ["Plan A, %s. That's the quickest." % (plans[0]["title"][0].lower() + plans[0]["title"][1:])]
+        said = [[x[1] for x in plans[0]["stops"]]]
+        for p in plans[1:]:
+            tyres = [x[1] for x in p["stops"]]
+            if tyres in said or len(said) == 3:         # the screen shows every plan, but hearing twins helps nobody
+                continue
+            said.append(tyres)
+            bits.append("Plan %s, %s, %s." % (p["plan"], p["title"][0].lower() + p["title"][1:], self.seconds(p["cost"])))
+        bits.append("A stop costs about %d seconds%s." % (round(loss), "" if measured else ", my estimate for now"))
+        return " ".join(bits)
+
+    def plan_text(self, letter):
+        p = next((x for x in self.strategies() if x["plan"] == letter), None)
+        if not p:
+            return "There's no plan %s right now." % letter
+        pit = "You lose about %d seconds in the pits." % round(p["pit"]) if p["stops"] else "No time lost in the pits."
+        return "Plan %s, %s. %s %s %s" % (letter, p["title"][0].lower() + p["title"][1:], "It's the quickest." if not p["cost"] else "It's %s than plan A." % self.seconds(p["cost"]) if p["cost"] >= 1 else "It's level with plan A.",
+                                          pit, p["note"] or "The tyres should last, at about %d%% wear." % p["wear"])
+
+    # ------------------------------------------------------------ coaching over many laps
+
+    def patterns(self):
+        """Habits that cost time in more than one place, over your last clean laps."""
+        s = self.store
+        laps = [x for x in s.laps if x["clean"]][-6:] if s else []
+        if len(laps) < 2 or not s.corners:
+            return []
+        found = {}
+        for lap in laps:
+            for c in s.corners:
+                if not c["n"]:
+                    continue
+                d = diagnose(lap["g"], self.ideal_for(c)["g"], c, "your quickest lap there")
+                if d["loss"] < .03:
+                    continue
+                for words, name, why in HABITS:
+                    if re.search(words, d["title"]):
+                        h = found.setdefault(name, {"name": name, "how": why, "loss": 0.0, "times": 0, "corners": {}})
+                        h["loss"] += d["loss"] / len(laps)
+                        h["times"] += 1
+                        h["corners"][c["n"]] = h["corners"].get(c["n"], 0) + 1
+                        break
+        out = [dict(h, loss=round(h["loss"], 2), laps=len(laps), corners=[n for n, k in sorted(h["corners"].items(), key=lambda x: -x[1])][:5]) for h in found.values() if h["times"] >= 2]
+        return sorted(out, key=lambda h: -h["loss"])[:4]
+
+    def progress(self):
+        """How far you've come from your first laps towards all your best corners in one lap."""
+        s = self.store
+        h = s.history if s else []
+        ideal = self.ideal_ms()
+        if len(h) < 2 or not ideal:
+            return None
+
+        def typical(x):
+            return sorted(x)[len(x) // 2]
+        k = min(3, max(1, len(h) // 2))
+        first, now = s.first or typical([x[1] for x in h[:k]]), typical([x[1] for x in h[-k:]])
+        room = first - ideal
+        recent = [x[1] for x in h[-6:]]
+        mean = sum(recent) / len(recent)
+        corners = []
+        best = [section_time(self.ideal_for(c)["g"], c) for c in s.corners]
+        rows = [x[2] for x in h if len(x) > 2 and len(x[2]) == len(s.corners)]
+        for i, c in enumerate(s.corners):
+            if c["n"] and len(rows) >= 2:
+                j = min(3, max(1, len(rows) // 2))
+                was = sum(r[i] for r in rows[:j]) / j - best[i]
+                is_ = sum(r[i] for r in rows[-j:]) / j - best[i]
+                corners.append({"n": c["n"], "name": c["name"], "was": round(max(0, was), 3), "now": round(max(0, is_), 3)})
+        return {"first": first, "now": now, "best": s.best["ms"], "target": ideal, "laps": s.total,
+                "percent": int(round(min(100, max(0, 100.0 * (first - now) / room)))) if room > 20 else 100,
+                "spread": round(math.sqrt(sum((x - mean) ** 2 for x in recent) / len(recent)) / 1000.0, 2), "corners": corners, "history": [x[1] for x in h[-60:]]}
+
+    def guide(self, n=None):
+        """How to take one corner here: the quickest run through it, and your last clean one on top."""
+        s = self.store
+        laps = s.all() if s else []
+        if not laps or not s.corners:
+            return None
+        n = n or (self.focus["c"]["n"] if self.focus else None)
+        c = next((x for x in s.corners if x["n"] == n), None) or next((x for x in s.corners if x["n"]), None)
+        if not c:
+            return None
+        ref, who = self.ideal_for(c), "your quickest run"
+        if self.rival and section_time(self.rival["g"], c) < section_time(ref["g"], c) - .02:
+            ref, who = self.rival, self.rival["who"]
+        mine = [x for x in laps if x in s.laps]
+        mine = mine[-1] if mine and mine[-1] is not ref else None
+        f = features(ref["g"], c)
+        a = max(0, int((f["brake"] if f["brake"] is not None else max(c["a"] * STEP, f["apex"] - 120)) - 50) // STEP)
+        b = min(len(ref["g"]["t"]) - 1, int(min(max(f["full"], f["apex"] + 60), c["b"] * STEP, f["apex"] + 260) + 40) // STEP)
+
+        flip = s.flip()
+
+        def line(g):
+            return [[g["x"][i] * flip, g["z"][i], "b" if g["brk"][i] > .1 else "t" if g["thr"][i] > .9 else "c"] for i in range(a, b + 1)]
+
+        def point(g, d):
+            i = min(max(int(d) // STEP, 0), len(g["v"]) - 1)
+            return [g["x"][i] * flip, g["z"][i]]
+        g, apex = ref["g"], f["apex"]
+        steps, marks = [], []
+        if f["brake"] is not None:
+            i = int(f["brake"]) // STEP
+            steps.append(["Brake", "%d m before the apex, at %d km/h. Peak pressure about %d%%." % (round(apex - f["brake"]), round(g["v"][i]), round(f["peak"] * 100))])
+            marks.append(["Brake"] + point(g, f["brake"]))
+            if apex - f["release"] >= 10:
+                steps.append(["Off the brake", "%d m before the apex. Ease off as you turn in." % (apex - f["release"])])
+        elif f["minthr"] < .9:
+            steps.append(["Lift", "To about %d%% throttle. No brake needed." % round(f["minthr"] * 100)])
+        steps.append(["Apex", "%d km/h in gear %d." % (round(f["vmin"]), f["gear"])])
+        marks.append(["Apex"] + point(g, apex))
+        if f["full"] < c["b"] * STEP:
+            steps.append(["Full throttle", "%d m after the apex." % (f["full"] - apex) if f["full"] > apex else "By the apex."])
+            marks.append(["Full throttle"] + point(g, f["full"]))
+        out = {"n": c["n"], "name": c["name"], "kind": c["kind"], "who": who, "time": round(section_time(g, c), 3), "steps": steps, "marks": marks,
+               "line": line(g), "tip": TECHNIQUE["slow" if "slow" in c["kind"] else "fast" if "fast" in c["kind"] else "medium"], "mine": None, "advice": None}
+        if max(p[0] for p in out["line"]) - min(p[0] for p in out["line"]) + max(p[1] for p in out["line"]) - min(p[1] for p in out["line"]) < 20:
+            out["line"] = []                            # the game isn't sending positions
+        if mine:
+            d, m = diagnose(mine["g"], g, c, who), features(mine["g"], c)
+            out["mine"] = line(mine["g"]) if out["line"] else None
+            out["advice"] = {"loss": d["loss"], "title": d["title"], "fix": d["fix"], "facts": d["facts"]}
+            away = self.offset(mine["g"], g, apex // STEP) if out["line"] else None
+            if away is not None and abs(away) >= .5:
+                out["advice"]["facts"].append(["Line at the apex", "%.1f m %s" % (abs(away), "tighter" if away > 0 else "wider")])
+            if m["brake"] is not None:
+                out["marks"].append(["You braked"] + point(mine["g"], m["brake"]))
+        return out
+
+    @staticmethod
+    def offset(g, r, i):
+        """Metres between two lines beside point i of r. Positive means g is nearer the inside."""
+        lo, hi = max(0, i - 6), min(len(r["x"]) - 1, i + 6)
+        ux, uz = r["x"][i] - r["x"][lo], r["z"][i] - r["z"][lo]
+        vx, vz = r["x"][hi] - r["x"][i], r["z"][hi] - r["z"][i]
+        turn, size = ux * vz - uz * vx, math.hypot(r["x"][hi] - r["x"][lo], r["z"][hi] - r["z"][lo])
+        if abs(turn) < 1 or size < 1:
+            return None
+        nx, nz = -(r["z"][hi] - r["z"][lo]) / size, (r["x"][hi] - r["x"][lo]) / size
+        j = min(range(max(0, i - 8), min(len(g["x"]), i + 9)), key=lambda k: math.hypot(g["x"][k] - r["x"][i], g["z"][k] - r["z"][i]))
+        away = (g["x"][j] - r["x"][i]) * nx + (g["z"][j] - r["z"][i]) * nz
+        return round(away if turn > 0 else -away, 1) if abs(away) < 15 else None
+
+    def coach(self, n=None):
+        with self.lock:
+            f = self.focus
+            return {"guide": self.guide(n), "focus": f["c"]["n"] if f else None, "progress": self.progress(), "patterns": self.patterns(), "strategies": self.strategies(),
+                    "pit": self.pit_loss(), "corners": [[c["n"], c["name"]] for c in self.store.corners if c["n"]] if self.store else [], "race": self.racing()}
+
+    # ------------------------------------------------------------ keeping everything
+
+    def keep(self, lap, finished=False):
+        """Add a lap, or just the latest summary, to the permanent archive."""
+        s = self.store
+        if not self.folder or not s or not (lap or self.archiveId):
+            return
+        if not self.archiveId:
+            self.archiveId = Archive(self.folder).start(self.uid)
+        car = self.car
+        Archive(self.folder).add(self.archiveId, {
+            "track": car["track"], "name": TRACKS.get(car["track"], "Track %d" % car["track"]), "key": self.storeKey, "length": s.length, "session": SESSIONS.get(car["session"], "Session"),
+            "position": car["position"] if self.racing() else 0, "totalLaps": car["totalLaps"] if self.racing() else 0, "finished": finished,
+            "corners": s.corners, "radio": self.radio[-2000:]}, lap)
 
     def ideal_ms(self):
         s = self.store
@@ -1265,7 +1823,8 @@ class Engine:
                 "messages": [dict(m, age=round(now - m["at"], 1)) for m in list(self.messages)[-12:]],
                 "ahead": [self.name(ahead[0]), ahead[1]] if ahead[0] is not None else None,
                 "behind": [self.name(behind[0]), behind[1]] if behind[0] is not None else None,
-                "window": [self.ideal, self.latest, self.rejoin], "laps": self.sessionLaps[-8:], "level": self.level, "ref": self.refMode, "listening": self.listenUntil > now}
+                "window": [self.ideal, self.latest, self.rejoin], "laps": self.sessionLaps[-8:], "level": self.level, "ref": self.refMode, "listening": self.listenUntil > now,
+                "plan": [self.strategies()[0]["title"], self.strategies()[0]["stops"]] if self.strategies() else None}
 
     def debrief(self, lap_id, mode):
         with self.lock:
@@ -1286,7 +1845,7 @@ class Engine:
 
             def series(x):
                 return {"v": [round(x["v"][i]) for i in pick], "thr": [round(x["thr"][i], 2) for i in pick], "brk": [round(x["brk"][i], 2) for i in pick]}
-            shape = (ref or lap)["g"]
+            shape, flip = (ref or lap)["g"], s.flip()
             moved = max(shape["x"]) - min(shape["x"]) > 50
             return {
                 "laps": [{k: x[k] for k in ("id", "lap", "ms", "clean", "invalid", "pit", "tyre", "age", "s", "when")} for x in listed],
@@ -1296,7 +1855,7 @@ class Engine:
                 "rows": rows, "corners": [[c["n"], c["a"] * STEP, c["apex"] * STEP, c["b"] * STEP] for c in s.corners],
                 "mine": series(g), "ref": series(ref["g"]) if ref else None,
                 "delta": [round(g["t"][i] - ref["g"]["t"][i], 3) for i in pick] if ref else [],
-                "map": [[round(shape["x"][i]), round(shape["z"][i])] for i in pick] if moved else [],
+                "map": [[round(shape["x"][i] * flip), round(shape["z"][i])] for i in pick] if moved else [],
                 "habits": habits(g, s.length), "refHabits": habits(ref["g"], s.length) if ref else None,
                 "history": s.history, "plan": self.plan()}
 
@@ -1456,6 +2015,10 @@ class Demo:
             f = (tt - p[1]) / (q[1] - p[1])
             d = p[0] + (q[0] - p[0]) * f
             x, z = self.where(d)
+            if i == me:                                 # you take a slightly different line each lap
+                (x0, z0), (x1, z1) = self.where(d - 4), self.where(d + 4)
+                size, off = math.hypot(x1 - x0, z1 - z0) or 1, 2.2 * math.sin(d / 130.0 + lap * 1.3)
+                x, z = x - (z1 - z0) / size * off, z + (x1 - x0) / size * off
             struct.pack_into("<fff", mo, 29 + i * 54, x, 0, z)
             gap = int(1000 * (offset - lines[i - 1][1])) if i else 0
             s = 0 if d < 1760 else 1 if d < 3520 else 2
@@ -1475,6 +2038,11 @@ class Demo:
             struct.pack_into("<BbbBHBbB", se, 29, 0, 38, 27, 15, self.length, 15, -1, 0)
             se[29 + 653], se[29 + 654], se[29 + 655] = 9, 11, 7
             out.append(bytes(se))
+            ts = head(12, 231)
+            ts[29] = me
+            for j, (kind, worn, life, delta) in enumerate([(17, int(wear), 20, 0), (16, 0, 13, -int(450 + wear * 20)), (18, 0, 28, int(450 - wear * 20))]):
+                struct.pack_into("<7BhB", ts, 30 + j * 10, 16 + j, kind, worn, 1, 0, life, life, delta, j == 0)
+            out.append(bytes(ts))
             pa = head(4, layout(4, 2026)[2])
             pa[29] = len(lines)
             for i in range(len(lines)):
@@ -1816,6 +2384,7 @@ class App:
         self.netError = ""
         self.apple, self.voiceList, self.voiceNote, self.voiceId = None, [], "", ""
         self.voiceLock = threading.Lock()
+        threading.Thread(target=Archive(folder).adopt, args=(folder,), daemon=True).start()
         self.marker = os.path.join(folder, "voice_starting")
         settings = {}
         try:
@@ -1991,6 +2560,16 @@ class App:
             with self.press:
                 self.phones -= 1
 
+    def debrief(self, q):
+        """The Debrief page, for this session or an old one."""
+        if not q.get("session"):
+            return self.engine.debrief(q.get("lap"), q.get("ref"))
+        if self.past[0] != q["session"]:
+            self.past = (q["session"], Archive(self.folder).engine(self.folder, q["session"]))
+        return self.past[1].debrief(q.get("lap"), q.get("ref")) if self.past[1] else {"laps": []}
+
+    past = (None, None)
+
     def set_demo(self, on):
         if on and not self.demo:
             e = Engine(None)
@@ -2073,7 +2652,7 @@ header{display:flex;gap:9px;min-height:54px}
 #lap i{position:absolute;inset:0 auto 0 0;width:9px;background:linear-gradient(#00923f 33.3%,#fff 33.3% 66.6%,#e3101a 66.6%)}
 #bar{flex:1;border-radius:4px;padding:6px 16px;display:flex;flex-wrap:wrap;gap:0 16px;align-items:center;justify-content:space-between;background:#fff;color:var(--ink)}#bar b{font-size:22px}
 #bar.live{background:#0b7a3e;color:#fff}#bar.yellow{background:#ffd60a;color:var(--ink)}#bar.orange{background:#ff8a00;color:var(--ink)}#bar.blue{background:#2f6bff;color:#fff}#bar.purple{background:#7a1fd1;color:#fff}
-nav{display:flex;background:var(--p);border-radius:4px 18px 4px 4px;overflow:hidden}nav button{border-radius:0;background:none;min-height:54px;padding:0 18px}
+nav{display:flex;background:var(--p);border-radius:4px 18px 4px 4px;overflow:hidden}nav button{border-radius:0;background:none;min-height:54px;padding:0 14px}
 [hidden]{display:none!important}
 /* live */
 #live{flex:1;display:grid;gap:9px;grid-template-columns:232px minmax(0,1fr) 272px;grid-template-rows:minmax(0,1fr) auto}
@@ -2104,18 +2683,29 @@ nav{display:flex;background:var(--p);border-radius:4px 18px 4px 4px;overflow:hid
 .bars{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:5px 12px;align-items:center;font-size:16px}.bars i{display:block;height:16px;background:#ff3b2e}.bars i.g{background:#2fdc7e}.seg:empty{display:none}.hab{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.hab b{display:block;font-size:26px}
 #setup .p{padding:16px 18px}#setup ol{margin:8px 0 0;padding-left:1.3em;line-height:1.55}.set{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}.set b{display:block;font-size:26px}textarea{width:100%;height:180px;background:#0a0707;color:#fff;border:1px solid #6b5a5b;border-radius:4px;font:16px/1.4 ui-monospace,Menlo,monospace;padding:10px;margin-top:10px;-webkit-user-select:text;user-select:text}
 #empty{padding:60px 20px;text-align:center}#empty p{max-width:34em;margin:10px auto 0;color:var(--dim);font-size:18px}
+/* coach and history */
+#coach,#history{display:flex;flex-direction:column;gap:9px}.head{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap}.head b{font-size:26px}
+.track{position:relative;height:26px;margin:38px 0 30px;background:var(--line);border-radius:3px}.track>i{position:absolute;inset:0 auto 0 0;background:linear-gradient(90deg,var(--red),var(--yel));border-radius:3px}.track>span{position:absolute;top:-30px;font-size:16px;white-space:nowrap}.track>span.lo{top:31px}.track>u{position:absolute;top:-4px;width:4px;height:34px;background:#fff;text-decoration:none}
+#guide{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:14px}#guide svg{display:block;width:100%;max-height:460px;background:#0a0707;border-radius:4px}#guide ol{list-style:none;margin:10px 0;padding:0}#guide li{display:grid;grid-template-columns:8.4em minmax(0,1fr);gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:18px}#guide li b{color:var(--yel)}
+.say{background:var(--red);padding:12px 16px;border-radius:4px 4px 18px 4px}.say b{font-size:21px;display:block}.say span{color:#ffe3e3}
+.pl{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:4px 14px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.pl>b:first-child{font-size:34px;color:var(--yel)}.pl .st{grid-column:2/-1;display:flex;gap:3px;height:16px}.pl .st i{border-radius:2px;font-style:normal}.pl .dim{display:block;font-size:16px}
+.cp{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:7px 12px;align-items:center;font-size:16px}.cp>div{position:relative;height:16px;background:#1f1718}.cp i{position:absolute;inset:0 auto 0 0;background:#6b5a5b}.cp i+i{background:#ff3b2e}.cp i.ok{background:#2fdc7e}
+.ses{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto auto;gap:14px;align-items:center;width:100%;min-height:62px;padding:8px 16px;text-align:left;background:var(--p);border-radius:4px 4px 18px 4px}.ses small{display:block;font-size:15px;color:var(--dim);font-weight:600}.ses b{font-size:22px}
+table{width:100%;border-collapse:collapse;font-size:17px}th{text-align:left;color:var(--dim);font-weight:600}th,td{padding:7px 10px 7px 0;border-bottom:1px solid var(--line)}td button{min-height:40px}a.btn{display:inline-flex;align-items:center;min-height:46px;padding:0 15px;border-radius:4px;background:var(--line);color:#fff;text-decoration:none}
+#fbar{height:10px;background:#7d0409;margin:8px 0 6px;border-radius:2px}#fbar i{display:block;height:100%;background:var(--yel);border-radius:2px}#focus svg{display:block;width:100%;height:120px;margin-top:6px}
+#bar.cutl{background:#ff8a00;color:var(--ink)}
 /* start */
 #start{position:fixed;inset:0;background:var(--red);display:flex;flex-direction:column;justify-content:center;padding:6vw;gap:16px;z-index:5;overflow:hidden}#start svg{position:absolute;inset:0;width:100%;height:100%}#start>*:not(svg){position:relative}#start h1{font-size:clamp(52px,9vw,104px);line-height:.95}#start p{font-size:22px;max-width:17em}#start button{align-self:flex-start;min-height:72px;font-size:26px;padding:0 34px}
 @media(min-width:901px) and (max-height:730px){#car{min-height:150px}#gear{font-size:clamp(110px,15vw,170px)}#speed{font-size:60px}.meters span{height:112px}#ot{margin-top:6px}#delta{min-height:70px;padding:4px 18px}#dn{font-size:60px}#tyres{min-height:150px}#order{min-height:120px}#radio{min-height:0}#focus p{font-size:15px}}
 #say.long{font-size:17px}
-@media(max-width:900px){#live{grid-template-columns:1fr 1fr;grid-template-rows:auto}#mid{grid-column:1/-1;order:-1}#radio{flex-wrap:wrap;order:-2}#say{flex-basis:75%}#ask{max-width:none;width:100%}#order{max-height:320px}.two{grid-template-columns:1fr}.three{grid-template-columns:1fr}header{flex-wrap:wrap}#bar{order:3;flex-basis:100%;min-height:50px}#lap{flex:1}nav button{padding:0 12px}#car{min-height:240px}}
+@media(max-height:800px){#focus svg{height:84px}}@media(max-width:900px){#guide{grid-template-columns:1fr}.ses{grid-template-columns:1fr auto}#live{grid-template-columns:1fr 1fr;grid-template-rows:auto}#mid{grid-column:1/-1;order:-1}#radio{flex-wrap:wrap;order:-2}#say{flex-basis:75%}#ask{max-width:none;width:100%}#order{max-height:320px}.two{grid-template-columns:1fr}.three{grid-template-columns:1fr}header{flex-wrap:wrap}#bar{order:3;flex-basis:100%;min-height:50px}#lap{flex:1}nav button{padding:0 12px}#car{min-height:240px}}
 @media(max-width:560px){#live{grid-template-columns:1fr}.facts{grid-template-columns:1fr 1fr}.card{grid-template-columns:54px minmax(0,1fr) auto;padding:10px}.card>b{font-size:28px}nav{flex-basis:100%}nav button{flex:1}}
 </style></head><body>
 <div id="app"><header><div id="lap" class="cut"><i></i><h1 style="font-size:inherit" id="lapn">Lap &#8211;</h1><span id="lapt"></span></div>
 <div id="bar" role="status"><b id="st">Connecting</b><span id="sd"></span></div>
-<nav role="tablist"><button role="tab" data-v="live" aria-selected="true">Live</button><button role="tab" data-v="debrief" aria-selected="false">Debrief</button><button role="tab" data-v="setup" aria-selected="false">Setup</button></nav></header>
+<nav role="tablist"><button role="tab" data-v="live" aria-selected="true">Live</button><button role="tab" data-v="coach" aria-selected="false">Coach</button><button role="tab" data-v="debrief" aria-selected="false">Debrief</button><button role="tab" data-v="history" aria-selected="false">History</button><button role="tab" data-v="setup" aria-selected="false">Setup</button></nav></header>
 
-<div id="live"><div id="left"><section class="p cut" id="order"></section><section class="cut" id="focus"><span id="fh">Working on</span><b id="fn">&#8211;</b><p id="ft"></p></section></div>
+<div id="live"><div id="left"><section class="p cut" id="order"></section><section class="cut" id="focus"><span id="fh">Working on</span><b id="fn">&#8211;</b><p id="ft"></p><div id="fbar" hidden role="img"><i></i></div><div id="fg"></div></section></div>
 <div id="mid"><div id="leds" aria-hidden="true"></div>
 <section id="car" aria-label="Car"><svg aria-hidden="true" viewBox="0 0 590 300" preserveAspectRatio="none"><path d="M0 0H250L130 300H0ZM430 0H590V300H310Z" fill="#a8040b"/><path d="M250 0h10L140 300h-10Z" fill="#ffe100"/></svg>
 <div><b id="speed">0</b><div>km/h</div><b id="ot">Overtake off</b></div><div><b id="gear">N</b></div>
@@ -2124,11 +2714,17 @@ nav{display:flex;background:var(--p);border-radius:4px 18px 4px 4px;overflow:hid
 <section class="p cut"><div id="strip" aria-label="Corners this lap"></div><div class="facts"><div>This lap<b id="now">&#8211;</b></div><div>Last lap<b id="last">&#8211;</b></div><div>Your best<b id="best" class="grn">&#8211;</b></div><div>Sector<b id="sec">&#8211;</b></div></div></section></div>
 <div id="right"><section class="p" id="tyres" aria-label="Tyres"><div class="kv" style="padding:0"><b id="cmp">Tyres</b><span id="age"></span></div>
 <svg viewBox="0 0 254 250" role="img" aria-label="Tyre life and temperature"><g stroke="#6b5a5b" stroke-width="3"><path d="M84 52L120 62M84 66L118 78M170 52L134 62M170 66L136 78M88 186L114 180M88 200L116 200M166 186L140 180M166 200L138 200"/></g><path d="M90 104H164L172 130V196H82V130Z" fill="#35292a"/><path d="M70 34Q127 6 184 34V44Q127 22 70 44Z" fill="#c9060f"/><path d="M70 34Q127 6 184 34V37Q127 11 70 37Z" fill="#fff"/><path d="M120 20Q127 8 134 20L141 84L164 108Q171 132 162 160L143 190L139 222H115L111 190L92 160Q83 132 90 108L113 84Z" fill="#dc0a14"/><path d="M134 20L141 84L164 108Q171 132 162 160L143 190L139 222H127V12Q131 12 134 20Z" fill="#a8040b"/><path d="M127 118L137 136L132 222H122L117 136Z" fill="#7d0308"/><rect x="116" y="82" width="22" height="34" rx="10" fill="#0a0707"/><circle cx="127" cy="102" r="7.5" fill="#ffe100"/><path d="M127 80V92M117 104Q117 90 127 90Q137 90 137 104" fill="none" stroke="#8c7b7c" stroke-width="3"/><path d="M97 122L110 128V140L96 134ZM157 122L144 128V140L158 134Z" fill="#0a0707"/><rect x="84" y="224" width="86" height="15" rx="2" fill="#c9060f"/><rect x="84" y="224" width="86" height="4" fill="#fff"/><g id="w"></g></svg></section>
-<section class="p"><div class="kv"><span class="dim">Pit window</span><b id="pw">&#8211;</b></div><div class="kv"><span class="dim">Fuel at finish</span><b id="fuel">&#8211;</b></div><div class="kv"><span class="dim">Tyre wear</span><b id="wear">&#8211;</b></div></section>
+<section class="p"><div class="kv"><span class="dim" id="pwl">Pit window</span><b id="pw">&#8211;</b></div><div class="kv"><span class="dim">Fuel at finish</span><b id="fuel">&#8211;</b></div><div class="kv"><span class="dim">Tyre wear</span><b id="wear">&#8211;</b></div></section>
 <div class="cut" style="overflow:hidden"><div class="gap"><span><span class="dim">Ahead</span><br><span id="an">&#8211;</span></span><b id="ag">&#8211;</b></div><div class="gap" id="bb"><span><span class="dim">Behind</span><br><span id="bn">&#8211;</span></span><b id="bg">&#8211;</b></div></div></div>
 <section class="p" id="radio" aria-label="Race engineer"><div class="w" aria-hidden="true"><i></i><i></i><i></i><i></i></div><div id="say" aria-live="polite"><small id="who">Your engineer</small><span id="msg">I'm listening. Get out on track and I'll talk you through it.</span></div><div id="ask"></div></section></div>
 
-<div id="debrief" hidden><section class="p" id="empty"><h2>No laps to look at yet</h2><p>Drive two clean laps with Pit Wall open. I'll compare them corner by corner and show you where the time went. To see how it works first, start the demo race in Setup.</p></section>
+<div id="coach" hidden><section class="p" id="cstrat" hidden></section><section class="p" id="cprog"></section>
+<section class="p"><div class="head"><h2 id="gh">How to take each corner</h2><div class="chips" id="gc" style="flex:0 1 auto"></div></div><div id="guide" style="margin-top:10px"></div></section>
+<div class="two" style="grid-template-columns:1fr 1fr"><section class="p" id="cpat"></section><section class="p" id="ccor"></section></div></div>
+
+<div id="history" hidden></div>
+
+<div id="debrief" hidden><section class="p" id="past" hidden><div class="head"><b id="pastn"></b><button class="y" id="pastx">Back to this session</button></div></section><section class="p" id="empty"><h2>No laps to look at yet</h2><p>Drive two clean laps with Pit Wall open. I'll compare them corner by corner and show you where the time went. To see how it works first, start the demo race in Setup.</p></section>
 <div id="full" style="display:contents"><div class="tools"><div class="chips" id="chips"></div><div class="seg" id="refs" role="group" aria-label="Compare with"></div></div>
 <div class="two"><section class="p" id="map"></section><section id="top"></section></div>
 <section class="p cut" id="trace"><div class="key"><b>White: this lap</b><b class="grn" id="kr"></b><span class="dim" id="kc" style="margin-left:auto"></span></div><svg id="tr" role="img" aria-label="Speed, throttle, brake and time lost by distance"></svg><div id="detail"></div></section>
@@ -2180,19 +2776,19 @@ function micOn(on){if(on&&!SR){micNote='This browser can\'t listen. Open this pa
 $('mic').onclick=()=>{if(!micWant&&!armed)$('go').onclick();else micOn(!micWant)};
 $('cl').onclick=e=>{const b=e.target.closest('button');if(b)post('/claude?on='+b.dataset.v)};$('cm').onclick=e=>{const b=e.target.closest('button');if(b)post('/claude?model='+b.dataset.v)};$('cc').onclick=()=>post('/claude');
 // controls
-const show=v=>{view=v;for(const b of document.querySelectorAll('nav button')){b.setAttribute('aria-selected',b.dataset.v===v);$(b.dataset.v).hidden=b.dataset.v!==v}if(v==='debrief')load();scrollTo(0,0)};
+const show=v=>{view=v;if(v==='coach')loadCoach();if(v==='history')loadHistory();for(const b of document.querySelectorAll('nav button')){b.setAttribute('aria-selected',b.dataset.v===v);$(b.dataset.v).hidden=b.dataset.v!==v}if(v==='debrief')load();scrollTo(0,0)};
 for(const b of document.querySelectorAll('nav button'))b.onclick=()=>show(b.dataset.v);
 $('ask').innerHTML='<form id="tf"><input id="ti" aria-label="Talk to your engineer" placeholder="Talk to me: why am I slow in corner 4?" autocomplete="off" enterkeyhint="send"><button class="y">Send</button></form><div id="quick">'+[['where am i losing time','Where am I losing?'],['gaps','Gaps'],['tyres','Tyres'],['fuel','Fuel'],['strategy','Strategy']].map(([k,t])=>`<button type="button" data-q="${k}">${t}</button>`).join('')+'</div>';
 const say=q=>post('/ask?q='+encodeURIComponent(q)),ask=say;
 $('quick').onclick=e=>{const q=e.target.dataset.q;if(q)say(q)};$('tf').onsubmit=e=>{e.preventDefault();const q=$('ti').value.trim();if(q)say(q);$('ti').value='';$('ti').blur()};
-const LV={coach:['Full coaching','Tells you what to change before your weakest corner, every lap, plus lap times, gaps, tyres and strategy.'],normal:['Race calls','Lap times, gaps, tyres and strategy. No corner coaching.'],quiet:['Urgent only','Only flags, safety cars, damage and penalties. You can still ask.']};
+const LV={coach:['Full coaching','Tells you what to change before your weakest corner, every lap, plus lap times, gaps, tyres and strategy.'],normal:['Race calls','Lap times, gaps, tyres and strategy. No corner coaching.'],quiet:['Essential only','Silence, except for a safety car, a red flag, rain starting, serious damage, worn-out tyres or your pit stop. You can still ask.']};
 $('levels').onclick=e=>{const l=e.target.dataset.l;if(l)post('/set?level='+l)};
 $('modes').onclick=e=>{const l=e.target.dataset.l;if(l)post('/set?ref='+l)};
 $('mute').onclick=()=>{muted=!muted;if(muted&&sy)sy.cancel();$('mute').setAttribute('aria-pressed',muted);put('mute',muted?'Voice muted':'Mute voice')};
 $('test').onclick=()=>{armed=true;speak('Radio check. Okay, corner 4 next. Brake a little later. Good, you found 2 tenths.',true)};
 $('nat').onclick=()=>{put('vs','Looking for natural voices');post('/voice').then(()=>setTimeout(()=>$('test').onclick(),700))};
 $('vl').onclick=e=>{const b=e.target.closest('button');if(b)post('/voice?id='+encodeURIComponent(b.dataset.v)).then(()=>setTimeout(()=>{choose();$('test').onclick()},500))};
-$('demo').onclick=()=>{const on=!(S&&S.demo);post('/demo?on='+(on?1:0));lapSel=null;lastMsg=null;D=null;if(on)show('live')};
+$('demo').onclick=()=>{const on=!(S&&S.demo);post('/demo?on='+(on?1:0));lapSel=null;old='';$('past').hidden=true;gn=null;lastMsg=null;D=null;if(on)show('live')};
 $('rep').onclick=()=>fetch('/report').then(r=>r.text()).then(t=>{$('rt').hidden=false;$('rt').value=t;$('rt').focus();$('rt').setSelectionRange(0,t.length);try{document.execCommand('copy');put('rep','Report copied')}catch(e){}});
 // live
 $('leds').innerHTML='<i></i>'.repeat(15);const leds=[...$('leds').children],P=[[58,166,28,50],[168,166,28,50],[62,36,22,44],[170,36,22,44]];
@@ -2206,11 +2802,12 @@ function draw(d){const c=d.car,ov=S&&S.voice,first=!S;S=d;if(ov!==d.voice)choose
  let cls=d.live?'live':'',t=d.live?(d.demo?'Demo race':d.track||'Connected'):d.total?'Signal lost':'Waiting for the game',s=d.live?d.rate+' packets a second':d.total?'Paused, or in a menu':'Open Setup for the game settings';
  if(d.badFormat&&!c.format){t='Format '+d.badFormat+' is not supported';s='Set UDP Format to 2026'}else if(d.netError){t='Network problem';s=d.netError}else if(d.sizes){s='Some packets look different. Open Setup, then Show report'}
  if(d.live){if(c.safety===1||c.safety===2){cls='orange';t=c.safety===1?'Safety car':'Virtual safety car';s='No overtaking'}else if(c.flag===3){cls='yellow';t='Yellow flag';s='Slow down, no overtaking'}else if(c.flag===2){cls='blue';t='Blue flag';s='Let the faster car through'}else if(c.pit){cls='purple';t='In the pits';s=''}else if(!d.sizes&&!d.netError)s=(c.weather>=3?'Wet':'Dry')+', '+c.airTemp+'\u00b0C air, '+c.trackTemp+'\u00b0C track'}
+ if(d.live&&c.invalid&&!c.safety&&c.flag!==3&&!c.pit){cls='cutl';t='Track limits: lap deleted';s='Clears at the line'}
  $('bar').className=cls;put('st',t);put('sd',s);
  if(d.listening&&!was){if(d.mac&&sy)sy.cancel();click()}was=d.listening;$('radio').classList.toggle('hear',d.listening);
  const m=d.messages[d.messages.length-1];
  if(m){if(lastMsg===null)lastMsg=m.age<4?m.id-1:m.id;if(!hearing)put('msg',d.thinking?'Looking at your data':d.listening&&d.mac?'Go ahead':m.text);$('say').classList.toggle('long',m.text.length>130);if(!hearing)put('who',d.thinking?'You: '+d.thinking:d.listening?(d.mac?'Listening':'Listening on your phone'):m.heard?'You: '+m.heard:'Your engineer');for(const x of d.messages)if(x.id>lastMsg){lastMsg=x.id;if(x.age<8){if(x.radio)setTimeout(()=>speak(x.say,true),1200);else speak(x.say,x.urgent,x.kind==='answer'&&!!x.heard)}}}
- if(d.rev!==rev){rev=d.rev;if(view==='debrief')load()}
+ if(d.rev!==rev){rev=d.rev;if(view==='debrief'&&!old)load();if(view==='coach'||view==='live')loadCoach()}
  if(view==='setup'){const ap=d.voice.startsWith('apple:');put('vn',d.voiceNote||(ap?'Using the iPad\'s own voice. Tap another to hear it.':'Using the page\'s voice. Tap another to hear it.'));html('vl',(ap?d.voices.slice(0,14).map(v=>['apple:'+v[0],v[1].replace(/ ?\((premium|enhanced)\)/i,''),v[2]+', '+(v[3]===3?'Premium':v[3]===2?'Enhanced':'basic')]):webVoices().slice(0,10).map(v=>['web:'+v.voiceURI,v.name,v.lang])).map(([i,n,l])=>`<button data-v="${esc(i)}" aria-pressed="${ap?i===d.voice:!!voice&&i==='web:'+voice.voiceURI}">${esc(n)}<small>${esc(l)}</small></button>`).join(''));if(d.mac&&d.claude){const k=d.claude;put('cn',k.note);html('cl',[[1,'Claude answers'],[0,'Pit Wall only']].map(([v,n])=>`<button data-v="${v}" aria-pressed="${k.on===!!v}">${n}</button>`).join(''));html('cm',k.on?[['haiku','Fastest'],['sonnet','Deeper']].map(([v,n])=>`<button data-v="${v}" aria-pressed="${k.model===v}">${n}</button>`).join(''):'')}put('ph',d.mac?'While the microphone is on, button 1 opens it, so you can ask without saying "Hey engineer".':d.phone?'Phone radio is connected. Button 1 opens its microphone.':'To ask your own questions with button 1, open http://'+(d.ip||'(join Wi-Fi)')+':'+d.phonePort+' on your iPhone.');html('btns',d.buttons.map((b,i)=>`<b>UDP Action ${i+1}</b><span>${b}</span>`).join(''));put('ip',d.ip||'Join Wi-Fi');put('port',d.port);put('demo',d.demo?'Stop demo race':'Start demo race');
   html('levels',Object.keys(LV).map(k=>`<button data-l="${k}" aria-pressed="${d.level===k}">${LV[k][0]}</button>`).join(''));put('lh',LV[d.level][1]);html('modes',[['best','Chase my best'],['rival','Chase the fastest rival']].map(([k,n])=>`<button data-l="${k}" aria-pressed="${d.ref===k}">${n}</button>`).join(''))}
  if(view!=='live')return;
@@ -2227,11 +2824,45 @@ function draw(d){const c=d.car,ov=S&&S.voice,first=!S;S=d;if(ov!==d.voice)choose
  else html('order','<h3><span>This session</span><span>Lap time</span></h3>'+(d.laps.length?d.laps.slice(-rows).reverse().map(r=>`<div class="row ${r[1]===d.best?'me':''}"><span>${r[0]}</span><span class="n"></span><span class="${r[2]?'':'dim'}">${time(r[1])}</span></div>`).join(''):'<p class="dim" style="padding:4px 12px">Your laps will show here.</p>'));
  const k=C[c.compound]||['Tyres','#fff'];put('cmp',k[0]);$('cmp').style.color=k[1];put('age',c.compound?c.tyreAge+' laps old':'');
  P.forEach(([px,y,pw,h],i)=>{const l=Math.max(0,Math.min(100,100-c.wear[i])),e=$('f'+i);e.setAttribute('y',y+h*(1-l/100));e.setAttribute('height',h*l/100);e.setAttribute('fill',l>70?'#2fdc7e':l>50?'#ffd60a':l>35?'#ff8a00':'#ff3b2e');put('l'+i,Math.round(l)+'%');put('t'+i,c.temps[i]+'\u00b0C')});
- put('pw',d.race&&d.window[0]?'Lap '+d.window[0]+'\u2013'+d.window[1]:'\u2013');put('fuel',d.race?sg(c.fuel,1)+' laps':'\u2013');$('fuel').className=!d.race?'':c.fuel<0?'loss':'grn';put('wear',Math.round(Math.max(...c.wear))+'%');
+ const pn=d.plan&&d.race;put('pwl',pn?'Plan A':'Pit window');put('pw',pn?(d.plan[1].length?d.plan[1].map(x=>'L'+x[0]+' '+x[1]).join(', '):'Stay out'):d.race&&d.window[0]?'Lap '+d.window[0]+'\u2013'+d.window[1]:'\u2013');put('fuel',d.race?sg(c.fuel,1)+' laps':'\u2013');$('fuel').className=!d.race?'':c.fuel<0?'loss':'grn';put('wear',Math.round(Math.max(...c.wear))+'%');
  const A=d.ahead,B=d.behind;put('an',A?A[0]:'\u2013');put('ag',A&&A[1]?A[1].toFixed(1):'\u2013');put('bn',B?B[0]:'\u2013');put('bg',B&&B[1]?B[1].toFixed(1):'\u2013');$('bb').className='gap'+(B&&B[1]&&B[1]<1?' near':'')}
+// coach
+let K=null,gn=null,cb=false;const TY={Soft:'#ff5a4f',Medium:'#ffd60a',Hard:'#fff'};
+function loadCoach(){if(cb)return;cb=true;fetch('/coach'+(gn?'?corner='+gn:'')).then(r=>r.json()).then(k=>{K=k;coach()}).catch(()=>{}).finally(()=>cb=false)}
+$('gc').onclick=e=>{const b=e.target.closest('button');if(b){gn=+b.dataset.n;cb=false;loadCoach()}};
+function corner(g,W,H,small){const all=g.line.concat(g.mine||[]),mx=(Math.min(...all.map(p=>p[0]))+Math.max(...all.map(p=>p[0])))/2,mz=(Math.min(...all.map(p=>p[1]))+Math.max(...all.map(p=>p[1])))/2;
+ // turn the picture so you always arrive from the bottom
+ const a=g.line[0],b=g.line[Math.min(8,g.line.length-1)],an=Math.atan2(b[1]-a[1],b[0]-a[0])+Math.PI/2,co=Math.cos(-an),si=Math.sin(-an),R=p=>[(p[0]-mx)*co-(p[1]-mz)*si,(p[0]-mx)*si+(p[1]-mz)*co];
+ const q=all.map(R),x0=Math.min(...q.map(p=>p[0])),x1=Math.max(...q.map(p=>p[0])),y0=Math.min(...q.map(p=>p[1])),y1=Math.max(...q.map(p=>p[1])),pad=small?12:64,sc=Math.min((W-2*pad)/(x1-x0||1),(H-2*(small?12:36))/(y1-y0||1)),P=p=>{const r=R(p);return[(W-(x1-x0)*sc)/2+(r[0]-x0)*sc,(H-(y1-y0)*sc)/2+(r[1]-y0)*sc]},L=l=>l.map((p,i)=>(i?'L':'M')+P(p).map(v=>v.toFixed(1)).join(' ')).join('');
+ const col={b:'#ff3b2e',c:'#ffd60a',t:'#2fdc7e'};let s=`<path d="${L(g.line)}" fill="none" stroke="#2c2223" stroke-width="${Math.max(small?12:26,13*sc)}" stroke-linejoin="round" stroke-linecap="round"/>`;
+ for(let i=0,j;i<g.line.length-1;i=j){j=i+1;while(j<g.line.length-1&&g.line[j][2]===g.line[i][2])j++;s+=`<path d="${L(g.line.slice(i,j+1))}" fill="none" stroke="${col[g.line[i][2]]}" stroke-width="${small?5:8}" stroke-linejoin="round" stroke-linecap="round"/>`}
+ if(g.mine&&!small)s+=`<path d="${L(g.mine)}" fill="none" stroke="#fff" stroke-width="3" stroke-dasharray="8 7"/>`;
+ if(!small){let used=[];for(const [n,x,z] of g.marks){const p=P([x,z]),me=n==='You braked',right=me?p[0]<W/2-40:p[0]>=W/2-40;let y=p[1];while(used.some(u=>u[1]===right&&Math.abs(u[0]-y)<24))y+=me?24:-24;used.push([y,right]);
+  const tx=p[0]+(right?24:-24);s+=`<path d="M${p[0]} ${p[1]}L${tx} ${y}" stroke="${me?'#fff':'#ffe100'}" stroke-width="2"/><circle cx="${p[0]}" cy="${p[1]}" r="7" fill="${me?'#fff':'#ffe100'}" stroke="#0a0707" stroke-width="2"/><text x="${tx+(right?5:-5)}" y="${y+6}" text-anchor="${right?'start':'end'}" fill="#fff" font-size="18" font-weight="700" paint-order="stroke" stroke="#0a0707" stroke-width="5">${n}</text>`}}
+ return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${g.name}: where to brake, the apex and where to use full throttle">${s}</svg>`}
+function coach(){const k=K,g=k.guide,f=k.progress&&k.focus?k.progress.corners.find(c=>c.n===k.focus):null;
+ $('fbar').hidden=!(f&&f.was>.03);if(f&&f.was>.03){const v=Math.round(Math.max(0,Math.min(1,1-f.now/f.was))*100);$('fbar').firstChild.style.width=v+'%';$('fbar').setAttribute('aria-label',v+'% of the time lost here has been found')}
+ html('fg',!gn&&g&&g.line.length&&g.n===k.focus?corner(g,204,120,true):'');
+ if(view!=='coach')return;
+ const S=k.strategies;$('cstrat').hidden=!S.length;if(S.length){const tl=Live().car;html('cstrat',`<div class="head" style="margin-bottom:8px"><h2>Race strategy</h2><span class="dim">A stop costs about ${Math.round(k.pit[0])} s${k.pit[1]?', measured here':', estimated until one is seen here'}</span></div>`+S.map(p=>{let at=tl.lap,kind=(C[tl.compound]||['Medium'])[0],b='';for(const [l,t] of p.stops.concat([[tl.totalLaps,null]])){b+=`<i style="flex:${Math.max(.3,l-at+1)};background:${TY[kind]||'#888'}"></i>`;at=l+1;kind=t}
+  return `<div class="pl"><b>${p.plan}</b><div><b style="font-size:20px">${p.title}</b><span class="dim">${[p.stops.length?Math.round(p.pit)+' s in the pits':'No pit stop','Tyres reach about '+p.wear+'% wear',p.note].filter(Boolean).join('. ')}</span></div><b class="${p.cost?'loss':'grn'}" style="font-size:24px">${p.cost?'+'+p.cost.toFixed(1)+' s':p.plan==='A'?'Quickest':'Level'}</b><div class="st" aria-hidden="true">${b}</div></div>`}).join('')+'<p class="dim" style="margin-top:8px">Costs are estimates from your tyre wear and the game\'s tyre data. Traffic isn\'t included.</p>')}
+ const p=k.progress;if(p){const lo=p.target,span=Math.max(1,p.first-lo),x=m=>Math.max(0,Math.min(100,100*(p.first-m)/span));html('cprog',`<div class="head"><h2>Your progress here</h2><b class="grn">${p.percent}% of the way</b></div><div class="track" role="img" aria-label="${p.percent}% of the way from your first pace to your best corners together"><i style="width:${x(p.now)}%"></i><u style="left:calc(${x(p.best)}% - 2px)"></u><span style="left:0">First pace ${time(p.first)}</span><span style="right:0">Target ${time(p.target)}</span><span class="lo" style="left:${Math.min(70,x(p.now))}%">Now ${time(p.now)}${Math.abs(x(p.best)-x(p.now))>34?'':', best '+time(p.best)}</span></div><p class="dim">The target is your best run through every corner, put together in one lap. ${p.laps} clean laps so far. Your last laps vary by ${p.spread.toFixed(2)} s${p.spread>.4?', so repeating your good laps is the quickest gain':''}.</p>`)}
+ else html('cprog','<h2>Your progress here</h2><p class="dim" style="margin-top:6px">Drive two clean laps and your progress starts here.</p>');
+ html('gc',k.corners.map(([n])=>`<button data-n="${n}" aria-pressed="${!!g&&g.n===n}" style="min-width:46px;min-height:46px;padding:0 10px">${n}</button>`).join(''));
+ if(!g)html('guide','<p class="dim" style="grid-column:1/-1">Drive one clean lap and each corner appears here.</p>');
+ else{const a=g.advice;html('guide',`<div>${g.line.length?corner(g,640,440):'<p class="dim">The picture appears when the game sends car positions.</p>'}<div class="key dim" style="margin-top:8px"><span><b style="color:#ff3b2e">Red</b> brake</span><span><b style="color:#ffd60a">Yellow</b> roll and turn</span><span><b style="color:#2fdc7e">Green</b> full throttle</span>${g.mine?'<span><b style="color:#fff">Dashes</b> your last clean lap</span>':''}</div></div><div><h3>${g.name}, ${g.kind}</h3><p class="dim">From ${esc(g.who)} here: ${g.time.toFixed(2)} s</p><ol>${g.steps.map(([n,t])=>`<li><b>${n}</b><span>${t}</span></li>`).join('')}</ol>${a&&a.loss>=.02?`<div class="say"><b>${esc(a.title)}, ${sg(a.loss)} s</b><span>${esc(a.fix)}</span></div>`:a?'<div class="say" style="background:#0d3b23"><b>You matched it on your last clean lap</b><span style="color:#c9f7dc">Now repeat it every lap.</span></div>':''}${a?`<div id="gf" style="display:flex;flex-wrap:wrap;gap:6px 22px;margin:10px 0">${a.facts.map(([n,v])=>`<div class="dim" style="font-size:15px">${n}<b style="display:block;font-size:19px;color:#fff">${esc(v)}</b></div>`).join('')}</div>`:''}<p class="dim" style="margin-top:8px">${g.tip}</p></div>`)}
+ html('cpat','<h2>Patterns in your driving</h2>'+(k.patterns.length?k.patterns.map(h=>`<div style="padding:12px 0;border-top:1px solid var(--line);margin-top:10px"><div class="kv"><h3>${h.name}</h3><b class="loss">${h.loss.toFixed(2)} s a lap</b></div><div style="height:10px;background:#1f1718;margin:6px 0"><i style="display:block;height:100%;background:#ff3b2e;width:${Math.max(3,h.loss/k.patterns[0].loss*100)}%"></i></div><p class="dim">Corner${h.corners.length>1?'s':''} ${h.corners.join(', ')}, over your last ${h.laps} clean laps</p><p style="margin-top:6px">${h.how}</p></div>`).join(''):'<p class="dim" style="margin-top:8px">No habit stands out yet. A few more clean laps will show one, if there is one.</p>'));
+ const cs=p?p.corners:[],m=Math.max(.05,...cs.map(c=>Math.max(c.was,c.now)));html('ccor','<h2>Corner by corner</h2>'+(cs.length?`<p class="dim" style="margin:6px 0 12px">Time lost to your best run there. Grey is when you started, colour is now. Shorter is better.</p><div class="cp">${cs.map(c=>`<span>${c.name}</span><div><i style="width:${c.was/m*100}%"></i><i class="${c.now<.05?'ok':''}" style="width:${Math.max(1,c.now/m*100)}%;height:${c.now>c.was?16:9}px"></i></div><b class="${c.now<=c.was?'grn':'loss'}">${c.now.toFixed(2)}</b>`).join('')}</div>`:'<p class="dim" style="margin-top:8px">Needs a few clean laps.</p>'))}
+const Live=()=>S;
+// history
+let HS=null;const day=t=>new Date(t*1000).toLocaleString([],{day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit'}),J=u=>fetch(u).then(r=>r.json());
+function loadHistory(){if(HS)return openSession(HS);J('/history').then(l=>{const n=l.reduce((a,x)=>a+x.laps,0);html('history',`<section class="p"><div class="head"><h2>Everything you've driven</h2><span class="dim">${n} laps in ${l.length} sessions</span></div><p class="dim" style="margin-top:6px">Every full lap is kept for good, along with what the engineer said. Open a session to look through it.</p></section>`+(l.length?l.map(x=>`<button class="ses" data-s="${x.id}"><span><b>${esc(x.track)}</b><small>${day(x.started)}</small></span><span>${x.session}${x.position?', P'+x.position:''}<small>${x.laps} laps, ${x.clean} clean</small></span><span class="r"><b class="grn">${time(x.best)}</b><small>Best</small></span><span aria-hidden="true">\u203a</span></button>`).join(''):'<section class="p" style="padding:50px 20px;text-align:center"><h2>No sessions yet</h2><p class="dim" style="margin-top:8px">Your first full lap starts the history.</p></section>'))})}
+function openSession(id){HS=id;J('/history?session='+id).then(d=>{const b=Math.min(...d.laps.filter(x=>x.clean).map(x=>x.ms));html('history',`<section class="p"><div class="head"><div><h2>${esc(d.name)}, ${d.session.toLowerCase()}</h2><p class="dim">${day(d.started)}${d.finished&&d.position?', finished P'+d.position:''}</p></div><div class="tools"><button data-back="1">All sessions</button>${S&&(S.mac||!home)?`<a class="btn" href="/export?session=${id}">Save as a spreadsheet</a>`:''}</div></div></section><section class="p" style="overflow-x:auto"><table><tr><th>Lap</th><th>Time</th><th>Tyre</th><th>Wear</th><th>Notes</th><th></th></tr>${d.laps.map(x=>`<tr><td>${x.lap}</td><td><b class="${x.ms===b?'grn':''}">${time(x.ms)}</b></td><td>${x.tyre||'\u2013'}${x.age?', '+x.age+' laps':''}</td><td>${x.wear}%</td><td class="dim">${[x.ms===b?'Best of the session':'',x.invalid?'Track limits':'',x.pit?'Pit lap':'',x.position?'P'+x.position:''].filter(Boolean).join(', ')}</td><td class="r"><button data-lap="${x.id}">Analyse</button></td></tr>`).join('')}</table></section>${d.radio.length?`<section class="p"><h2>Radio</h2><table style="margin-top:8px">${d.radio.slice(-200).map(([t,l,h,x])=>`<tr><td class="dim" style="white-space:nowrap;vertical-align:top">Lap ${l}</td><td>${h?`<span class="dim">You: ${esc(h)}</span><br>`:''}${esc(x)}</td></tr>`).join('')}</table></section>`:''}`);$('history').dataset.n=d.name+', '+day(d.started)})}
+$('history').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.s){openSession(b.dataset.s);scrollTo(0,0)}else if(b.dataset.back){HS=null;loadHistory()}else if(b.dataset.lap){old=HS;lapSel=b.dataset.lap;pick=null;$('past').hidden=false;put('pastn','Looking back: '+$('history').dataset.n);show('debrief')}};
+$('pastx').onclick=()=>{old='';lapSel=null;pick=null;$('past').hidden=true;load()};
 // debrief
-let busy=false,again=false;
-function load(){if(busy){again=true;return}busy=true;fetch('/debrief?'+(lapSel?'lap='+lapSel+'&':'')+(ref?'ref='+ref:'')).then(r=>r.json()).then(d=>{D=d;paint()}).catch(()=>{}).finally(()=>{busy=false;if(again){again=false;load()}})}
+let busy=false,again=false,old='';
+function load(){if(busy){again=true;return}busy=true;fetch('/debrief?'+(old?'session='+old+'&':'')+(lapSel?'lap='+lapSel+'&':'')+(ref?'ref='+ref:'')).then(r=>r.json()).then(d=>{D=d;paint()}).catch(()=>{}).finally(()=>{busy=false;if(again){again=false;load()}})}
 $('chips').onclick=e=>{const b=e.target.closest('button');if(b){lapSel=b.dataset.id;pick=null;load()}};
 $('refs').onclick=e=>{const b=e.target.closest('button');if(b){ref=b.dataset.r;pick=null;load()}};
 $('top').onclick=e=>{const b=e.target.closest('button');if(b&&b.dataset.n){pick=+b.dataset.n;paint()}};
@@ -2273,12 +2904,14 @@ let es;const connect=()=>{es=new EventSource('/events');es.onmessage=e=>draw(JSO
 
 def make_handler(app):
     class Handler(BaseHTTPRequestHandler):
-        def reply(self, body, kind="text/plain; charset=utf-8", code=200):
+        def reply(self, body, kind="text/plain; charset=utf-8", code=200, save=None):
             data = body.encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            if save:
+                self.send_header("Content-Disposition", 'attachment; filename="%s"' % save)
             self.end_headers()
             self.wfile.write(data)
 
@@ -2317,7 +2950,19 @@ def make_handler(app):
                 # answer at once, because Siri gives up on slow shortcuts. The page does the speaking.
                 self.reply(spoken(app.engine.talk(words, radio=True)) if words else "")
             elif url.path == "/debrief":
-                self.reply(json.dumps(app.engine.debrief(q.get("lap"), q.get("ref"))), "application/json")
+                self.reply(json.dumps(app.debrief(q)), "application/json")
+            elif url.path == "/coach":
+                n = q.get("corner", "")
+                self.reply(json.dumps(app.engine.coach(int(n) if n.isdigit() else None)), "application/json")
+            elif url.path == "/history":
+                files = Archive(app.folder)
+                d = files.read(q["session"]) if q.get("session") else files.list()
+                self.reply(json.dumps(d if d is not None else {}), "application/json", 200 if d is not None else 404)
+            elif url.path == "/export":
+                files, name, n = Archive(app.folder), q.get("session", ""), q.get("lap", "")
+                if not files.read(name):
+                    return self.reply("Not found", code=404)
+                self.reply(files.csv(name, int(n) if n.isdigit() else None), "text/csv; charset=utf-8", save="%s%s.csv" % (name, "_lap_id_" + n if n.isdigit() else ""))
             elif url.path == "/events":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")

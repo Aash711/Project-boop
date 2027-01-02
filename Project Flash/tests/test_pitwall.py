@@ -94,7 +94,7 @@ class Race(unittest.TestCase):
     def test_answers(self):
         e, lost = self.e, "didn't get that"
         expect = {"where am i losing time": "Corner 4", "why?": "quickest run", "what else": "Then corner", "what about turn 12?": "Corner 12",
-                  "corner twenty two": "no corner 22", "who's behind me": "Brandt", "gap to the car in front": "Kovac", "should I box this lap?": "Ideal stop",
+                  "corner twenty two": "no corner 22", "who's behind me": "Brandt", "gap to the car in front": "Kovac", "should I box this lap?": "Plan A",
                   "box this lap": "Copy", "is it going to rain": "dry", "how are my tires": "wear", "how much fuel do we have": "Fuel",
                   "how many laps left": "laps to go", "where is Rivera faster": "Rivera", "how was that lap": "1:26", "any damage?": "car is good"}
         for q, want in expect.items():
@@ -236,6 +236,167 @@ class Safety(unittest.TestCase):
 
     def test_built_file_is_up_to_date(self):
         self.assertEqual((ROOT / "pitwall.py").read_text(), build.build(), "run: python3 build.py")
+
+
+def lap_packet(frame, lap, last, invalid=0, penalties=0, status=2, pit=0, d=100.0, me=3):
+    b = bytearray(1399)
+    P.HEADER.pack_into(b, 0, 2026, 25, 1, 0, 1, 2, 77, 0, frame, frame, me, 255)
+    for i in range(6):
+        P.LAP.pack_into(b, 29 + i * 57, last, 5000, 0, 0, 0, 0, 2000, 0, i * 2000, 0, d, d, 0, i + 1, lap, pit, 0, 0, invalid if i == me else 0, penalties if i == me else 0, 0, 0, 0, 0, i + 1, 4, status, 0)
+    return bytes(b)
+
+
+class Calls(unittest.TestCase):
+    """What it says, and when it keeps quiet."""
+
+    def test_silence_means_silence(self):
+        e = P.Engine(None)
+        for words in ("shut up", "can you please just shut up", "leave me alone I know what I'm doing"):
+            e.level = "coach"
+            self.assertTrue(e.quick(words) or len(words.split()) > 9, words)
+            self.assertEqual(e.talk(words), "Copy.")
+            self.assertEqual(e.level, "quiet")
+        n = len(e.messages)
+        e.tell("Yellow flag.", urgent=True)
+        e.tell("P5.", kind="good")
+        self.assertEqual((len(e.messages), e.queue), (n, []))
+        e.tell("Safety car.", urgent=True, vital=True)
+        self.assertEqual(len(e.messages), n + 1)
+        self.assertNotIn("nothing", e.talk("any damage").lower())                # it still answers
+
+    def test_only_says_when_a_violation_clears(self):
+        clock = [0.0]
+        e = P.Engine(None, now=lambda: clock[0])
+        e.car["session"] = 18
+        for k, (lap, bad, pen) in enumerate([(2, 0, 0), (2, 1, 0), (2, 1, 5), (3, 0, 5), (3, 0, 0)]):
+            clock[0] += 20
+            e.handle(lap_packet(k + 1, lap, 90000, bad, pen))
+            e.flush()
+        clock[0] += 20
+        e.flush()
+        said = " ".join(m["text"] for m in e.messages)
+        self.assertIn("Track limits cleared. This lap counts.", said)
+        self.assertIn("Penalty served", said)
+        self.assertNotIn("doesn't count", said)
+        self.assertNotIn("warning", said.lower())
+
+
+class Strategy(unittest.TestCase):
+    def test_plans(self):
+        e = race(P.Demo.SCRIPT, 5)
+        plans = e.strategies()
+        self.assertGreaterEqual(len(plans), 3)
+        self.assertTrue(all(p["cost"] >= 0 for p in plans))
+        self.assertIn("Plan A", e.strategy_text())
+        self.assertNotIn(["Soft"], [[x[1] for x in p["stops"]] for p in plans[1:2]])    # plan B is a different idea
+        self.assertEqual((plans[0]["cost"], plans[0]["stops"][0][0]), (0, 9))      # level with the game's own plan, so it agrees
+        for p in plans:
+            self.assertTrue(p["stops"] and p["stops"][0][0] >= e.car["lap"] and p["stops"][-1][0] < 15)   # the rules want a stop
+        for words in ("what are our options", "strategy"):
+            self.assertIn("Plan B", e.answer(words))
+        self.assertIn("seconds in the pits", e.answer("tell me about plan c"))
+        e.ideal, e.car["stops"] = 0, 1
+        self.assertEqual(e.strategies()[0]["title"], "Stay out to the end")
+        e.car["weather"] = 4
+        self.assertEqual(e.strategies(), [])
+
+    def test_tyres_decide(self):
+        """Heavy wear must make a stop worth it, and none must not."""
+        e = race(P.Demo.SCRIPT, 3)
+        e.ideal = 0
+        e.wearLog, e.car["wear"] = [10, 11, 12], [12] * 4
+        self.assertEqual(e.strategies()[0]["stops"], [])
+        e.wearLog, e.car["wear"] = [30, 40, 50], [50] * 4
+        self.assertTrue(e.strategies()[0]["stops"])
+
+    def test_measures_a_stop(self):
+        e = race([{}], 1)
+        e.store.pits, e.stops = [], {}
+        laps = [(2, 0, 0), (3, 90000, 0), (4, 90200, 0), (5, 90100, 1), (6, 100000, 1), (7, 103100, 0), (8, 90000, 0)]
+        for k, (lap, last, pit) in enumerate(laps):
+            e.count_stops([P.LAP.unpack_from(lap_packet(1, lap, last, pit=pit), 29 + i * 57) for i in range(6)])
+        self.assertEqual(e.pit_loss(), (22.7, True))
+
+
+class Coach(unittest.TestCase):
+    def test_guide_progress_and_patterns(self):
+        e = race([{}, {1: {"late": 30}, 7: {"late": 30}}, {1: {"late": 28}, 7: {"late": 26}, 4: {"early": 20}}, {7: {"late": 20}}, {}], 5)
+        c = e.coach(7)
+        self.assertEqual(c["guide"]["n"], 7)
+        self.assertEqual([x[0] for x in c["guide"]["steps"]], ["Brake", "Apex", "Full throttle"])
+        self.assertGreater(len(c["guide"]["line"]), 20)
+        self.assertEqual(c["patterns"][0]["name"], "Late on the throttle")
+        self.assertEqual(set(c["patterns"][0]["corners"]), {1, 7})
+        p = c["progress"]
+        self.assertTrue(p["target"] <= p["best"] and 0 <= p["percent"] <= 100)
+        self.assertEqual(json.loads(json.dumps(c))["focus"], e.focus["c"]["n"] if e.focus else None)
+
+    def test_mirrored_map_is_put_right(self):
+        e = race([{}, {}, {}], 3)
+        self.assertEqual(e.store.flip(), 1)
+        for lap in e.store.laps:
+            lap["g"]["x"] = [-x for x in lap["g"]["x"]]
+        self.assertEqual(e.store.flip(), -1)
+
+
+class History(unittest.TestCase):
+    def saved(self, folder, n):
+        end = time.time() + 15
+        while True:
+            files = P.Archive(folder)
+            got = files.list()
+            if got and sum(x["laps"] for x in got) >= n:
+                return files, got
+            self.assertLess(time.time(), end, got)
+            time.sleep(.05)
+
+    def test_every_lap_is_kept(self):
+        folder = tempfile.mkdtemp()
+        race([{}], 14, folder)
+        files, got = self.saved(folder, 13)
+        self.assertEqual((len(got), got[0]["laps"]), (1, 13))                    # more than the 10 in daily use
+        name = got[0]["id"]
+        first = files.read(name)["laps"][0]
+        d = files.engine(folder, name).debrief(first["id"], "best")
+        self.assertEqual((d["lap"], d["ms"]), (first["id"], first["ms"]))
+        self.assertGreater(len(d["rows"]), 10)
+        self.assertEqual(len(files.csv(name).splitlines()), 14)
+        self.assertGreater(len(files.csv(name, first["id"]).splitlines()), 1000)
+        self.assertTrue(files.read(name)["radio"])
+        for bad in ("..", "../..", "", "a/b", name + "/.."):
+            self.assertIsNone(files.read(bad))
+
+    def test_older_laps_are_brought_in_once(self):
+        folder = tempfile.mkdtemp()
+        race([{}], 5, folder)
+        self.saved(folder, 4)
+        time.sleep(.3)
+        shutil.rmtree(folder + "/archive")                                      # as version 2.0 left it
+        for f in pathlib.Path(folder).glob("track*.json"):
+            f.rename(f.with_name(f.name.replace("track-1", "track0")))
+        for _ in range(2):
+            P.Archive(folder).adopt(folder)
+        got = P.Archive(folder).list()
+        self.assertEqual([(x["track"], x["laps"]) for x in got], [("Melbourne", 4)])
+
+    def test_the_last_lap_of_a_race_counts(self):
+        e = race([{}], 1)
+        trace = P.Demo(e).drive()
+        e.sessionLaps.clear()
+        rec = e.rec[3]
+        rec.lap, rec.before = 15, 80000
+        rec.clear()
+        for x in trace:
+            rec.pts.append((x[0], x[1], x[2], x[3], x[4], x[5], x[6], 0.0, 0.0))
+        ms = int(round(trace[-1][1] * 1000))
+        tel = [(200,) + (0,) * 30] * 24
+        for k in range(3):                                                      # the game keeps saying lap 15
+            e.frames = {}
+            rows = [P.LAP.unpack_from(lap_packet(1, 15, ms, status=3), 29 + i * 57) for i in range(24)]
+            e.cars = rows
+            e.pair(900 + k, 2, rows)
+            e.pair(900 + k, 6, tel)
+        self.assertEqual([x[:2] for x in e.sessionLaps], [[15, ms]])
 
 
 class Mac(unittest.TestCase):

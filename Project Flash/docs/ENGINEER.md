@@ -15,7 +15,7 @@
 | "I'm quick on entry but slow on exit. What should I practise?" | It looks for a pattern across corners |
 | "Explain trail braking, and where I'd use it here" | General knowledge, applied to your laps |
 
-Claude sees a summary of the session, not your driving line or the car's setup. It can be wrong, so trust the Debrief page over a spoken answer if they disagree.
+Claude sees a summary of the session, your habits, your progress, the strategies and your past sessions at this track. It can't see the car's setup. It can be wrong, so trust the Debrief page over a spoken answer if they disagree.
 
 ## Going faster
 
@@ -37,7 +37,8 @@ Claude sees a summary of the session, not your driving line or the car's setup. 
 | "Who's behind me?" or "Gap to the car in front" | The name and the gap |
 | "How are my tyres?" | Age, wear and roughly how many laps are left in them |
 | "How much fuel do we have?" | Fuel against what you need, and the battery |
-| "Should I box?" | The game's pit window and where you'd come out |
+| "What are our strategies?" or "Should I box?" | Up to three plans and how much slower each one is |
+| "Tell me about plan B" | Its cost, time in the pits, tyre wear and risk |
 | "Box this lap" | It confirms. It can't press the button for you. |
 | "Is it going to rain?" | The game's forecast |
 | "Any damage?" | The state of the front wing |
@@ -49,7 +50,7 @@ Claude sees a summary of the session, not your driving line or the car's setup. 
 | Say | It does |
 |---|---|
 | "Say again" | Repeats the last answer |
-| "Leave me alone, I know what I'm doing" | Urgent calls only |
+| "Shut up" or "Leave me alone" | Silence, apart from the [essential calls](#when-you-tell-it-to-shut-up). It still answers questions. |
 | "Race calls only" | Stops corner coaching, keeps the rest |
 | "Coach me" | Full coaching |
 | "Radio check" | Checks the line |
@@ -67,8 +68,24 @@ Claude sees a summary of the session, not your driving line or the car's setup. 
 | Tyre heat | The inside of the front or rear pair averages over 112 °C |
 | Fuel | More than a quarter of a lap short |
 | Battery | Under 8% in a race |
-| Pit window | The lap before it opens, and on the ideal lap |
+| Strategy | The options and their cost on lap 3, a reminder the lap before your stop, and the call to box |
+| Cheap stop | A safety car makes boxing now the quickest plan |
+| Violation cleared | "Track limits cleared. This lap counts." or "Penalty served. You're clear." |
 | Rain | At least 40% likely within 15 minutes |
-| Flags, safety cars, penalties, front wing damage | Straight away |
+| Flags, safety cars, time penalties, front wing damage | Straight away |
+
+It doesn't tell you that a lap was deleted or that you got a track limits warning. The bar at the top turns orange and says so.
+
+## When you tell it to shut up
+
+You only hear about:
+
+- a safety car, a red flag, or the track going green
+- rain starting
+- front wing damage of 40% or more
+- tyres at 75% wear
+- the lap to box, or a cheap stop under a safety car
+
+Say "coach me" or "race calls only" to bring it back.
 
 The tyre and battery limits are our own sensible starting points, not figures from EA.

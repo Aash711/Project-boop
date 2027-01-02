@@ -31,6 +31,12 @@ Every lap is recorded and compared corner by corner with your best lap, your bes
 
 ![The debrief with a track map, three corners to fix, graphs and a training plan](docs/images/debrief-full.png)
 
+### It shows you how to take each corner
+
+The **Coach** page draws every corner of the track: where to brake, the apex, and where to use full throttle, from the quickest run it has seen. Your own line is on top. A progress bar shows how far you've come, and **patterns** show the habits that cost you time and how to fix them.
+
+![The Coach page with race strategy, progress, a corner guide and driving patterns](docs/images/coach.png)
+
 ### It coaches you as you drive
 
 - **Before your weakest corner:** "Corner 4 next. Brake a little later."
@@ -40,6 +46,14 @@ Every lap is recorded and compared corner by corner with your best lap, your bes
 ### It runs your race
 
 Gaps, tyre wear, fuel, battery, the pit window, flags, safety cars, penalties, damage and rain. Ordinary calls wait for a straight. Urgent ones don't.
+
+It compares **strategies** and tells you what each one costs: "Plan A, one stop, lap 9 for softs. Plan B, one stop, lap 8 for hards, about 5 seconds slower."
+
+Tell it to shut up and it speaks only when it has to.
+
+### It keeps everything
+
+Every full lap is saved for good, with what the engineer said. Open any old session on the **History** page and go through it corner by corner.
 
 ### You can talk to it
 

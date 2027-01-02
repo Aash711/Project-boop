@@ -68,13 +68,23 @@ A lap isn't used for comparison if it:
 
 **Time Trial or practice gives the cleanest comparison**, because fuel, tyres and traffic all change lap time.
 
+### The five pages
+
+| Page | For |
+|---|---|
+| Live | The race as it happens |
+| Coach | Strategy, your progress, how to take each corner, and patterns in your driving |
+| Debrief | One lap in detail, against another |
+| History | Every session you've driven. Tap **Analyse** to open an old lap in Debrief. |
+| Setup | Settings |
+
 ### How much it talks
 
 | Setting | What you hear |
 |---|---|
 | Full coaching | Everything, including a reminder before your weakest corner |
 | Race calls | Lap times, gaps, tyres and strategy. No corner coaching. |
-| Urgent only | Flags, safety cars, damage and penalties. It still answers questions. |
+| Essential only | Silence, apart from a safety car, a red flag, rain starting, serious damage, worn-out tyres or your pit stop. It still answers questions. Saying "shut up" does the same. |
 
 **Chase my best** compares you with yourself. **Chase the fastest rival** uses the quickest clean lap by another car in this session, once there is one.
 
@@ -155,7 +165,7 @@ Press button 1, ask, and the iPad answers. While the microphone is open, ordinar
 1. Swipe a-Shell closed and open it again.
 2. Run the `curl` line from [step 1](#1-put-it-on-the-ipad), then `python pitwall.py`.
 
-Your laps and settings are in the `pitwall_data` folder beside the app, and updating leaves them alone. Pit Wall keeps the last 10 laps for each track, plus your best. Wet and dry laps are kept apart. To start a track again, delete its file from that folder.
+Your laps and settings are in the `pitwall_data` folder beside the app, and updating leaves them alone. Every full lap is kept in its `archive` folder, and laps from older versions are copied in the first time you start. To make a backup, open the **Files** app, find **a-Shell** and copy the `pitwall_data` folder somewhere else. Deleting a-Shell deletes it.
 
 ## 9. Fix problems
 
@@ -185,6 +195,7 @@ Your laps and settings are in the `pitwall_data` folder beside the app, and upda
 | Corner analysis and answers | Used on real laps. The advice itself has been checked against simulated mistakes only. |
 | Wheel buttons | Tested with simulated button presses only |
 | Opening full screen inside a-Shell | Works on an iPad (A16), with a-Shell's own bar along the top |
+| Strategy costs, corner guides and history | Tested with simulated races only |
 | Natural voices | Tested against a stand-in for Apple's speech engine only |
 | The Siri shortcut | Questions reach Pit Wall on an iPad. Siri was unreliable with version 1.2, so 1.3 is simpler. Not confirmed yet. |
 | The iPhone as a microphone | The waiting, the button and the answers are tested with a stand-in phone. The shortcut itself isn't. |

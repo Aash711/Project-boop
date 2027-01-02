@@ -15,7 +15,7 @@ Run these from the `Project Flash` folder on a computer with Python 3.9 or newer
 
 ```bash
 python3 build.py                 # join the parts into pitwall.py
-python3 tests/test_pitwall.py    # about 25 seconds
+python3 tests/test_pitwall.py    # about 45 seconds
 python3 pitwall.py               # then open http://localhost:8080
 python3 pitwall.py --mac         # the Mac version, on any computer
 ```
@@ -40,6 +40,9 @@ If the pictures need to change, install [Playwright](https://playwright.dev/pyth
 | What skips Claude | `QUICK` and `FILLER` |
 | How Claude Code is run | `Claude` |
 | "Hey engineer" | `WAKE` in [page.html](page.html) |
+| Race strategy | `Engine.strategies` |
+| Corner guide, progress and patterns | `Engine.guide`, `progress`, `patterns`, and `HABITS` |
+| The permanent history | `Archive` |
 | The made-up race | `Demo` |
 
 ## Rules worth keeping
@@ -47,7 +50,8 @@ If the pictures need to change, install [Playwright](https://playwright.dev/pyth
 - **Standard library only.** The iPad may not be able to install anything else.
 - **Python 3.9 syntax.** The build checks this.
 - **One bad packet must never stop a race.** Ignore it, count it and carry on.
-- **Urgent calls interrupt. Everything else waits for a straight.**
+- **Urgent calls interrupt. Everything else waits for a straight.** Only `vital` ones are made after "shut up", so keep that list short.
+- **Never delete from the archive.** People rely on it.
 - **On an iPad, serve the dashboard to the iPad only.** It listens on `127.0.0.1`. The phone server on port 8081 may wait and answer questions, and nothing else.
 - **On a Mac, the home network may look but not spend.** Only the Mac itself may reach Claude and the microphone. `allowed` checks this, and keeps other websites out.
 - **Never give Claude tools or an API key.** It uses the owner's plan, and `env` removes any key.

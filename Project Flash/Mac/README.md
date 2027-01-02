@@ -85,6 +85,16 @@ In F1 25, open **Settings > Telemetry Settings**. Pit Wall's **Setup** page show
 
 Go out on track. The bar at the top turns green when data arrives. Drive **two clean laps** and it can compare corners.
 
+### The five pages
+
+| Page | For |
+|---|---|
+| Live | The race as it happens |
+| Coach | Strategy, your progress, how to take each corner, and patterns in your driving |
+| Debrief | One lap in detail, against another |
+| History | Every session you've driven. Tap **Analyse** to open an old lap in Debrief. |
+| Setup | Settings |
+
 ## 5. Set up your headphones
 
 You want the game and the engineer in your ears together.
@@ -164,7 +174,7 @@ The iPad shows everything but stays silent, so you don't hear the engineer twice
 | Your question and a summary of the session, including drivers' names | Anthropic | Only when Claude answers |
 | Your laps | Nowhere | They stay in `pitwall_data` |
 
-**What others can reach.** Devices on your home network can open the dashboard, type a question and change how much the engineer talks. They can't use your microphone or your Claude plan. Don't run it on public Wi-Fi.
+**What others can reach.** Devices on your home network can open the dashboard, see your history, type a question and change how much the engineer talks. They can't use your microphone or your Claude plan. Don't run it on public Wi-Fi.
 
 Claude runs with every tool switched off. It can't open files, run commands or browse. It only sees the summary and your words.
 
@@ -173,7 +183,9 @@ Claude runs with every tool switched off. It can't open files, run commands or b
 1. Press Control-C in Terminal.
 2. Paste the line from [step 2](#2-install-it) again.
 
-Your laps and settings are in `~/PitWall/pitwall_data`, and updating leaves them alone. The Mac and the iPad keep separate laps. To move them, copy the files that start with `track` from one `pitwall_data` folder to the other.
+Your laps and settings are in `~/PitWall/pitwall_data`, and updating leaves them alone. Every full lap is kept in its `archive` folder, and **History > Save as a spreadsheet** exports a session.
+
+The Mac and the iPad keep separate laps. To move them, stop Pit Wall and copy the whole `pitwall_data` folder to the other one before its first race. Include it in your backups.
 
 ## 11. Fix problems
 
@@ -202,6 +214,7 @@ This version is new. It hasn't been run on a real Mac yet.
 | Claude's real answers and how fast they come | Not tried |
 | Chrome's speech recognition and the Mac's voices | Not tried |
 | The A50 X mixing the PlayStation and a Mac over Bluetooth | Logitech describes it for phones. Not tried with a Mac. |
+| Strategy costs, corner guides and history | Tested with simulated races |
 | The iPad as a second screen | Tested with a browser of the same size |
 
 When something here is confirmed, or turns out to be broken, update this table.

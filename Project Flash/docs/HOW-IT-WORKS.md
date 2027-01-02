@@ -37,6 +37,7 @@ EA publishes the layout of every packet. Pit Wall reads two formats, 2025 and 20
 | 6 Car telemetry | Speed, pedals, gear, steering, tyre temperatures |
 | 7 Car status | Tyres, fuel, battery, flags |
 | 10 Car damage | Tyre wear and front wing |
+| 12 Tyre sets | Life and pace of your other tyres, for strategy |
 | 16 Car telemetry 2 | Overtake mode (format 2026 only) |
 
 The 2026 format has room for 24 cars, not 22, and some entries changed size. Each packet's length must match exactly or it is ignored and counted in the report. That stops a game update from quietly showing wrong numbers.
@@ -84,10 +85,41 @@ It averages each corner over your last four clean laps against your quickest run
 
 **Your best corners put together** adds the quickest run through every corner. It shows a time you've already driven, just not all in one lap.
 
+## The corner guide
+
+For each corner, the **Coach** page draws the quickest run Pit Wall has seen there, yours or a rival's. Red is braking, yellow is rolling and turning, green is full throttle. Your last clean lap is drawn on top in dashes, from the car positions the game sends.
+
+- It's the best run **seen so far**, not the perfect line. It gets better as you or your rivals do.
+- The grey band only shows the direction of the road. The game doesn't send the edges of the track.
+- The picture is turned so that you always arrive from the bottom.
+
+## Progress and patterns
+
+- **Progress** goes from your first pace at a track (the middle of your first three clean laps) to your best corners put together. Your current pace is the middle of your last three. The target moves when you find time, so the percentage can drop after a great corner.
+- **Patterns** look at every corner of your last six clean laps, and group the causes. A habit must show up at least twice.
+
+## Race strategy
+
+For each plan it adds up the time lost to tyres and to pit stops over the laps that are left:
+
+| Part | Where it comes from |
+|---|---|
+| Pace of each tyre set | The game's own figure, against the set on the car |
+| How fast tyres wear | Your laps in this stint, scaled by the game's life for each compound |
+| What wear costs | Our estimate: 0.02 s a lap for each percent, and much more above 70% |
+| What a stop costs | Measured from every car that stops. Until then, 22 seconds. |
+| A stop behind a safety car | Our estimate: 55% of a normal one |
+
+If the game plans a stop, every plan includes one and uses a second compound. When two plans are within 1.5 seconds, it picks the lap the game suggests. Traffic, overtaking and damage aren't included. In the wet it uses the game's pit window only.
+
+## Keeping your laps
+
+`pitwall_data/archive` holds a folder for each session. Each full lap is its own compressed file of about 12 KB, so 1,000 laps take about 12 MB. `session.json` holds the lap list and the radio. Pit Wall never deletes anything there. A lap that you don't finish, or the part before a flashback, isn't kept.
+
 ## What it can't know
 
 - It only finds time against a lap it has seen. If you've always been slow somewhere, compare with a rival.
-- It sees what the car did, not your racing line or the car's setup.
+- It can compare your line with another lap, but it can't see the track's edges or the car's setup.
 - Rivals controlled by the computer may not use the pedals as a person would.
 - In online races, other players may hide their data, and then they can't be used for comparison.
 - The diagnosis comes from fixed rules, not from artificial intelligence. The same lap always gets the same one. On a Mac, Claude explains those results in its own words and can make mistakes.
