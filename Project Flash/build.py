@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Join src/app.py and src/page.html into pitwall.py, the one file that goes on the iPad.
+"""Join src/app.py and src/page.html into pitwall.py, the one file that runs on the iPad or the Mac.
 
 Everything is written as plain ASCII, so copying and pasting can't damage it.
 Run it after every change:  python3 build.py

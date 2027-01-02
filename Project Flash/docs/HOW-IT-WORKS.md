@@ -17,7 +17,9 @@ flowchart LR
     wheel["Wheel buttons"] --> game
 ```
 
-- **One file, no extras.** `pitwall.py` uses only Python's standard library and serves one web page to the iPad itself.
+That's the iPad version. [On a Mac](#on-a-mac-with-claude) the same program runs in Terminal, and Claude joins in.
+
+- **One file, no extras.** `pitwall.py` uses only Python's standard library and serves one web page.
 - **Why Python and not just a web page?** A web page can't receive the game's UDP data. A small program has to catch it first.
 - **It repairs itself.** iPadOS can close connections while the iPad sleeps. Pit Wall reopens its game connection after about six quiet seconds, and checks its own page every three.
 
@@ -88,7 +90,33 @@ It averages each corner over your last four clean laps against your quickest run
 - It sees what the car did, not your racing line or the car's setup.
 - Rivals controlled by the computer may not use the pedals as a person would.
 - In online races, other players may hide their data, and then they can't be used for comparison.
-- Advice comes from fixed rules, not from artificial intelligence. The same lap always gets the same diagnosis.
+- The diagnosis comes from fixed rules, not from artificial intelligence. The same lap always gets the same one. On a Mac, Claude explains those results in its own words and can make mistakes.
+
+## On a Mac, with Claude
+
+```mermaid
+flowchart LR
+    game["F1 25<br/>on the console"] -- "UDP" --> engine
+    subgraph mac["Mac"]
+        engine["Pit Wall<br/>does all the maths"] --> chrome["Chrome<br/>listens, shows and speaks"]
+        chrome -- "your words" --> route{"Quick<br/>question?"}
+        route -- "yes" --> engine
+        route -- "no" --> code["Claude Code<br/>signed in with your plan"]
+        engine -- "summary of the session" --> code
+        code -- "a short answer" --> chrome
+    end
+    code <--> claude["Claude"]
+    engine -.-> ipad["iPad<br/>optional screen"]
+```
+
+- **Pit Wall measures, Claude talks.** Claude never gets raw telemetry. It gets the finished results: lost time by corner, causes, lap times, tyres, gaps, strategy and the last few radio messages.
+- **Quick questions skip Claude.** Gaps, tyres, fuel and commands are answered at once.
+- **One process stays ready.** Starting Claude Code for every question would be slow. Pit Wall keeps one open, and replaces it after six questions so they stay small.
+- **The newest question wins.** If you ask again before an answer arrives, the older one is dropped.
+- **You always get an answer.** If Claude is signed out, at its limit or silent for 25 seconds, Pit Wall answers instead.
+- **Claude has no tools.** Other players choose their own names, and those reach Claude in the summary. With every tool off, a silly name can't do more than confuse an answer.
+
+Chrome stops listening after a silence, so the page starts it again each time. While you're asking something, ordinary radio calls wait.
 
 ## Talking through Siri
 

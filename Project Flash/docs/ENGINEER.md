@@ -1,8 +1,21 @@
 # Talking to your engineer
 
-[← Overview](../README.md) · [Set up Siri and the buttons](../GUIDE.md#6-talk-to-it-with-siri)
+[← Overview](../README.md) · [iPad guide](../iPad/README.md) · [Mac guide](../Mac/README.md)
 
-Speak normally. The engineer looks for the words it knows, so the exact sentence doesn't matter. It understands racing questions in English, not open conversation.
+**On an iPad**, the engineer looks for the words it knows, so the exact sentence doesn't matter. It understands the racing questions below, not open conversation.
+
+**On a Mac**, all of these work too, and Claude answers anything else. Start with "Hey engineer" or press button 1.
+
+## Anything else, on a Mac
+
+| Say something like | Why it needs Claude |
+|---|---|
+| "Why do I keep losing the rear out of corner 12?" | It weighs up several measurements |
+| "Should I pit now or try to overcut Brandt?" | It compares tyres, gaps and the pit window |
+| "I'm quick on entry but slow on exit. What should I practise?" | It looks for a pattern across corners |
+| "Explain trail braking, and where I'd use it here" | General knowledge, applied to your laps |
+
+Claude sees a summary of the session, not your driving line or the car's setup. It can be wrong, so trust the Debrief page over a spoken answer if they disagree.
 
 ## Going faster
 

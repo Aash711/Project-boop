@@ -3,6 +3,7 @@
 They need only Python. The voice test also needs gcc on Linux, and is skipped without it.
 """
 import ctypes
+import ipaddress
 import json
 import os
 import pathlib
@@ -16,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 
@@ -234,6 +236,141 @@ class Safety(unittest.TestCase):
 
     def test_built_file_is_up_to_date(self):
         self.assertEqual((ROOT / "pitwall.py").read_text(), build.build(), "run: python3 build.py")
+
+
+class Mac(unittest.TestCase):
+    """The Mac version, with a stand-in for Claude Code."""
+
+    def app(self, mode=""):
+        self.tmp = tempfile.mkdtemp()
+        os.symlink(ROOT / "tests/fake_claude.py", self.tmp + "/claude")
+        env = {"PATH": self.tmp + ":" + os.environ["PATH"], "FAKE_CLAUDE": mode, "FAKE_LOG": self.tmp + "/log", "ANTHROPIC_API_KEY": "never-use-this"}
+        patch = unittest.mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        app = P.App(self.tmp + "/data", mac=True)
+        self.addCleanup(app.claude.stop)
+        self.wait(lambda: app.claude.state != "checking")
+        return app
+
+    def wait(self, test, seconds=8):
+        end = time.time() + seconds
+        while not test():
+            self.assertLess(time.time(), end, "took too long")
+            time.sleep(.01)
+
+    def ask(self, app, words):
+        n = app.engine.msgId
+        app.question(words)
+        self.wait(lambda: app.engine.msgId > n and not app.thinking)
+        return app.engine.messages[-1]
+
+    def test_claude_answers_open_questions(self):
+        app = self.app()
+        self.assertEqual(app.claude.state, "ready")
+        m = self.ask(app, "should I be braver into the chicane")
+        self.assertEqual(m["text"], "Turn 1. You asked: should I be braver into the chicane. Corner 4 at unknown.")
+        self.assertEqual((m["heard"], m["urgent"]), ("should I be braver into the chicane", True))
+        self.assertEqual(app.engine.topic, 4)           # so "why" works on a quick answer too
+        self.assertTrue(self.ask(app, "radio check")["text"].startswith("Loud and clear"))     # instant, no Claude
+        for i in range(2, 7):
+            self.assertIn("Turn %d." % i, self.ask(app, "and then what number %d" % i)["text"])
+        self.assertIn("Turn 1.", self.ask(app, "a fresh start please")["text"])                # a new process after 6
+        log = [json.loads(x) for x in pathlib.Path(self.tmp, "log").read_text().splitlines()]
+        self.assertEqual(len(log), 2)
+        for x in log:
+            self.assertEqual(x["keys"], [])             # an API key must never reach Claude Code
+            self.assertEqual(x["args"][x["args"].index("--tools") + 1], "")
+
+    def test_newest_question_wins(self):
+        app = self.app()
+        app.question("a slow one about setup")
+        time.sleep(.1)
+        m = self.ask(app, "a newer one about setup")
+        time.sleep(1)
+        self.assertIn("newer", m["text"])
+        self.assertFalse([x for x in app.engine.messages if "slow" in x["text"]])
+
+    def test_pit_wall_steps_in(self):
+        for mode, state, note in (("limit", "ready", "limit"), ("signedout", "signin", "auth login"), ("api", "signin", "bills separately")):
+            with self.subTest(mode):
+                app = self.app(mode)
+                self.assertEqual(self.ask(app, "tell me how worn these tyres are getting")["kind"], "answer")
+                self.assertEqual(app.claude.state, state)
+                self.assertIn(note, app.claude.note)
+                self.assertFalse(app.claude.ready())
+        app = self.app("hang")
+        app.claude.WAIT = .3
+        self.assertEqual(self.ask(app, "do we have any damage on this car")["text"], "No wing damage. The car is good.")
+
+    def test_facts_are_complete_and_small(self):
+        e = race([{}, {}, {7: {"early": 14}}, {}], 4)
+        text = json.dumps(e.facts())
+        self.assertLess(len(text), 14000)
+        f = json.loads(text)
+        self.assertEqual(f["session"], "Race")
+        self.assertTrue(f["best_lap"] and f["last_laps"] and f["race_order"] and f["summary"]["tyres"])
+        self.assertIn("Corner 7", [x["corner"] for x in f["work_on_next"]])
+
+    def test_quick_questions(self):
+        e = P.Engine(None)
+        for words in ("gaps", "What's the gap ahead?", "how are my tyres", "Fuel?", "box this lap", "radio check", "Where am I losing time?", "how is my pace", "laps to go"):
+            self.assertTrue(e.quick(words), words)
+        for words in ("why", "why am I slow in corner 8", "should I box", "what else", "can I catch him", "are my tyres better than his"):
+            self.assertFalse(e.quick(words), words)
+
+    def test_button_opens_chrome(self):
+        app = self.app()
+        e, clock = app.real, [0.0]
+        e.now = lambda: clock[0]
+        self.assertFalse(app.open_mic())
+        app.mic_alive()
+        for mask in (1 << 20, 0):
+            b = bytearray(45)
+            P.HEADER.pack_into(b, 0, 2026, 25, 1, 0, 1, 3, 77, 0, 1, 1, 3, 255)
+            b[29:33] = b"BUTN"
+            struct.pack_into("<I", b, 33, mask)
+            e.handle(bytes(b))
+        self.assertTrue(e.view()["listening"])
+        clock[0] = P.LISTEN - 1
+        app.mic_alive(hearing=True)                     # still talking, so wait longer
+        clock[0] = P.LISTEN + 1
+        self.assertTrue(e.view()["listening"])
+        clock[0] += 10
+        e.flush()
+        self.assertEqual(e.messages[-1]["heard"], "where am i losing time")
+        n = e.msgId
+        app.mic_alive(wake=True)                        # "hey engineer", then silence: say nothing
+        clock[0] += 20
+        e.flush()
+        self.assertEqual((e.msgId, e.listenUntil), (n, 0))
+
+    def test_who_may_reach_it(self):
+        app = self.app()
+        web = P.Web(("", 0), P.make_handler(app))
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+
+        def code(host, path, post=False, **headers):
+            r = urllib.request.Request("http://%s:%d%s" % (host, web.server_port, path), method="POST" if post else "GET", headers={k.replace("_", "-"): v for k, v in headers.items()})
+            try:
+                return urllib.request.urlopen(r, timeout=5).status
+            except urllib.error.HTTPError as error:
+                return error.code
+        self.assertEqual(code("127.0.0.1", "/"), 200)
+        self.assertEqual(code("127.0.0.1", "/claude", True), 200)
+        self.assertEqual(code("127.0.0.1", "/ask?q=hi", True, Origin="https://example.com"), 403)
+        self.assertEqual(code("127.0.0.1", "/talk?text=hi", Sec_Fetch_Site="cross-site"), 403)
+        self.assertEqual(code("127.0.0.1", "/report", Host="evil.example:8080"), 403)
+        ip = P.wifi_address()
+        if ip and ipaddress.ip_address(ip).is_private:  # as an iPad at home sees it
+            self.assertEqual(code(ip, "/"), 200)
+            for path in ("/claude", "/mic", "/voice", "/say?text=hi"):
+                self.assertEqual(code(ip, path, True), 403)
+            with unittest.mock.patch.object(app, "question") as q:
+                self.assertEqual(code(ip, "/ask?q=why%20so%20slow%20there", True), 200)
+                q.assert_not_called()                   # only the Mac uses the owner's plan
+        web.shutdown()
+        web.server_close()
 
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("gcc"), "needs gcc on Linux")

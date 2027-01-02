@@ -3,6 +3,7 @@
 
 Run from the Project Flash folder:  python3 docs/make_images.py
 """
+import os
 import pathlib
 import re
 import signal
@@ -39,5 +40,24 @@ with tempfile.TemporaryDirectory() as tmp:             # run a copy, so your own
             page.click("nav [data-v=debrief]")
             page.wait_for_timeout(700)
             page.screenshot(path=OUT / "debrief-full.png", full_page=True)
+    finally:
+        app.send_signal(signal.SIGINT)
+        app.wait()
+
+    # the Mac version, with a stand-in for Claude Code and for Chrome's microphone
+    (pathlib.Path(tmp) / "claude").symlink_to(ROOT / "tests/fake_claude.py")
+    env = dict(os.environ, PATH=tmp + ":" + os.environ["PATH"], FAKE_LOG=tmp + "/log")
+    app = subprocess.Popen([sys.executable, str(copy), "--mac"], stdout=subprocess.DEVNULL, env=env)
+    try:
+        with sync_playwright() as p:
+            page = p.chromium.launch().new_page(viewport={"width": 1280, "height": 760})
+            page.add_init_script("window.SpeechRecognition=class{start(){setTimeout(()=>this.onstart(),10)}stop(){}}")
+            page.wait_for_timeout(1500)
+            page.goto("http://localhost:8080")
+            page.wait_for_timeout(400)
+            page.click("#go")
+            page.click("nav [data-v=setup]")
+            page.wait_for_timeout(600)
+            page.locator("#maconly").screenshot(path=OUT / "mac-setup.png")
     finally:
         app.send_signal(signal.SIGINT)

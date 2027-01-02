@@ -1,12 +1,25 @@
 # Project Flash
 
-**A race engineer for F1 25, on an iPad.** The game sends its live data over Wi-Fi. The iPad turns it into a pit wall that shows the race, finds where you lose time, and tells you what to change. It talks, and you can ask it questions.
+**A race engineer for F1 25, on an iPad or a Mac.** The game sends its live data over your home network. The app, called **Pit Wall**, shows the race, finds where you lose time, and tells you what to change. It talks, and you can ask it questions.
 
-No computer is needed while you race. The app on the screen is called **Pit Wall**.
+## Choose your version
+
+| | [iPad](iPad/README.md) | [Mac with Claude](Mac/README.md) |
+|---|---|---|
+| **Best for** | No computer near your wheel | Talking freely while you drive |
+| **Dashboard, coaching and race calls** | Yes | Yes |
+| **Ask by voice** | Siri, or an iPhone as the microphone | "Hey engineer", hands-free |
+| **Who answers** | Pit Wall, from a set of questions it knows | Pit Wall for quick ones, Claude for anything else |
+| **Wheel buttons** | Yes | Yes. Button 1 opens the microphone. |
+| **Must stay open** | Pit Wall, on the iPad's screen | The Mac. An iPad is optional. |
+| **Also needs** | a-Shell, a free app | Chrome, Claude Code and a paid Claude plan |
+| **Start here** | **[iPad guide](iPad/README.md)** | **[Mac guide](Mac/README.md)** |
+
+Both run the same file, so your questions, buttons and settings work the same way.
 
 ![The live screen during a race](docs/images/live.png)
 
-**[Set it up](GUIDE.md)** · **[What you can say](docs/ENGINEER.md)** · **[How it works](docs/HOW-IT-WORKS.md)** · **[Change the code](src/README.md)**
+**[iPad guide](iPad/README.md)** · **[Mac guide](Mac/README.md)** · **[What you can say](docs/ENGINEER.md)** · **[How it works](docs/HOW-IT-WORKS.md)** · **[Change the code](src/README.md)**
 
 > All drivers, lap times and the track in these pictures are made up. They come from the built-in demo race.
 
@@ -30,7 +43,7 @@ Gaps, tyre wear, fuel, battery, the pit window, flags, safety cars, penalties, d
 
 ### You can talk to it
 
-One button on your wheel or controller runs a whole conversation: where am I losing, why, what else? You can also use Siri or the box on the screen.
+One button on your wheel or controller runs a whole conversation: where am I losing, why, what else? On a Mac you can just say "Hey engineer" and ask Claude anything about your laps. On an iPad you can also use Siri or the box on the screen.
 
 > **You:** Where am I losing time?
 > **Engineer:** Corner 4, the slow left one. It costs about 3 tenths a lap. You braked 20 m early. Move your braking point about 10 m later next lap.
@@ -43,27 +56,33 @@ One button on your wheel or controller runs a whole conversation: where am I los
 | Part | Notes |
 |---|---|
 | F1 25 | On PlayStation, Xbox or PC. Works with the 2026 Season Pack. |
-| An iPad | Built for an 11-inch iPad (A16). The page also fits smaller screens. |
-| [a-Shell](https://apps.apple.com/app/a-shell/id1473805438) | A free app that runs Python on the iPad |
-| Wi-Fi | The iPad and the console on the same home network |
+| An iPad or a Mac | Built for an 11-inch iPad (A16) and for macOS 13 or newer |
+| A home network | The iPad or Mac and the console must share it |
 
 ## Start in a minute
 
-In a-Shell on the iPad:
+**On an iPad**, in [a-Shell](https://apps.apple.com/app/a-shell/id1473805438):
 
 ```bash
 curl -L -o pitwall.py "https://raw.githubusercontent.com/Aash711/Project-boop/main/Project%20Flash/pitwall.py"
 python pitwall.py
 ```
 
-Tap **Start the radio**, then **Setup > Start demo race** to see it work without the game. The [guide](GUIDE.md) covers the game settings, the voice and Siri.
+**On a Mac**, in Terminal:
+
+```bash
+mkdir -p ~/PitWall && cd ~/PitWall && curl -fL -o pitwall.py "https://raw.githubusercontent.com/Aash711/Project-boop/main/Project%20Flash/pitwall.py" && python3 pitwall.py
+```
+
+Choose **Start the radio**, then **Setup > Start demo race** to see it work without the game. The guides cover the rest.
 
 ## What's in this folder
 
 | File | What it is |
 |---|---|
-| [pitwall.py](pitwall.py) | The whole app in one file. This is what goes on the iPad. |
-| [GUIDE.md](GUIDE.md) | Setting it up, using it and fixing problems |
+| [pitwall.py](pitwall.py) | The whole app in one file, for both the iPad and the Mac |
+| [iPad/](iPad/README.md) | Setting it up and using it on an iPad |
+| [Mac/](Mac/README.md) | Setting it up and using it on a Mac, with Claude |
 | [docs/ENGINEER.md](docs/ENGINEER.md) | Questions, commands and the calls it makes |
 | [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) | The data, the corner analysis and the limits |
 | [src/](src/README.md) | The parts that `pitwall.py` is built from |
@@ -72,10 +91,10 @@ Tap **Start the radio**, then **Setup > Start demo race** to see it work without
 
 ## Private by design
 
-- The dashboard is served to the iPad only. Other devices on your Wi-Fi can reach just one small part, on port 8081: it waits for the wheel button and answers questions, so a phone can be the microphone.
-- The app doesn't send your laps or questions anywhere. Siri follows Apple's own privacy rules.
+- **On an iPad**, nothing leaves your home, apart from what Siri sends to Apple. Other devices at home can reach just one small part, on port 8081, so a phone can be the microphone.
+- **On a Mac**, Chrome sends your voice to Google to turn it into text, and open questions go to Claude with a summary of the session. You can switch either one off. Devices at home can see the dashboard but can't use your Claude plan. [Details](Mac/README.md#9-your-claude-plan-and-your-privacy)
 - Your laps are saved in `pitwall_data` beside the app, and Git ignores that folder.
 
 ---
 
-A fan project. It isn't connected with EA, Formula 1, the FIA or Ferrari.
+A fan project. It isn't connected with EA, Formula 1, the FIA, Ferrari or Anthropic.

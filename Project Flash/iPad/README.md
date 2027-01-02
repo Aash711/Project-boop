@@ -1,6 +1,8 @@
-# The Project Flash guide
+# Pit Wall on an iPad
 
-[← Overview](README.md)
+[← Overview](../README.md) · [Mac version](../Mac/README.md)
+
+Everything runs on the iPad. No computer is needed. Keep Pit Wall on the screen while you race, because iPadOS pauses it when it's hidden. To ask open questions hands-free, use the [Mac version](../Mac/README.md).
 
 1. [Put it on the iPad](#1-put-it-on-the-ipad)
 2. [Try the demo race](#2-try-the-demo-race)
@@ -29,7 +31,7 @@
 
 In the iPad's settings, set **Display & Brightness > Auto-Lock** to **Never** while you race.
 
-**No download?** Copy the whole of [pitwall.py](pitwall.py) on GitHub, then type `pbpaste > pitwall.py` in a-Shell.
+**No download?** Copy the whole of [pitwall.py](../pitwall.py) on GitHub, then type `pbpaste > pitwall.py` in a-Shell.
 
 ## 2. Try the demo race
 
@@ -50,7 +52,7 @@ In F1 25, open **Settings > Telemetry Settings** and enter these. Pit Wall's **S
 
 Go out on track. The bar at the top turns green when data arrives. Menus and pauses may send nothing, so the bar can say "Signal lost" there.
 
-![The Setup page](docs/images/setup.png)
+![The Setup page](../docs/images/setup.png)
 
 ## 4. Your first laps
 
@@ -107,7 +109,7 @@ Open Pit Wall and tap **Start the radio**. Say "Hey Siri, **run** Race Engineer"
 - **Don't make it restart itself.** We tried keeping the conversation open that way, and Siri kept stopping with "Something went wrong".
 - **Background sound counts as talking.** Keep the game's volume down, or use headphones with a microphone.
 
-[What you can say](docs/ENGINEER.md)
+[What you can say](../docs/ENGINEER.md)
 
 ## 7. Use your wheel or controller
 
@@ -179,8 +181,9 @@ Your laps and settings are in the `pitwall_data` folder beside the app, and upda
 
 | Part | Status |
 |---|---|
-| Receiving data from a PlayStation 5 on an iPad | Worked with version 0.2 |
-| Corner analysis, answers and wheel buttons | Tested with simulated races only |
+| Receiving data from a PlayStation 5 on an iPad | Works, with real laps recorded at Melbourne |
+| Corner analysis and answers | Used on real laps. The advice itself has been checked against simulated mistakes only. |
+| Wheel buttons | Tested with simulated button presses only |
 | Opening full screen inside a-Shell | Works on an iPad (A16), with a-Shell's own bar along the top |
 | Natural voices | Tested against a stand-in for Apple's speech engine only |
 | The Siri shortcut | Questions reach Pit Wall on an iPad. Siri was unreliable with version 1.2, so 1.3 is simpler. Not confirmed yet. |
