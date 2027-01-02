@@ -2,6 +2,7 @@
 
 It tries faster playing, small pictures that arrive sooner, the custom channel of the Divoom app, and longer loops. The riskiest
 one comes last. Run it on the Pi, next to board.py:  python3 motion_test.py
+With a number from 1 to 4 it does only that test:  python3 motion_test.py 3
 It pauses the wall, asks what you see, and starts the wall again. It changes no files of the wall.
 """
 import base64, subprocess, sys, time
@@ -134,9 +135,11 @@ class Test:
             worth = ask("  Was it worth the longer hourglass?  1 = yes   2 = no : ", "12")
             self.note(f"{count} pictures: " + ("WORTH IT" if worth == "1" else "not worth it"))
 
-    def run(self):
+    def run(self, only=""):
         self.pixoo.command(Command="Channel/OnOffScreen", OnOff=1)
         time.sleep(3)
+        if only:
+            return {"1": self.speeds, "2": self.small, "3": self.channel, "4": self.longer}[only]()
         if self.speeds():
             self.small()
             self.channel()
@@ -152,7 +155,9 @@ def ask(question, allowed):
             return key
 
 
-def main():
+def main(only=""):
+    if only not in ("", "1", "2", "3", "4"):
+        sys.exit("The number of the test is 1, 2, 3 or 4.")
     if not hasattr(B, "burst"):
         sys.exit("This needs the version of the wall with Smoother motion.")
     cfg = B.load()
@@ -165,7 +170,7 @@ def main():
     try:
         subprocess.run(["sudo", "systemctl", "stop", SERVICE], check=True)
         time.sleep(REST)
-        test.run()
+        test.run(only)
     except KeyboardInterrupt:
         print("\nStopped.")
     except Exception as e:  # above all a Pixoo that went away
@@ -180,4 +185,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main("".join(sys.argv[1:2]))
