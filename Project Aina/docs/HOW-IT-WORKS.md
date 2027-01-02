@@ -80,6 +80,8 @@ Four at even distances can all catch a waving arm in the same place, and then no
 
 Random scenes, trippy art and GIFs can do something smoother with the same four. `burst()` looks for four pictures close together whose end meets their start, and plays them about five times as fast, the way old video games did. Scenes that tell a story keep their four moments. It is the **Smoother motion** switch on the host page.
 
+Two shortcuts that do not work on this model, both tested: it fetches a GIF from a link but never shows it, and a scene sent without resetting the picture counter first does not come up. The reset itself is harmless. The old scene keeps playing until the new pictures start to arrive, so there is no time to save there.
+
 Album covers send three, because a record looks the same after half a turn. The first Pixoo 64 gets all thirty.
 
 ## The mystery of the restarting screen
