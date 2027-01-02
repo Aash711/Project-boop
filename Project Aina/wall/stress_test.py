@@ -67,6 +67,15 @@ class Test:
             return True
         return False
 
+    def alone(self):
+        """The wall must not join in: at night it would switch the screen off. So stop it again if something has started it."""
+        if subprocess.run(["systemctl", "is-active", "--quiet", SERVICE]).returncode == 0:
+            say("  Something started the wall. Pausing it again...")
+            subprocess.run(["sudo", "systemctl", "stop", SERVICE], check=True)
+            time.sleep(REST)
+            self.pixoo.command(Command="Channel/OnOffScreen", OnOff=1)
+            time.sleep(3)
+
     def run(self):
         began, turn = time.monotonic(), 0
         self.pixoo.command(Command="Channel/OnOffScreen", OnOff=1)
@@ -76,6 +85,7 @@ class Test:
             count = COUNTS[(turn + turn // len(COUNTS)) % len(COUNTS)]
             doing = "loading"
             try:
+                self.alone()
                 self.load(count, turn)
                 doing = "playing"
                 self.watch(REST)
@@ -113,7 +123,8 @@ def main(minutes="30"):
     test = Test(cfg, int(minutes))
     say(f"Pausing the wall for about {minutes} minutes. You can close this window; the result will be in stress-result.txt.\nCtrl-C stops early.\n")
     # First the alarm clock that starts the wall again whatever happens, and only then the pause.
-    subprocess.run(["sudo", "systemctl", "stop", ALARM + ".timer"], stderr=subprocess.DEVNULL)
+    # An alarm from an earlier test must not go off in the middle of this one.
+    subprocess.run(["sudo", "systemctl", "stop", ALARM + ".timer", "run-*.timer"], stderr=subprocess.DEVNULL)
     subprocess.run(["sudo", "systemd-run", "--quiet", "--collect", "--unit", ALARM, f"--on-active={int(minutes) + 15}min", "systemctl", "start", SERVICE], check=True)
     try:
         subprocess.run(["sudo", "systemctl", "stop", SERVICE], check=True)
