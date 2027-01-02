@@ -31,7 +31,7 @@ The host page has five tabs. The player at the top always shows what's on the wa
 | **Party** | QR codes, votes, the wheel, messages, love notes and guests |
 | **Plans** | Leaving, focus, countdowns, trash, packages, trains and flights |
 | **Photos** | Your pictures and the GIF collection. Tap a picture to show, name or remove it. |
-| **Setup** | Bedtime, people, Google Home, teams, backup and Pixoo health |
+| **Setup** | Bedtime, people, Google Home, teams, the F1 game, backup and Pixoo health |
 
 Tap a tile to open it. **Pin** adds it to the shortcuts on your phone.
 

@@ -61,6 +61,7 @@ def side(name, score, colour):
 
 MATCH = dict(home=side("RED", 2, "d0203c"), away=side("BLU", 1, "2b6cff"), ours="home", theirs="away", clock="67'", cup="PARK CUP", goals=[("MILO", "66")],
              period=2, reds=dict(home=0, away=0), every=[("home", "NICO", "12", ""), ("away", "TEO", "40", "P"), ("home", "MILO", "66", "")], kicks=[], pens=None, kick=NOW + 18000)
+PIT = dict(track="SEASIDE", race=True, best=87375, position=4, lap=5, totalLaps=15, lastLap=87587, compound=17, tyreAge=6, safety=0, session=15, fix=12)
 RACE = dict(rank=0, kind="RACE", state="in", start=NOW - 3600, lap=31, order=["ANA", "BEN", "CAT", "DAN", "EVE", "FIN"], where="SEASIDE")
 TENNIS = dict(id="1", rank=4, start=NOW, state="in", title="CITY OPEN", stage="SEMIFINAL", sides=[dict(name="RIVERA", won=False, sets=[6, 4, 3]), dict(name="LINDEN", won=False, sets=[4, 6, 5])])
 CRICKET = dict(id="1", rank=0, state="in", ours=0, kind="T20", at=NOW - 7000, batting="1", said="LIVE", result="", resting=False, sides=[
@@ -121,6 +122,7 @@ def scenes():
         "match": lambda: B.scene_match(MATCH, "live"),
         "goal": lambda: B.scene_goal(MATCH),
         "race": lambda: B.scene_f1_live(RACE),
+        "pit-board": lambda: B.scene_pit(PIT), "pit-call": lambda: B.scene_pit_call("BOX BOX", "PIT STOP TIME", (240, 110, 30)), "pit-result": lambda: B.scene_pit_result({**PIT, "position": 3}),
         "tennis-score": lambda: B.scene_tennis_score(TENNIS),
         "cricket": lambda: B.scene_cricket(CRICKET, "live"),
         "message": lambda: B.scene_message("Best party ever!", "Mia", 2),

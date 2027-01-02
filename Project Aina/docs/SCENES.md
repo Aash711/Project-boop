@@ -76,6 +76,20 @@ Live scores. Football follows FC Barcelona. You pick the tennis players and cric
 </tr>
 </table>
 
+## Your own race
+
+When somebody at home plays F1 25, the wall turns into their pit board. It needs **Pit Wall**, a race engineer app for the game, running on a Mac. On the host page, open **Setup**, then **F1 game**, and type the address that Pit Wall shows.
+
+<table>
+<tr>
+<td align="center" valign="top" width="33%"><img src="images/pit-board.gif" width="192" alt="A pit board"><br><b>Pit board</b><br>Place, lap, tyres with their age, and the last lap time</td>
+<td align="center" valign="top" width="33%"><img src="images/pit-call.gif" width="192" alt="Box box"><br><b>Big calls</b><br>Box box, safety car, red flag, rain, fastest lap and more</td>
+<td align="center" valign="top" width="33%"><img src="images/pit-result.gif" width="192" alt="The result"><br><b>The result</b><br>Where you finished, and the corner to work on</td>
+</tr>
+</table>
+
+It comes up by itself when you drive, also after bedtime, and the usual mix returns about 90 seconds after you stop. On a Pixoo 64 II a new picture takes about 8 seconds, so the board changes when you cross the line or gain a place, not all the time. To keep races off the wall, untick **Your F1 race** in the auto mix.
+
 ## With guests
 
 Everything here comes from a phone.

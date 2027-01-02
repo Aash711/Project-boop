@@ -43,12 +43,13 @@ Once a second, the wall goes through these questions from the top. The first "ye
 | 2 | Must somebody leave within ten minutes? | Time to go |
 | 3 | Is the focus timer running? | The plant grows |
 | 4 | Is a game on, or did a guest send something? | Guests |
-| 5 | Did the host pick one scene? | That scene |
-| 6 | Is it New Year, a live match, or the morning? | The big moment |
-| 7 | Is there a new song, or a plane right overhead? | Show it now |
-| 8 | None of these? | The mix: the album cover, what matters today, and a shuffled bag |
+| 5 | Is somebody racing in the F1 game? | The pit board |
+| 6 | Did the host pick one scene? | That scene |
+| 7 | Is it New Year, a live match, or the morning? | The big moment |
+| 8 | Is there a new song, or a plane right overhead? | Show it now |
+| 9 | None of these? | The mix: the album cover, what matters today, and a shuffled bag |
 
-An alarm, a running timer, music, guests or a match can keep the wall up past bedtime. The bag holds one of every scene that has something to show, plus extras that suit the moment. It's emptied before it's filled again, so you see everything before anything repeats too often.
+If the host picked something else by hand, the pit board doesn't take over. An alarm, a running timer, music, guests, a match or a race in the F1 game can keep the wall up past bedtime. The bag holds one of every scene that has something to show, plus extras that suit the moment. It's emptied before it's filled again, so you see everything before anything repeats too often.
 
 ## How a scene is drawn
 

@@ -425,6 +425,60 @@ class T(unittest.TestCase):
         with on(2027,10,28): s.assertIn(("Diwali",1),b.counting())
         with on(2040,1,2): s.assertEqual(B.festivals_today(),[]); b.counting()
         for _,f in B.FESTIVE: s.assertEqual(len(f()),30)
+    PIT={"car":{"position":4,"lap":5,"totalLaps":15,"lastLap":87587,"compound":17,"tyreAge":6,"safety":0,"session":15},"live":True,"race":True,"best":87375,"track":"Monza","focus":{"n":12},"messages":[]}
+    def test_pit_wall_race(s):
+        """The F1 game: the board comes up by itself, a call goes up at once, then the result, then the usual mix."""
+        b=s.b; p=b.pit; now=[1.8e9]; say=lambda n,t,age=1:{"id":n,"text":t,"age":age}; V=lambda car={},**k:{**s.PIT,"car":{**s.PIT["car"],**car},**k}; feed=[None]
+        with mock.patch.object(B.time,"time",lambda:now[0]),mock.patch.object(p,"ask",lambda:feed[0]):
+            b.clock=(now[0],b.clock[1]); real=B.Board.mind_the_clock; b.mind_the_clock=lambda:None
+            s.assertEqual(p.poll(),10); b.cfg["pitwall"]="192.168.1.20"; s.assertEqual((p.poll(),p.there,p.phase()),(20,False,"")); s.assertNotIn("pit",b.ready())
+            feed[0]=V(live=False); s.assertEqual((p.poll(),p.there,p.phase()),(10,True,"")); b.direct(); s.assertNotEqual(b.kind,"pit")
+            feed[0]=V(messages=[say(1,"Safety car. Old news",50)]); s.assertEqual((p.poll(),p.phase()),(3,"board")); b.direct(); s.assertEqual(b.kind,"pit"); s.assertEqual(len(b.draw()),B.FRAMES); seed=b.seed
+            b.direct(); feed[0]=V({"position":3}); now[0]+=3; p.poll(); b.direct(); s.assertEqual(b.seed,seed)   # a new place waits a moment
+            now[0]+=30; p.poll(); b.direct(); s.assertEqual(b.seed,seed+1)
+            feed[0]=V(messages=[say(2,"This is the ideal lap to box. Box, box if you want it.")]); now[0]+=3; p.poll(); b.direct(); s.assertEqual((b.seed,p.phase(),p.call[0]),(seed+2,"call","BOX BOX")); b.draw()
+            p.poll(); b.direct(); s.assertEqual(b.seed,seed+2)   # the same call is said once
+            now[0]+=31; p.poll(); b.direct(); s.assertEqual((p.phase(),b.seed),("board",seed+3))
+            b.cfg["off"]=["pit"]; b.direct(); s.assertNotEqual(b.kind,"pit"); b.cfg["off"]=[]; b.cfg["mode"]="clock"; b.direct(); s.assertEqual(b.kind,"clock"); b.cfg["mode"]="auto"; b.direct(); s.assertEqual(b.kind,"pit")
+            feed[0]=V({"lap":15},messages=[say(3,"Chequered flag. P4. Good job today.")]); p.poll(); b.direct(); s.assertEqual(p.phase(),"result"); b.draw()
+            now[0]+=241; p.poll(); s.assertEqual(p.phase(),""); b.direct(); b.direct(); s.assertNotEqual(b.kind,"pit")   # still in the menus after the race
+            feed[0]=V({"lap":1},messages=[say(4,"Lights out. Go, go, go!")]); p.poll(); s.assertEqual((p.phase(),p.call[0]),("call","GO GO GO!"))
+            feed[0]=None; now[0]+=60; p.poll(); s.assertEqual(p.phase(),"board"); now[0]+=40; s.assertEqual(p.phase(),"")   # a pause is fine, and then it is over
+            b.cfg["mode"]="pit"; b.direct(); s.assertEqual(b.kind,"pit"); b.draw()
+    def test_pit_wall_keeps_the_wall_up(s):
+        """A race after bedtime keeps the wall awake, unless somebody sent it to bed by hand."""
+        b=s.b; b.cfg.update(routine=True,sleep="00:00",wake="23:59",wake_weekend="23:59"); b.up_until=b.woke=b.slept=0
+        with mock.patch.object(B.Spotify,"playing",lambda x:False):
+            at=time.localtime()
+            if at[1:3] in ((12,31),(1,1)) or at.tm_hour==23 and at.tm_min==59: return
+            s.assertTrue(b.night()); b.pit.read(s.PIT); s.assertFalse(b.night()); b.cfg["off"]=["pit"]; s.assertTrue(b.night()); b.cfg["off"]=[]; b.slept=time.time()-60; s.assertTrue(b.night())
+    def test_pit_wall_pictures(s):
+        r={"track":"MONZA","race":True,"best":87375,"position":20,"lap":78,"totalLaps":78,"lastLap":101202,"compound":16,"tyreAge":40,"safety":2,"session":15,"fix":12}; q={"quick":True}
+        for w in (None,q):
+            for x in (r,{**r,"race":False},{**r,"race":False,"best":0,"lastLap":0,"compound":0,"track":"","safety":3},{**r,"position":1,"fix":0}):
+                for f in (B.scene_pit,B.scene_pit_result): s.assertEqual(len(f(x,w)),4 if w else B.FRAMES)
+        said=("Red flag. Red flag. Slow down and come back to the pits.","Safety car. Slow down and hold position.","Virtual safety car. Keep your delta positive.","Track is green. Push now.","Lights out. Go, go, go!","Last lap. Bring it home.",
+              "This is the ideal lap to box. Box, box if you want it.","Giro veloce! That's the fastest lap of the race, 1:26.870.","Good move. P3.","Time penalty. We now have 10 seconds to serve.","Front wing damage, 40 percent. We should box and change it.","It's raining. Be careful on the painted lines and kerbs.")
+        for n,t in enumerate(said):
+            p=B.PitWall({}); p.read({**s.PIT,"messages":[{"id":n,"text":t,"age":0}]}); big,line,_=p.call; s.assertNotIn("{",big+line); s.assertEqual(B.plain(big+line),B.plain(big+line).upper()); s.assertLessEqual(len(line),16); s.assertEqual(len(B.scene_pit_call(*p.call,q)),4)
+            s.assertTrue(all(c in B.GLYPHS or c==" " for c in big+line))
+    def test_pit_wall_address(s):
+        for a,z in (("http://192.168.1.20:8080","192.168.1.20"),("192.168.1.20:8080/","192.168.1.20"),(" My-Mac.local ","my-mac.local"),("8.8.8.8",None),("127.0.0.1",None),("evil.com",None),("http://evil.com/a.local",None),("",None)): s.assertEqual(B.pit_address(a),z)
+        b=s.b; b.change({"pitwall":"http://192.168.1.20:8080"}); s.assertEqual(b.cfg["pitwall"],"192.168.1.20"); b.change({"pitwall":"evil.com"}); s.assertEqual(b.cfg["pitwall"],"192.168.1.20"); s.assertEqual(b.status()["pitwall"],"192.168.1.20"); b.change({"pitwall":""}); s.assertEqual(b.cfg["pitwall"],"")
+        s.assertIn("pitwall",B.PRIVATE)
+    def test_pit_wall_feed(s):
+        """Only the first line of an endless answer is read, and a Mac that is away is no trouble."""
+        import http.server, socket
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(q):
+                q.send_response(200 if q.path=="/events" else 404); q.end_headers()
+                try:
+                    while 1: q.wfile.write(b"data: "+json.dumps(s.PIT).encode()+b"\n\n"); q.wfile.flush(); time.sleep(.02)
+                except OSError: pass
+            def log_message(q,*a): pass
+        v=http.server.ThreadingHTTPServer(("127.0.0.1",0),H); v.daemon_threads=True; threading.Thread(target=v.serve_forever,daemon=True).start(); s.addCleanup(v.server_close); s.addCleanup(v.shutdown)
+        p=B.PitWall({"pitwall":"127.0.0.1"}); p.PORT=v.server_port; s.assertEqual((p.poll(),p.phase(),p.race["track"]),(3,"board","MONZA"))
+        l=socket.create_server(("127.0.0.1",0)); p.PORT=l.getsockname()[1]; l.close(); s.assertEqual((p.poll(),p.there,p.error),(20,False,""))
     def test_cricket(s):
         b=s.b; c=b.cricket; now=[1.8e9]; ev=lambda i,st,a,z,at,sa="",sb="",said="Live",kind="T20",win=0:{"id":i,"date":time.strftime("%Y-%m-%dT%H:%M:00Z",time.gmtime(at)),"status":st,"summary":said,"eventType":kind,"fullStatus":{"battingTeamId":6,"summary":"India won by 5 wkts"},
             "competitors":[{"id":"6" if n in("India","India Women") else "2","displayName":n,"abbreviation":n[:3].upper(),"color":"#050ceb","score":x,"winner":w} for n,x,w in((a,sa,win==1),(z,sb,win==2))]}
@@ -1196,7 +1250,7 @@ class HostPage(unittest.TestCase):
         s.assertEqual({len(r) for r in B.ICON}|{len(B.ICON)},{16}); s.assertEqual(Image.open(io.BytesIO(B.icon_picture())).size,(192,192)); s.assertLess(len(B.icon_picture()),4000)
     def test_every_tile_has_a_picture_and_a_panel(s):
         import re; from PIL import Image; s.assertEqual(set(B.SCENES)-set(B.ART_NAMES),set()); w,h=Image.open(io.BytesIO(B.ART)).size; s.assertGreaterEqual(w*h,64*64*len(B.ART_NAMES))
-        block=B.HOST.split("TOOLS = {")[1].split("\n  };")[0]; tools=re.findall(r"^    (\w+): \['(\w+)', '(\w+)'",block,re.M); s.assertEqual(len(tools),21)
+        block=B.HOST.split("TOOLS = {")[1].split("\n  };")[0]; tools=re.findall(r"^    (\w+): \['(\w+)', '(\w+)'",block,re.M); s.assertEqual(len(tools),22)
         for name,tab,art in tools: s.assertIn(f"<dialog id=d-{name} ",B.HOST); s.assertIn(f"id=t-{tab}>",B.HOST); s.assertIn(art,B.ART_NAMES)
 
 unittest.main()

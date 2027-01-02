@@ -26,7 +26,7 @@ Start with "Hey Google":
 | "turn on **Wall bedtime**" | Good night. Dark until the next morning. |
 | "turn off **Wall bedtime**" | Wakes it up again |
 | "turn on **Wall fun**" | Random scenes, the living house, trippy art, fun facts and the mini game |
-| "turn on **Wall sports**" | Football, cricket, Formula 1 and tennis. If nothing is on, it says so and goes back to the usual mix. |
+| "turn on **Wall sports**" | Football, cricket, Formula 1, tennis and your own F1 game. If nothing is on, it says so and goes back to the usual mix. |
 | "turn on **Wall travel**" | Planes overhead, trains, your flight and the two cities |
 | "turn on **Wall guests**" | The guest page's QR code. It takes turns with the Wi-Fi code if you saved your Wi-Fi in setup. |
 | "turn on **Mia and Leo**" | A photo you named, for half an hour |

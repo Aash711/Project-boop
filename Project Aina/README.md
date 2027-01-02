@@ -20,7 +20,7 @@ Planes overhead, the forecast with one useful tip, when to leave, trash day, pac
 
 ### It plays along
 
-The cover of the song on Spotify, with a record that turns. Live football, Formula 1, tennis and cricket.
+The cover of the song on Spotify, with a record that turns. Live football, Formula 1, tennis and cricket. And when you race in F1 25 yourself, the wall is [your pit board](docs/SCENES.md#your-own-race).
 
 | ![An album cover with a record](docs/images/music.gif) | ![A football score](docs/images/match.gif) | ![Formula 1 running order](docs/images/race.gif) | ![A cricket score](docs/images/cricket.gif) |
 |:---:|:---:|:---:|:---:|
