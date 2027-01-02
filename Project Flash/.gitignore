@@ -1,0 +1,6 @@
+# Your own laps and settings: never commit these
+pitwall_data/
+
+# Made by tools
+__pycache__/
+*.so

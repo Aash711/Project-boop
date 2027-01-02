@@ -1,6 +1,6 @@
 # Things we make at home
 
-Two projects, both run by a Raspberry Pi.
+Three projects. Two run on a Raspberry Pi and one on an iPad.
 
 ## [Project Aina](Project%20Aina/README.md): a party wall
 
@@ -9,6 +9,14 @@ A small pixel screen that spins the record you're playing, spots the planes flyi
 [![Three pixel screens playing scenes from the wall](Project%20Aina/docs/images/hero.gif)](Project%20Aina/README.md)
 
 **[Take a look](Project%20Aina/README.md)** · **[Every scene](Project%20Aina/docs/SCENES.md)** · **[Build your own](Project%20Aina/GUIDE.md)**
+
+## [Project Flash](Project%20Flash/README.md): a race engineer
+
+An engineer for F1 25 that listens as you play, finds where you lose time, and tells you what to change. It runs on an iPad, or on a Mac where you can ask Claude anything about your laps.
+
+[![The live race screen](Project%20Flash/docs/images/live.png)](Project%20Flash/README.md)
+
+**[Take a look](Project%20Flash/README.md)** · **[iPad guide](Project%20Flash/iPad/README.md)** · **[Mac guide](Project%20Flash/Mac/README.md)** · **[What you can say](Project%20Flash/docs/ENGINEER.md)**
 
 ## Boop: a robot head that sings along
 
