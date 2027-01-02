@@ -78,7 +78,11 @@ Four at even distances can all catch a waving arm in the same place, and then no
 
 ![Thirty small pictures of a running dog, four of them marked in red](images/picks.png)
 
-Random scenes, trippy art and GIFs can do something smoother with the same four. `burst()` looks for four pictures close together whose end meets their start, and plays them about five times as fast, the way old video games did. Seven scenes and some of the trippy art go one better: `pace()` lets them draw four pictures in which everything that repeats moves on by a quarter of the distance to the next one, so the fifth picture is the first again. If that fails, `burst()` takes over, and after a restart of the Pixoo the slow way does. Scenes that tell a story keep their four moments. It is the **Smoother motion** switch on the host page.
+Random scenes, trippy art and GIFs can do something smoother with the same four. `burst()` looks for four pictures close together whose end meets their start, and plays them about five times as fast, the way old video games did. Seven scenes and some of the trippy art go one better: `pace()` lets them draw four pictures in which everything that repeats moves on by a quarter of the distance to the next one, so the fifth picture is the first again. If that fails, `burst()` takes over, and after a restart of the Pixoo the slow way does. Scenes that tell a story, and captions that take turns, keep their four moments.
+
+What counts as moving is what you can see: `visible()` ignores film grain, so a GIF that is nearly frozen never stays in the collection. `Finds.check()` also goes through the ones that came in before that rule. A GIF with two or three pictures plays as it is, and one in the year in review moves like any other.
+
+**The custom channel** is the one way to get every picture of an animation. The Pixoo already has those GIFs, because the host put them there in the Divoom app, so `Pixoo.channel()` sends one small command and there is no hourglass. The Pi cannot add GIFs to it. If the Pixoo refuses, the wall carries on with its own scenes and asks again after an hour. It is the **Smoother motion** switch on the host page.
 
 Two shortcuts that do not work on this model, both tested: it fetches a GIF from a link but never shows it, and a scene sent without resetting the picture counter first does not come up. The reset itself is harmless. The old scene keeps playing until the new pictures start to arrive, so there is no time to save there.
 
@@ -152,7 +156,7 @@ The [guide](../GUIDE.md#9-keep-it-safe) says what you can do yourself.
 
 ## How it's tested
 
-[`test_board.py`](../wall/test_board.py) has 99 tests. They never touch the internet or a real Pixoo. Instead there are stand-ins, such as a pretend Pixoo that restarts exactly the way the real one does. If somebody breaks the rule about single pictures, a test fails.
+[`test_board.py`](../wall/test_board.py) has 102 tests. They never touch the internet or a real Pixoo. Instead there are stand-ins, such as a pretend Pixoo that restarts exactly the way the real one does. If somebody breaks the rule about single pictures, a test fails.
 
 ```bash
 cd wall && ./test.sh

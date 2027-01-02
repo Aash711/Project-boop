@@ -737,7 +737,7 @@ class T(unittest.TestCase):
         x=B.Pixoo({"animate":True,"moves":True,"smooth":True,"pixoo":"h"}); x.slow=True; w={**s.b.weather.now(),"look":1}; at=lambda f,some:[next(n for n,g in enumerate(f) if g is q) for q in some]
         for f in B.FUN.keys()-B.STORIES:
             fr=f(w); some,ms=x.choose(fr,"fun"); s.assertEqual(len(some),4,f); s.assertTrue(150<=ms<=300); n=at(fr,some); s.assertLessEqual(max((b-a)%30 for a,b in zip(n,n[1:3])),3,f)
-        fr=B.scene_trippy(1); s.assertEqual(x.choose(fr,"trippy")[1],150); slow=x.choose(fr,"house"); s.assertEqual(slow[1],750)
+        fr=B.scene_trippy(1); s.assertEqual(x.choose(fr,"trippy")[1],150); slow=x.choose(fr,"dates"); s.assertEqual(slow[1],750)
         fr.story=True; s.assertEqual(x.choose(fr,"trippy")[1],750); fr.story=False; x.cfg["smooth"]=False; s.assertEqual(x.choose(fr,"trippy")[1],750); x.cfg["smooth"]=True
         x.falls=[(time.time(),"x")]; s.assertEqual(x.choose(fr,"trippy")[1],750); x.falls=[]
         still=B.Loop([Image.new("RGB",(64,64),(9,9,9)) for _ in range(30)]); s.assertEqual(x.choose(still,"gifs")[1],750)
@@ -793,6 +793,34 @@ class T(unittest.TestCase):
             B.badges.clear(); g=B.Football(); g.match=f.match; g.fetch_badges(); s.assertEqual(len(asked),n); s.assertGreater(green(),100)  # after a restart it comes from the card
         read=lambda t:B.Football().read({"id":"1","date":"2030-01-01T10:00Z","competitions":[{"competitors":[{"homeAway":"home","team":{"id":"83","abbreviation":"BAR"}},{"homeAway":"away","team":{"id":"9","abbreviation":"X",**t}}],"status":{"type":{"state":"pre"}}}]},"esp.1")["away"]["logo"]
         s.assertEqual(read({"logo":"a"}),"a"); s.assertEqual(read({"logos":[{"href":"b"}]}),"b"); s.assertEqual(read({"logos":[]}),""); s.assertEqual(read({}),"")
+    def test_nothing_looks_frozen(s):
+        """A GIF moves wherever it is shown, also a short one. One that only seems to move is not kept."""
+        s.b.cfg.update(moves=True,smooth=True); x=s.b.pixoo; x.slow=True; B.os.makedirs(B.FINDS,exist_ok=True); noise=lambda:Image.effect_noise((64,64),60).convert("RGB")
+        car=lambda at:(lambda im:(B.ImageDraw.Draw(im).rectangle((at,30,at+30,44),fill=(210,30,30)),im)[1])(Image.new("RGB",(64,64),(90,100,90)))
+        def put(name,fr,folder): fr[0].save(B.os.path.join(folder,name),"PNG",save_all=True,append_images=fr[1:],duration=90); return name
+        B.os.makedirs(B.MEDIA,exist_ok=True); drive=[car(8+round(12+12*B.math.sin(n*B.TURN/20))) for n in range(20)]; name=put(f"{int(time.time())}-00000001.png",drive,B.MEDIA)
+        different=lambda fr:len({f.tobytes() for f in fr})
+        s.b.cfg["years"]={}; s.b.start("recap"); s.b.recap=1; s.assertEqual(len(s.b.draw()),20); some,ms=x.choose(s.b.draw(),"recap"); s.assertGreaterEqual(different(some),2); s.assertLessEqual(ms,300)
+        x.falls=[(time.time(),"x")]; s.assertGreaterEqual(different(x.choose(s.b.draw(),"recap")[0]),3); x.falls=[]
+        s.b.cfg["taken"]={name:"2020-01-01"}; s.assertGreaterEqual(different(x.choose(B.scene_memory(drive,B.datetime.date(2020,1,1)),"memory")[0]),3)
+        for n in (2,3): some,ms=x.choose(B.Loop(drive[:n*3:3],70),"gifs"); s.assertEqual(different(some),n); s.assertTrue(3<=len(some)<=4); s.assertEqual(ms,150)
+        grain=[Image.blend(car(20),noise(),.04) for _ in range(20)]; s.assertIsNone(B.burst(grain)); s.assertIsNotNone(B.burst(drive))
+        a=put("1000-0000000a.png",grain,B.FINDS); b=put("1000-0000000b.png",drive,B.FINDS); f=s.b.finds; f.book["day"]="2030-01-01"; f.book["titles"]={a:"A",b:"B"}
+        s.assertEqual(f.check(),2); s.assertEqual(B.photos(B.FINDS),[b]); s.assertEqual((f.book["day"],f.book["good"],f.book["titles"]),("",[b],{b:"B"})); s.assertEqual(f.check(),0); s.assertEqual(B.Finds(s.b.cfg).book["good"],[b])
+    def test_custom_channel(s):
+        """The Pixoo plays its own GIFs after one command, and the wall carries on if it does not want to."""
+        b=s.b; x=b.pixoo; x.slow=True; b.cfg["moves"]=True; sent=[]; no=[False]
+        def ask(**k):
+            sent.append(k["Command"]+str(k.get("SelectIndex","")))
+            if no[0] and k["Command"]=="Channel/SetIndex": raise B.Refused("no")
+            return {}
+        with mock.patch.object(x,"ask",ask),mock.patch.object(B.time,"sleep",lambda *a:None):
+            s.assertIn("divoom",B.copy.deepcopy(b.cfg)["off"] or ["divoom"]); b.cfg["off"]=[]; b.start("divoom"); s.assertGreaterEqual(b.until-time.time(),119); b.send(b.scene(),b.frames()); s.assertEqual(sent.count("Channel/SetIndex3"),1); s.assertNotIn("Draw/SendHttpGif",sent)
+            b.send(b.scene(),b.frames()); b.start("divoom"); b.send(b.scene(),b.frames()); s.assertEqual(sent.count("Channel/SetIndex3"),1); s.assertEqual(x.motion(b.scene()),"Moving")  # it stays on
+            x.sent_at=x.checked_at=0; sent.clear(); b.start("trippy"); b.send(b.scene(),b.frames()); s.assertEqual(sent.count("Draw/SendHttpGif"),4); s.assertIn("Draw/ResetHttpGifId",sent)
+            x.sent_at=0; no[0]=True; b.start("divoom"); b.send(b.scene(),b.frames()); s.assertEqual(b.until,0); s.assertNotIn("divoom",b.ready()); x.scene=None; sent.clear()
+            b.cfg["mode"]="divoom"; b.direct(); s.assertNotEqual(b.kind,"divoom"); x.refused_at=time.time()-3601; s.assertIn("divoom",b.ready())
+        old={"lively":2,"off":["clock"]}; s.assertTrue(B.liven(old)); s.assertEqual(old,{"lively":3,"off":["clock","divoom"]}); s.assertFalse(B.liven(old))
     def test_moves_on(s):
         """A restart does not freeze the scenes, because stills are no safer than loops."""
         x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); x.slow=True; up=[]; x.ask=lambda **k:k["Command"].endswith("HttpGif") and up.append(k["PicNum"])
@@ -820,7 +848,7 @@ class T(unittest.TestCase):
         b.cfg["transit_key"]="k"
         for day,t,want in ((0,8,1),(5,8,0),(0,14,0)):
             with mock.patch.object(B.time,"localtime",lambda *a,d=day,h=t:time.struct_time((2027,5,10,h,0,0,d,130,1))): s.assertEqual(b.train_time(),bool(want))
-        old={**B.SETTINGS,"lively":True,"off":["facts","scan"]}; s.assertTrue(B.liven(old)); s.assertEqual(old["off"],["scan"]); old["off"].append("facts"); s.assertFalse(B.liven(old))
+        old={**B.SETTINGS,"lively":True,"off":["facts","scan"]}; s.assertTrue(B.liven(old)); s.assertEqual(old["off"],["scan","divoom"]); old["off"].append("facts"); s.assertFalse(B.liven(old))
     def test_log(s):
         """Troubles also land in a small CSV file, without keys, and only the host can fetch it."""
         import csv,tempfile
@@ -1162,6 +1190,10 @@ class HostPage(unittest.TestCase):
     def test_every_button_exists(s):  # the script may only ask for things the page has, and every id is there once
         import re; ids=re.findall(r"\bid=([\w-]+)",B.HOST.split("<script>")[0]); s.assertEqual(len(ids),len(set(ids)))
         asked=set(re.findall(r"\$\('([\w-]+)'\)",B.HOST)); s.assertGreater(len(asked),80); s.assertEqual(asked-set(ids),set())
+    def test_tab_icon(s):
+        """Every page has a picture for its tab, and it needs no PIN."""
+        for page in (B.HOST,B.GUEST,B.CARD): s.assertIn('href="/icon.png"',page)
+        s.assertEqual({len(r) for r in B.ICON}|{len(B.ICON)},{16}); s.assertEqual(Image.open(io.BytesIO(B.icon_picture())).size,(192,192)); s.assertLess(len(B.icon_picture()),4000)
     def test_every_tile_has_a_picture_and_a_panel(s):
         import re; from PIL import Image; s.assertEqual(set(B.SCENES)-set(B.ART_NAMES),set()); w,h=Image.open(io.BytesIO(B.ART)).size; s.assertGreaterEqual(w*h,64*64*len(B.ART_NAMES))
         block=B.HOST.split("TOOLS = {")[1].split("\n  };")[0]; tools=re.findall(r"^    (\w+): \['(\w+)', '(\w+)'",block,re.M); s.assertEqual(len(tools),21)

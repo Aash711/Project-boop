@@ -229,6 +229,10 @@ Moving patterns, picked by chance.
 
 With a free GIPHY key, the wall gathers up to 150 GIFs about topics you choose, and swaps 20 of them for new ones every night. Each one waits until all the others were up. The Pi tries a few more than it needs, and keeps the ones that loop best. Only GIFs that GIPHY rates G are used, but nobody checks them before they go up. On the host page, **Photos**, then **GIF collection**, you can remove one for good or keep one forever.
 
+## Divoom GIFs
+
+The smoothest animations on the wall, without an hourglass. Put GIFs on **Custom 1** in the Divoom app, then tick **Divoom GIFs** in the auto mix on the host page. They take a turn of two minutes each time, or stay on when you pick them by hand.
+
 ## Not pictured
 
 - **Your own dates.** The day you met, a court wedding, a wedding and a proposal each have a scene of their own. They show once you put the dates in `personal.json`.
