@@ -72,7 +72,7 @@ OLD_TOPICS = ["funny animals", "cute dog", "pixel art", "cozy", "football goal",
 TOPICS = ("pixel art", "pixel art landscape", "cozy pixel art", "retro video game", "cute dog", "funny cat", "funny animals", "formula 1", "football goal",
           "space", "ocean", "night city", "satisfying loop", "trippy art", "delicious food")
 SETTINGS = {"mode": "auto", "flight": "", "lat": None, "lon": None,
-            "client_id": "", "refresh_token": "", "pixoo": "", "animate": True, "moves": False, "clock24": False, "celsius": False,
+            "client_id": "", "refresh_token": "", "pixoo": "", "animate": True, "moves": False, "smooth": True, "clock24": False, "celsius": False,
             "message": "", "off": [], "house_facts": [], "family": [], "phones": {}, "birthdays": [], "countdowns": [], "tennis": [],
             "trash_day": None, "bins": {}, "trash_done": "", "trash_late": "", "packages": [], "leaving": [], "taken": {}, "called": {}, "voice": ["bed", "mix-fun", "mix-sports", "mix-travel", "mix-guests"], "cricket": ["India", "India Women"], "notes": [], "years": {},
             "wheels": ["Dinner: Biryani, Tacos, Pizza, Sushi, Pasta, Dosa", f"Dishes: {', '.join(OURS['names'])}", f"Movie pick: {', '.join(OURS['names'])}"],
@@ -6751,6 +6751,9 @@ FUN = {
     fun_tree: lambda w: 7 if w["day"][0] == 12 and 10 <= w["day"][1] <= 26 else 0,
     fun_pumpkin: lambda w: 7 if w["day"][0] == 10 and w["day"][1] >= 20 else 0,
 }
+# These tell a story from start to end, so the wall shows moments from all of it instead of one quick movement.
+STORIES = {fun_dog, fun_barca_goal, fun_tennis, fun_badminton, fun_f1_start, fun_f1_pit, fun_sunset, fun_office, fun_blocks, fun_runner,
+           fun_stretch, fun_brush_teeth, fun_make_bed, fun_breakfast_pets, fun_toaster}
 
 
 def choose_fun(w, dice, lately=(), every=False):
@@ -7164,6 +7167,36 @@ def load_photo(name, folder=None):
 
 
 # ---------- Pixoo 64 ----------
+def burst(frames, ms=STEP_MS):
+    """Four pictures that are close together, to play quickly: smoother than four from all over the loop, for the same hourglass.
+    Returns them with the milliseconds for each, or None if nothing much moves.
+    The best piece either ends where it starts, or goes there and back. It moves about as much as the rest of the loop does,
+    because a dull piece is no fun, and a sudden flash is no fun twice a second."""
+    small, total = [f.convert("RGB").resize((32, 32), Image.BOX) for f in frames], len(frames)
+
+    @functools.cache
+    def change(a, b):
+        """How different two pictures are."""
+        return sum(ImageStat.Stat(ImageChops.difference(small[a], small[b])).mean) / 3
+
+    def rate(picks, extra):
+        """The lower the better: no jump anywhere, and a good amount of movement."""
+        steps = [change(*sorted((p, picks[(n + 1) % 4]))) for n, p in enumerate(picks)]
+        mean = sum(steps) / 4 or .01
+        return max(steps) / mean - .6 * min(mean / usual, 1) + max(0, mean / usual - 1.5) + extra, mean
+
+    every = sorted(change(*sorted((n, (n + gap) % total))) for n in range(total) for gap in (1, 2, 3))
+    usual = max(every[len(every) * 6 // 10], every[-1] / 4, .01)
+    (_, mean), picks, gap = min((rate(picks, extra), picks, gap) for gap in (1, 2, 3) for n in range(total) for picks, extra in (
+        ([(n + k * gap) % total for k in range(4)], 0), ([(n + k * gap) % total for k in (0, 1, 2, 1)], .3)))
+    if mean < .5:
+        return None
+    # When big areas turn light and dark, it goes at half the speed, so that it never flickers.
+    light = [frames[p].convert("L").resize((8, 8), Image.BOX) for p in picks]
+    flicker = max(sum(ImageChops.difference(light[n], light[(n + 1) % 4]).histogram()[26:]) for n in range(4)) > 16
+    return [frames[p] for p in picks], 300 if flicker else round(max(150, min(300, ms * gap / 2)))
+
+
 def without_flashes(grey, change):
     """The pictures that are fit to stand on their own. A wipe is fine in a smooth loop, but as one picture in four it is a flash."""
     detail = [ImageStat.Stat(g.resize((16, 16), Image.BOX)).stddev[0] for g in grey]
@@ -7243,6 +7276,7 @@ class Pixoo:
     HOURGLASS = 8  # seconds that a scene takes to arrive
     LIGHT = 0.45  # the brightest it was tested with
     MOVING = ("house", "trippy", "fun", "dates", "countdown", "photos", "gifs", "picture", "art", "sky", "flight", "game", "newyear")
+    SMOOTH = ("fun", "trippy", "gifs", "photos", "picture")  # these may play four close pictures quickly
     BREATH, LISTEN = 2, 10  # seconds between two commands in a row, and between two hellos
     # Two signs of a restart that nothing else shows. A command gets through, but only after much longer than the usual second
     # or two. Or the number in its answers, which goes up by one or two each time, suddenly jumps.
@@ -7447,6 +7481,11 @@ class Pixoo:
         if self.moving(kind) and len(frames) >= self.LOOP:
             if kind == "art":
                 return [frames[n * len(frames) // self.RECORD] for n in range(self.RECORD)], self.TURN
+            # After a restart, it is back to the slow way for two hours. That one is well tested.
+            if self.cfg.get("smooth") and kind in self.SMOOTH and not self.care and not getattr(frames, "story", False):
+                quick = burst(frames, getattr(frames, "ms", STEP_MS))
+                if quick:
+                    return quick
             return liveliest(frames, self.LOOP)[0], round(getattr(frames, "ms", STEP_MS) * len(frames) / self.LOOP)
         # The best moment first, and other moments of the same scene later. A wheel has to end on the winner.
         at = 1 if kind == "spin" else self.MOMENTS[self.turn % len(self.MOMENTS)]
@@ -8246,6 +8285,13 @@ class Board:
                                      + [(f, False, True) for f in self.cfg["house_facts"]] * 2)
         return scene_worst(*one) if len(one) == 1 else scene_fact(*one, self.seed)
 
+    def draw_fun(self):
+        """The random scene that is on."""
+        fun = self.fun or fun_window_cat
+        out = fun({**self.weather.now(), "look": self.look})
+        out.story = fun in STORIES
+        return out
+
     def draw_photos(self):
         """A picture from the camera roll."""
         names = photos()
@@ -8280,7 +8326,7 @@ class Board:
         "moment": lambda b: scene_moment(*b.extra),
         "goal": lambda b: scene_goal(b.extra),
         "message": lambda b: scene_message(b.cfg["message"] or "Hello!", seed=b.seed),
-        "fun": lambda b: (b.fun or fun_window_cat)({**b.weather.now(), "look": b.look}),
+        "fun": draw_fun,
         "cities": lambda b: scene_cities(b.weather.cities(), b.cfg["clock24"]),
         "trippy": lambda b: scene_trippy(b.pick(range(20))),
         "game": lambda b: scene_game(b.cfg["scores"]),
@@ -8905,6 +8951,9 @@ class Board:
         if isinstance(new.get("moves"), bool) and new["moves"] != c["moves"]:
             c["moves"] = new["moves"]
             LOG.say("pixoo", "moving scenes switched " + ("on" if c["moves"] else "off"), **self.pixoo.facts())
+        if isinstance(new.get("smooth"), bool) and new["smooth"] != c["smooth"]:
+            c["smooth"] = new["smooth"]
+            LOG.say("pixoo", "smoother motion switched " + ("on" if c["smooth"] else "off"), **self.pixoo.facts())
         for k in ("guests", "approve", "routine"):
             if isinstance(new.get(k), bool):
                 c[k] = new[k]
@@ -9040,7 +9089,7 @@ class Board:
         return best
 
     # Settings that the host page shows just as they are
-    PLAINLY = ("every", "moves", "dark", "mode", "flight", "message", "off", "house_facts", "family", "birthdays", "countdowns", "tennis", "cricket", "wheels", "station",
+    PLAINLY = ("every", "moves", "smooth", "dark", "mode", "flight", "message", "off", "house_facts", "family", "birthdays", "countdowns", "tennis", "cricket", "wheels", "station",
                "trains", "packages", "leaving", "taken", "called", "voice", "backed_up", "wake", "wake_weekend", "sleep", "routine", "bright", "topics", "guests", "approve", "scores")
 
     def status(self):
@@ -10324,7 +10373,9 @@ dialog h3 { margin: 24px 0 10px; }
 <label>Change scenes every<select id=every><option value=15>15 seconds</option><option value=30>30 seconds</option><option value=60>1 minute</option><option value=120>2 minutes</option><option value=300>5 minutes</option></select></label>
 <div id=lp hidden>
 <label class=s><input type=checkbox id=moves>Moving scenes</label>
-<p class=n>Each scene starts with an hourglass of about 8 seconds, and stays up for at least 30 seconds, even if you picked a shorter time above. With this off, every scene is a still picture.</p></div>
+<p class=n>Each scene starts with an hourglass of about 8 seconds, and stays up for at least 30 seconds, even if you picked a shorter time above. With this off, every scene is a still picture.</p>
+<label class=s><input type=checkbox id=smooth>Smoother motion</label>
+<p class=n>Random scenes, trippy art and GIFs play one quick movement over and over, instead of a few slow moments. It starts with the next scene. If the Pixoo restarts, this takes a break for two hours.</p></div>
 </dialog>
 <dialog id=d-photo data-title="Your photo">
 <img id=phb alt="Your photo">
@@ -10684,7 +10735,7 @@ const show = () => {
   }
   if (photo) $('phs').textContent = S.picture === photo ? 'Take it down' : 'Show on the wall';
   voices();
-  for (const k of ['guests', 'approve', 'routine', 'moves']) $(k).checked = S[k];
+  for (const k of ['guests', 'approve', 'routine', 'moves', 'smooth']) $(k).checked = S[k];
   $('lp').hidden = !S.slow;
   $('lvl').replaceChildren(
     ...S.leaving.map((p) => {
@@ -11249,7 +11300,7 @@ const voices = () => {
     );
   for (const x of $('voices').querySelectorAll('input')) x.checked = S.voice.includes(x.value);
 };
-for (const k of ['guests', 'approve', 'routine', 'moves']) $(k).onchange = (e) => set({ [k]: e.target.checked });
+for (const k of ['guests', 'approve', 'routine', 'moves', 'smooth']) $(k).onchange = (e) => set({ [k]: e.target.checked });
 // photos: made small on the phone, then sent
 const shrink = (f) =>
   new Promise((ok, no) => {

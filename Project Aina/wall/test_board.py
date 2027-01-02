@@ -732,6 +732,19 @@ class T(unittest.TestCase):
         with s.assertRaises(ValueError): b.show_wifi()
         c=lambda n,p:B.wifi_text({"wifi_name":n,"wifi_password":p}); s.assertEqual(c("Home","a;b\\c:d,e\"f"),'WIFI:T:WPA;S:Home;P:a\\;b\\\\c\\:d\\,e\\"f;;'); s.assertEqual((c("Open",""),c("","x")),("WIFI:T:nopass;S:Open;;",""))
         b.cfg.update(wifi_name="Home Net",wifi_password="sup3r-secret"); b.until=0; b.show_wifi(); s.assertEqual(b.view(),"wifi"); s.assertEqual(len(b.frames()),1); s.assertNotIn("sup3r",json.dumps(b.status())); B.scene_wifi(c("x"*20,"y"*50))
+    def test_smoother_motion(s):
+        """Four close pictures that play quickly, without a jump or a flicker. Not for stories, not after a restart, and not when it is off."""
+        x=B.Pixoo({"animate":True,"moves":True,"smooth":True,"pixoo":"h"}); x.slow=True; w={**s.b.weather.now(),"look":1}; at=lambda f,some:[next(n for n,g in enumerate(f) if g is q) for q in some]
+        for f in B.FUN.keys()-B.STORIES:
+            fr=f(w); some,ms=x.choose(fr,"fun"); s.assertEqual(len(some),4,f); s.assertTrue(150<=ms<=300); n=at(fr,some); s.assertLessEqual(max((b-a)%30 for a,b in zip(n,n[1:3])),3,f)
+        fr=B.scene_trippy(1); s.assertEqual(x.choose(fr,"trippy")[1],150); slow=x.choose(fr,"house"); s.assertEqual(slow[1],750)
+        fr.story=True; s.assertEqual(x.choose(fr,"trippy")[1],750); fr.story=False; x.cfg["smooth"]=False; s.assertEqual(x.choose(fr,"trippy")[1],750); x.cfg["smooth"]=True
+        x.falls=[(time.time(),"x")]; s.assertEqual(x.choose(fr,"trippy")[1],750); x.falls=[]
+        still=B.Loop([Image.new("RGB",(64,64),(9,9,9)) for _ in range(30)]); s.assertEqual(x.choose(still,"gifs")[1],750)
+        flash=B.Loop([Image.new("RGB",(64,64),(255,)*3 if n%2 else (0,)*3) for n in range(30)]); s.assertGreaterEqual(x.choose(flash,"gifs")[1],300); s.assertEqual(x.choose(B.fun_frog(w),"fun")[1],300)
+        for n in (4,5,7): s.assertEqual(len(x.choose(B.Loop(list(fr)[:n],400),"gifs")[0]),4)
+        b=s.b; b.fun=B.fun_toaster; b.kind="fun"; s.assertTrue(b.draw().story); b.fun=B.fun_penguins; s.assertFalse(b.draw().story)
+        s.assertTrue(b.status()["smooth"]); b.change({"smooth":False}); s.assertFalse(b.status()["smooth"]); b.change({"smooth":"yes"}); s.assertFalse(b.status()["smooth"])
     def test_moves_on(s):
         """A restart does not freeze the scenes, because stills are no safer than loops."""
         x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); x.slow=True; up=[]; x.ask=lambda **k:k["Command"].endswith("HttpGif") and up.append(k["PicNum"])

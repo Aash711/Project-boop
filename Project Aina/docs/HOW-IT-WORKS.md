@@ -78,6 +78,8 @@ Four at even distances can all catch a waving arm in the same place, and then no
 
 ![Thirty small pictures of a running dog, four of them marked in red](images/picks.png)
 
+Random scenes, trippy art and GIFs can do something smoother with the same four. `burst()` looks for four pictures close together whose end meets their start, and plays them about five times as fast, the way old video games did. Scenes that tell a story keep their four moments. It is the **Smoother motion** switch on the host page.
+
 Album covers send three, because a record looks the same after half a turn. The first Pixoo 64 gets all thirty.
 
 ## The mystery of the restarting screen
@@ -146,7 +148,7 @@ The [guide](../GUIDE.md#9-keep-it-safe) says what you can do yourself.
 
 ## How it's tested
 
-[`test_board.py`](../wall/test_board.py) has 94 tests. They never touch the internet or a real Pixoo. Instead there are stand-ins, such as a pretend Pixoo that restarts exactly the way the real one does. If somebody breaks the rule about single pictures, a test fails.
+[`test_board.py`](../wall/test_board.py) has 95 tests. They never touch the internet or a real Pixoo. Instead there are stand-ins, such as a pretend Pixoo that restarts exactly the way the real one does. If somebody breaks the rule about single pictures, a test fails.
 
 ```bash
 cd wall && ./test.sh
