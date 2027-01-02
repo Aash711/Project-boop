@@ -458,7 +458,7 @@ class T(unittest.TestCase):
             for x in (r,{**r,"race":False},{**r,"race":False,"best":0,"lastLap":0,"compound":0,"track":"","safety":3},{**r,"position":1,"fix":0}):
                 for f in (B.scene_pit,B.scene_pit_result): s.assertEqual(len(f(x,w)),4 if w else B.FRAMES)
         said=("Red flag. Red flag. Slow down and come back to the pits.","Safety car. Slow down and hold position.","Virtual safety car. Keep your delta positive.","Track is green. Push now.","Lights out. Go, go, go!","Last lap. Bring it home.",
-              "This is the ideal lap to box. Box, box if you want it.","Giro veloce! That's the fastest lap of the race, 1:26.870.","Good move. P3.","Time penalty. We now have 10 seconds to serve.","Front wing damage, 40 percent. We should box and change it.","It's raining. Be careful on the painted lines and kerbs.")
+              "This is the ideal lap to box. Box, box if you want it.","Box this lap, box this lap. Hards are ready.","A stop is cheap under the safety car, about 11 seconds. Box this lap for hards.","Giro veloce! That's the fastest lap of the race, 1:26.870.","Good move. P3.","Time penalty. We now have 10 seconds to serve.","Front wing damage, 40 percent. We should box and change it.","It's raining. Be careful on the painted lines and kerbs.")
         for n,t in enumerate(said):
             p=B.PitWall({}); p.read({**s.PIT,"messages":[{"id":n,"text":t,"age":0}]}); big,line,_=p.call; s.assertNotIn("{",big+line); s.assertEqual(B.plain(big+line),B.plain(big+line).upper()); s.assertLessEqual(len(line),16); s.assertEqual(len(B.scene_pit_call(*p.call,q)),4)
             s.assertTrue(all(c in B.GLYPHS or c==" " for c in big+line))
