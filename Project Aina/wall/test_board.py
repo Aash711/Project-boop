@@ -745,6 +745,54 @@ class T(unittest.TestCase):
         for n in (4,5,7): s.assertEqual(len(x.choose(B.Loop(list(fr)[:n],400),"gifs")[0]),4)
         b=s.b; b.fun=B.fun_toaster; b.kind="fun"; s.assertTrue(b.draw().story); b.fun=B.fun_penguins; s.assertFalse(b.draw().story)
         s.assertTrue(b.status()["smooth"]); b.change({"smooth":False}); s.assertFalse(b.status()["smooth"]); b.change({"smooth":"yes"}); s.assertFalse(b.status()["smooth"])
+    def test_perfect_loops(s):
+        """Scenes drawn for four pictures: the step back to the start is like the others. If anything is wrong, the wall picks four as before."""
+        b=s.b; x=b.pixoo; b.cfg.update(moves=True,smooth=True); x.slow=True; x.level=80; step=lambda p,q:sum(B.ImageStat.Stat(B.ImageChops.difference(p,q)).mean)
+        for look in range(6):
+            for f in B.LOOPERS:
+                b.kind,b.fun,b.look="fun",f,look; out=b.draw(); s.assertEqual(len(out),30); some,ms=x.choose(out,"fun"); s.assertEqual((len(some),ms),(4,B.QUICK_MS),f)
+                d=[step(some[n],some[(n+1)%4]) for n in range(4)]; s.assertLess(max(d),1.9*min(d)+3,(f,look,d)); s.assertGreater(min(d),1)
+        for n in (0,2,4):
+            q=B.scene_trippy(n,True); d=[step(q[k],q[(k+1)%4]) for k in range(4)]; s.assertLess(max(d),1.2*min(d))
+        b.fun=B.fun_train; real=B.fun_train; 
+        def broken(w):
+            if w.get("quick"): raise ValueError("no")
+            return real(w)
+        with mock.patch.object(B,"LOOPERS",{broken}): b.fun=broken; out=b.draw(); s.assertIsNone(out.quick); s.assertEqual(len(x.choose(out,"fun")[0]),4)
+        b.fun=real
+        for off in ({"smooth":False},{"moves":False}):
+            b.cfg.update(off); s.assertIsNone(b.draw().quick); b.cfg.update(moves=True,smooth=True)
+        x.falls=[(time.time(),"x")]; s.assertIsNone(b.draw().quick); s.assertEqual(x.choose(b.draw(),"fun")[1],750); x.falls=[]; x.slow=False; s.assertIsNone(b.draw().quick)
+    def test_gifs_that_loop_well(s):
+        """Of the GIFs it tries, it keeps the ones that loop best, and a rating that fails is no trouble."""
+        B.os.makedirs(B.FINDS,exist_ok=True); ball=lambda at:(lambda im:(B.ImageDraw.Draw(im).ellipse((at,20,at+20,40),fill=(255,80,40)),im)[1])(Image.new("RGB",(64,64),(20,30,60)))
+        def put(name,fr): fr[0].save(B.os.path.join(B.FINDS,name),"PNG",save_all=True,append_images=fr[1:],duration=100); return name
+        smooth=put("1000-00000001.png",[ball(round(22+16*B.math.sin(k*B.TURN/8))) for k in range(24)]); still=put("1000-00000002.png",[ball(20) if k%2 else ball(20).point(lambda v:min(255,v+1)) for k in range(24)])
+        wild=put("1000-00000003.png",[Image.new("RGB",(64,64),B.POP[k%5]) for k in range(24)]); F=B.Finds
+        s.assertLess(F.loops(smooth),F.loops(wild)); s.assertLess(F.loops(wild),F.loops(still)); s.assertEqual(F.loops("1000-0000000f.png"),2)
+        f=s.b.finds; order=iter([still,smooth,wild]); s.b.cfg["giphy_key"]="k"
+        with mock.patch.object(f,"search",lambda *a:[{"id":str(k)} for k in range(3)]),mock.patch.object(f,"take",lambda g,t:next(order)): s.assertEqual(f.gather("x",B.random.Random(1),1),1)
+        s.assertEqual(B.photos(B.FINDS),[smooth])
+    def test_the_badge(s):
+        """Ours is the real badge, with the same number of points in every row. The other team keeps its plain shield."""
+        for rows in (B.BADGE,B.BIG_BADGE): s.assertEqual(len({len(r) for r in rows}),1); s.assertEqual(set("".join(rows)),set(".KGWRYBN"))
+        im=Image.new("RGB",(64,64)); d=B.ImageDraw.Draw(im); B.shield(d,13,8,{"colour":"ffffff","name":"X"},False); s.assertNotIn(B.BADGE_INK["N"],{c for _,c in im.getcolors()}); B.shield(d,40,8,{"colour":"","name":"B"},True); s.assertIn(B.BADGE_INK["N"],{c for _,c in im.getcolors()})
+    def test_real_badges(s):
+        """The other team's real badge is fetched once and kept. If that fails, there is a plain shield."""
+        big=Image.new("RGBA",(500,500),(0,0,0,0)); B.ImageDraw.Draw(big).ellipse((100,20,400,480),fill=(10,200,90,255)); raw=io.BytesIO(); big.save(raw,"PNG"); asked=[]; answer=[(500,b"",{})]
+        def net(u,*a,**k): asked.append(u); return answer[0]
+        team=lambda logo:{"home":{"name":"BAR","colour":"004d98","score":0,"logo":""},"away":{"name":"XYZ","colour":"ff8800","score":0,"logo":logo},"ours":"home","theirs":"away"}
+        def green():
+            im=Image.new("RGB",(64,64)); B.shield(B.ImageDraw.Draw(im),54,8,f.match["away"],False); return sum(n for n,c in im.getcolors() if c[1]>c[0]+90 and c[1]>c[2]+40)
+        with mock.patch.object(B,"fetch",net),mock.patch.object(B,"BADGES",s.d.name+"/b"),mock.patch.dict(B.badges,clear=True):
+            f=B.Football(); f.fetch_badges()
+            for bad in ("https://evil.example/500/7.png","http://a.espncdn.com/500/7.png","https://a.espncdn.com/../x.png","") : f.match=team(bad); f.badge_tried.clear(); f.fetch_badges(); s.assertEqual(green(),0)
+            s.assertEqual(asked,[]); f.badge_tried.clear(); f.match=team("https://a.espncdn.com/i/teamlogos/soccer/500/86.png"); f.fetch_badges(); f.fetch_badges(); s.assertEqual(len(asked),1); s.assertEqual(green(),0)
+            f.badge_tried.clear(); answer[0]=(200,b"junk",{}); f.fetch_badges(); s.assertEqual(green(),0)
+            f.badge_tried.clear(); answer[0]=(200,raw.getvalue(),{}); f.fetch_badges(); s.assertGreater(green(),100); s.assertEqual(B.badges["86"].size,(14,21)); n=len(asked); f.fetch_badges()
+            B.badges.clear(); g=B.Football(); g.match=f.match; g.fetch_badges(); s.assertEqual(len(asked),n); s.assertGreater(green(),100)  # after a restart it comes from the card
+        read=lambda t:B.Football().read({"id":"1","date":"2030-01-01T10:00Z","competitions":[{"competitors":[{"homeAway":"home","team":{"id":"83","abbreviation":"BAR"}},{"homeAway":"away","team":{"id":"9","abbreviation":"X",**t}}],"status":{"type":{"state":"pre"}}}]},"esp.1")["away"]["logo"]
+        s.assertEqual(read({"logo":"a"}),"a"); s.assertEqual(read({"logos":[{"href":"b"}]}),"b"); s.assertEqual(read({"logos":[]}),""); s.assertEqual(read({}),"")
     def test_moves_on(s):
         """A restart does not freeze the scenes, because stills are no safer than loops."""
         x=B.Pixoo({"animate":True,"moves":True,"pixoo":"h"}); x.slow=True; up=[]; x.ask=lambda **k:k["Command"].endswith("HttpGif") and up.append(k["PicNum"])

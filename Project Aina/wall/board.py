@@ -37,6 +37,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageSt
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "config.json")
 MEDIA = os.path.join(HERE, "photos")
+BADGES = os.path.join(HERE, "badges")  # football badges, fetched when a team is about to play
 FINDS = os.path.join(HERE, "finds")  # the GIF collection, which fills itself
 ROLL = 300
 
@@ -800,14 +801,27 @@ class Loop(list):
         self.ms = ms
 
 
-def animate(back, paint):
+def animate(back, paint, count=None):
     """A loop of FRAMES pictures. `paint(im, d, i, turn)` draws number i on a copy of the background; `turn` goes round once, so sin(turn) loops without a jump."""
+    count = count or FRAMES
     out = Loop([])
-    for i in range(FRAMES):
+    for i in range(count):
         im = back.copy()
-        paint(im, ImageDraw.Draw(im), i, TURN * i / FRAMES)
+        paint(im, ImageDraw.Draw(im), i, TURN * i / count)
         out.append(im)
     return out
+
+
+# A Pixoo 64 II gets only four pictures of a scene. Some scenes can draw four that loop without any jump, the way old video
+# games did: everything that repeats moves on by a quarter of the distance to the next one, so the fifth picture is the first again.
+QUICK, QUICK_MS = 4, 150
+
+
+def pace(w):
+    """How a scene moves. Returns (quick, move, count) for its weather w: `move(full, i, gap)` is how far something has moved in
+    picture i. In the full loop that is `full`. In the quick one it is a part of `gap`, the distance between two that look the same."""
+    quick = bool(w and w.get("quick"))
+    return quick, (lambda full, i, gap: gap * i // QUICK) if quick else (lambda full, i, gap: full), QUICK if quick else FRAMES
 
 
 def look(w):
@@ -1309,7 +1323,7 @@ def scene_picture(frames, who=""):
     return out
 
 
-def scene_trippy(seed):
+def scene_trippy(seed, quick=False):
     """One picture of numbers whose colours move round, which costs the Pi almost nothing."""
     kind, field = seed % 5, bytearray(4096)
     for y in range(64):
@@ -1333,6 +1347,14 @@ def scene_trippy(seed):
              (SUN, CORAL, (170, 40, 140), (30, 180, 190)), (MINT, (20, 130, 190), BUBBLE, SUN))
     ramp = ramps[seed // 5 % 4]
     colours = [mix(ramp[n // 60], ramp[(n // 60 + 1) % 4], n % 60 / 60) for n in range(240)]
+    if quick:  # the colours go round twice in the picture, so half a turn closes the loop
+        colours = [colours[n * 2 % 240] for n in range(240)]
+        out = Loop([], QUICK_MS)
+        for i in range(QUICK):
+            turned = colours[i * 30:] + colours[:i * 30]
+            base.putpalette([c for rgb in turned for c in rgb] + [0] * 48)
+            out.append(base.convert("RGB"))
+        return out
     out = Loop([])
     for i in range(FRAMES):
         turned = colours[i * 8:] + colours[:i * 8]
@@ -1481,6 +1503,7 @@ def fun_neon_drive(w):
         for a in (-2.9, -2.3, -1.2, -.6, -.1, 3.3):
             d.line((x + s // 5, base - s, x + s // 5 + math.cos(a) * s * .5, base - s + math.sin(a) * s * .35 + 1), fill=c)
 
+    quick, move, count = pace(w)
     def paint(im, d, i, turn):
         # a sun with stripes
         d.ellipse((17, 8, 47, 38), fill=(255, 214, 90))
@@ -1496,18 +1519,19 @@ def fun_neon_drive(w):
         # the ground, and a road that gets narrower far away
         d.rectangle((0, 34, 63, 63), fill=(44, 20, 78))
         d.polygon([(29, 34), (34, 34), (62, 63), (1, 63)], fill=(70, 54, 104))
+        ahead = i / count  # how far along the loop
         for n in range(4):  # lane marks rush towards you
-            t = ((n + i / FRAMES * 2) % 4 / 4) ** 2
+            t = ((n + ahead * (1 if quick else 2)) % 4 / 4) ** 2
             y = 34 + t * 30
             d.line((31.5, y, 31.5, y + 1 + t * 5), fill=CREAM)
         # palms on both sides. The square makes them slow far away and fast close by, as in real life.
         for n in range(3):
-            t = ((n + i / FRAMES) % 3 / 3) ** 2
+            t = ((n + ahead) % 3 / 3) ** 2
             if t > .02:
                 palm(d, round(26 - t * 40), round(35 + t * 28), round(5 + t * 40), (22, 10, 46))
                 palm(d, round(37 + t * 40), round(35 + t * 28), round(5 + t * 40), (22, 10, 46))
         # the car sways and shakes: roof, two heads, body, lights and wheels
-        x, y = 23 + round(2 * math.sin(turn)), 47 + (i // 3) % 2
+        x, y = 23 + round((1 if quick else 2) * math.sin(turn)), 47 + i // (2 if quick else 3) % 2
         d.rounded_rectangle((x + 3, y - 4, x + 15, y + 3), 2, fill=(40, 26, 70))
         d.rectangle((x + 5, y - 3, x + 7, y), fill=(255, 206, 160))
         d.rectangle((x + 11, y - 3, x + 13, y), fill=(150, 90, 60))
@@ -1516,7 +1540,7 @@ def fun_neon_drive(w):
         for a in (x + 1, x + 14):
             d.rectangle((a, y + 3, a + 3, y + 4), fill=(255, 40, 60))
             d.rectangle((a, y + 7, a + 3, y + 9), fill=(20, 10, 30))
-    return animate(gradient((76, 32, 140), (240, 70, 150), (255, 160, 100), (255, 160, 100)), paint)
+    return animate(gradient((76, 32, 140), (240, 70, 150), (255, 160, 100), (255, 160, 100)), paint, count)
 
 
 def fun_night_ops(w):
@@ -1921,20 +1945,23 @@ def fun_cozy_storm(w):
 
 def fun_beach_dog(w):
     """Surf's up, and the dog is good at it."""
+    quick, move, count = pace(w)
     def paint(im, d, i, turn):
-        go = i / FRAMES
+        go = i / count
+        drift = 0 if quick else go  # the clouds and the island
+        flap = i // 2 % 2 if quick else i * 4 // FRAMES % 2
         for k in range(10):
             a = TURN * (k + go) / 10
             d.line((52 + 9 * math.cos(a), 11 + 9 * math.sin(a), 52 + 13 * math.cos(a), 11 + 13 * math.sin(a)), fill=SUN, width=2)
         d.ellipse((45, 4, 59, 18), fill=SUN)
         for x in (0, 64):
-            cloud(d, x + 10 - go * 64, 9, 1, WHITE)
-            ix = x + 34 - go * 64  # an island with a palm tree
+            cloud(d, x + 10 - drift * 64, 9, 1, WHITE)
+            ix = x + 34 - drift * 64  # an island with a palm tree
             d.ellipse((ix - 12, 28, ix + 12, 42), fill=(255, 222, 150))
             d.line((ix, 29, ix + 2, 17), fill=(150, 100, 70), width=2)
             for px, py in ((-7, 17), (-4, 12), (7, 12), (10, 18)):
                 d.line((ix + 2, 16, ix + px, py), fill=(50, 170, 100), width=2)
-        sea = lambda x, k: 42 + k * 9 + (6 - k) * math.sin(x / 64 * TURN * (1 if k == 0 else 2) + turn * (1 + k) + k * 2)
+        sea = lambda x, k: 42 + k * 9 + (3 if quick else 6 - k) * math.sin(x / 64 * TURN * (1 if k == 0 else 2) + turn * (1 if quick else 1 + k) + k * 2)
         d.polygon([(x, sea(x, 0)) for x in range(64)] + [(63, 63), (0, 63)], fill=(30, 170, 210))
         d.line([(x, sea(x, 0)) for x in range(64)], fill=WHITE, width=2)
         y = round(sea(32, 0)) - 6
@@ -1945,11 +1972,11 @@ def fun_beach_dog(w):
         for x, t in ((21, -tilt // 2), (36, tilt // 2)):
             d.line((x, y - 4, x, y + 4 + t), fill=mix(fur, WHITE, .3), width=4)
         d.rounded_rectangle((18, y - 12, 41, y - 1), 5, fill=fur)
-        wag = 6 if i * 4 // FRAMES % 2 else -4
+        wag = 6 if flap else -4
         d.line((19, y - 9, 12, y - 13 - wag), fill=fur, width=3)
-        hy = y - 27 + round(math.sin(turn * 2))
+        hy = y - 27 + round(math.sin(turn * (1 if quick else 2)))
         d.ellipse((32, hy, 48, hy + 16), fill=fur)
-        fly = 4 if i * 4 // FRAMES % 2 else 0  # ears in the wind
+        fly = 4 if flap else 0  # ears in the wind
         d.polygon([(33, hy + 2), (37, hy + 4), (31 - fly, hy + 14 - fly), (27 - fly, hy + 11 - fly)], fill=ear)
         d.rounded_rectangle((44, hy + 2, 48, hy + 12), 2, fill=ear)
         d.rectangle((34, hy + 5, 46, hy + 7), fill=PLUM)
@@ -1962,10 +1989,10 @@ def fun_beach_dog(w):
             d.polygon([(x, sea(x, k)) for x in range(64)] + [(63, 63), (0, 63)], fill=c)
             d.line([(x, sea(x, k)) for x in range(64)], fill=(170, 236, 246))
         for n in range(8):  # spray
-            q = (go * 3 + n / 8) % 1
+            q = (go * (.25 if quick else 3) + n / 8) % 1
             sx, sy = 12 - q * 12, y + 6 - 12 * math.sin(q * math.pi) + n % 3
             d.rectangle((sx, sy, sx + 1, sy + 1), fill=WHITE)
-    return animate(gradient((60, 190, 246), (180, 238, 255)), paint)
+    return animate(gradient((60, 190, 246), (180, 238, 255)), paint, count)
 
 
 def fun_kite(w):
@@ -2562,36 +2589,40 @@ def fun_karts(w):
             d.ellipse((wx, y + 7, wx + 5, y + 12), fill=PLUM)
             d.point((wx + 2, y + 9), fill=WHITE)
 
+    quick, move, count = pace(w)
     def paint(im, d, i, turn):
         for x in (-60, 0, 60):
-            cloud(d, x - i * 2 + 66, 8, .9, WHITE)
+            cloud(d, x - move(i * 2, i, 0) + 66, 8, .9, WHITE)
         # hills
         for x in (-30, 0, 30, 60, 90):
-            d.ellipse((x - i, 18, x - i + 32, 50), fill=(120, 220, 140))
+            d.ellipse((x - move(i, i, 0), 18, x - move(i, i, 0) + 32, 50), fill=(120, 220, 140))
         # the road, with red and white kerbs on both sides
         d.rectangle((0, 32, 63, 63), fill=(120, 116, 150))
         for x in range(-12, 76, 6):
             c = (CORAL, WHITE)[(x // 6) % 2]
-            sx = x - i * 24 // FRAMES % 12
+            sx = x - move(i * 24 // FRAMES % 12, i, 12)
             d.rectangle((sx, 31, sx + 5, 33), fill=c)
             d.rectangle((sx, 61, sx + 5, 63), fill=c)
         for x in range(-20, 84, 20):
-            d.rectangle((x - i * 60 // FRAMES % 20, 47, x + 9 - i * 60 // FRAMES % 20, 48), fill=CREAM)
+            x -= move(i * 60 // FRAMES % 20, i, 20)
+            d.rectangle((x, 47, x + 9, 48), fill=CREAM)
         # the kart in front
-        kart(d, 34 + round(9 * math.sin(turn)), 34 + i % 2, AQUA, (255, 206, 160))
+        kart(d, 34 + round((2 if quick else 9) * math.sin(turn)), 34 + i % 2, AQUA, (255, 206, 160))
         # a banana peel on the road, and the kart that slips on it
         bx = 84 - i * 100 // FRAMES
-        sprite(d, ("..y.", ".yy.", "yy.y", "y..y"), bx, 54, {"y": SUN})
+        if not quick:
+            sprite(d, ("..y.", ".yy.", "yy.y", "y..y"), bx, 54, {"y": SUN})
         spin = 20 <= i < 27
-        kart(d, 9 + round(8 * math.cos(turn)), 48 + (0 if not spin else -2 - i % 2), CORAL, (150, 220, 130))
+        behind = round((2 if quick else 8) * math.cos(turn))
+        kart(d, 9 + behind, 48 + (0 if not spin else -2 - i % 2), CORAL, (150, 220, 130))
         if spin:
             for a in range(3):
                 d.point((18 + 6 * math.cos(i + a * 2), 42 + 2 * math.sin(i + a * 2)), fill=SUN)
         # exhaust
         for n in range(4):
-            q = (i / 10 + n / 4) % 1
-            d.point((8 + round(8 * math.cos(turn)) - q * 8, 58 - q * 3), fill=WHITE)
-    return animate(gradient((92, 200, 255), (200, 242, 255)), paint)
+            q = (i / (16 if quick else 10) + n / 4) % 1
+            d.point((8 + behind - q * 8, 58 - q * 3), fill=WHITE)
+    return animate(gradient((92, 200, 255), (200, 242, 255)), paint, count)
 
 
 def fun_blocks(w):
@@ -2652,32 +2683,34 @@ def fun_car_chase(w):
         for wx in (x + 2, x + 14):
             d.ellipse((wx, y + 3, wx + 4, y + 7), fill=(20, 12, 34))
 
+    quick, move, count = pace(w)
     def paint(im, d, i, turn):
         # a low sun, and the city passing by
         d.ellipse((36, 12, 58, 34), fill=(255, 224, 130))
         for x in (-64, 0, 64):
             for k, h in ((0, 18), (11, 26), (23, 14), (34, 22), (48, 17)):
-                bx = x + k - i * 64 // FRAMES + 64
+                bx = x + k - move(i * 64 // FRAMES, i, 0) + 64
                 d.rectangle((bx, 43 - h, bx + 9, 43), fill=(130, 50, 140))
                 for wy in range(46 - h, 42, 4):
                     d.point((bx + 2 + wy % 3, wy), fill=SUN)
         # palm trees
-        for x in (-32, 0, 32, 64, 96):
-            px = x - i * 64 // FRAMES
+        for x in range(-24, 96, 24) if quick else (-32, 0, 32, 64, 96):
+            px = x - move(i * 64 // FRAMES, i, 24)
             d.line((px + 10, 46, px + 12, 28), fill=(40, 18, 62), width=2)
             for a in (-2.8, -2.1, -1, -.3, .3, 3.4):
                 d.line((px + 12, 28, px + 12 + 8 * math.cos(a), 29 + 5 * math.sin(a)), fill=(30, 110, 100))
         d.rectangle((0, 45, 63, 63), fill=(66, 46, 96))
-        for x in range(-16, 80, 16):
-            d.rectangle((x - i * 128 // FRAMES % 16, 56, x + 7 - i * 128 // FRAMES % 16, 57), fill=SUN)
+        for x in range(-32, 96, 32) if quick else range(-16, 80, 16):
+            x -= move(i * 128 // FRAMES % 16, i, 32)
+            d.rectangle((x, 56, x + 7, 57), fill=SUN)
         # the distance between the cars changes a little
-        gap = round(4 * math.sin(turn))
+        gap = round((1 if quick else 4) * math.sin(turn))
         car(d, 38 + gap, 46 + i % 2, BUBBLE)
-        car(d, 6 - gap, 51 - i % 2, (40, 40, 80), True, i)
+        car(d, 6 - gap, 51 - i % 2, (40, 40, 80), True, i * 2.5 if quick else i)
         for n in range(4):  # loose notes from the getaway car
-            q = (i / 15 + n / 4) % 1
+            q = (i / (16 if quick else 15) + n / 4) % 1
             d.rectangle((36 + gap - q * 34, 42 - 8 * math.sin(q * 3) + n, 38 + gap - q * 34, 43 - 8 * math.sin(q * 3) + n), fill=MINT)
-    return animate(gradient((90, 40, 150), (255, 90, 140), (255, 180, 100)), paint)
+    return animate(gradient((90, 40, 150), (255, 90, 140), (255, 180, 100)), paint, count)
 
 
 def fun_airdrop(w):
@@ -2942,21 +2975,23 @@ def fun_frog(w):
 
 def fun_train(w):
     """A train through the mountains."""
+    quick, move, count = pace(w)
     def paint(im, d, i, turn):
         d.ellipse((8, 6, 22, 20), fill=(255, 236, 160))
         # mountains, some with snow
         for x in (-60, 0, 60):
-            m = x - i * 2 + 60
+            m = x - move(i * 2, i, 0) + 60
             d.polygon([(m - 6, 44), (m + 12, 16), (m + 30, 44)], fill=(120, 130, 200))
             d.polygon([(m + 7, 24), (m + 12, 16), (m + 17, 24)], fill=WHITE)
             d.polygon([(m + 20, 44), (m + 36, 24), (m + 56, 44)], fill=(150, 160, 220))
         d.rectangle((0, 42, 63, 63), fill=(104, 200, 120))
         # trees and sleepers are near, so they go by faster
         for n in range(8):
-            x = (n * 11 - i * 128 // FRAMES) % 88 - 10
+            x = n * 16 - 10 - move(0, i, 16) if quick else (n * 11 - i * 128 // FRAMES) % 88 - 10
             d.polygon([(x, 38), (x - 4, 47), (x + 4, 47)], fill=(40, 140, 100))
-        for x in range(-8, 72, 8):
-            d.rectangle((x - i * 128 // FRAMES % 8, 57, x + 3 - i * 128 // FRAMES % 8, 58), fill=(140, 90, 70))
+        for x in range(-24, 96, 24) if quick else range(-8, 72, 8):
+            x -= move(i * 128 // FRAMES % 8, i, 24)
+            d.rectangle((x, 57, x + 3, 58), fill=(140, 90, 70))
         d.line((0, 56, 63, 56), fill=(90, 80, 110))
         # two carriages and an engine rattle along
         y = 44 + (i // 2) % 2
@@ -2977,11 +3012,11 @@ def fun_train(w):
             d.point((x + 2 + (i // 2 % 2), 54), fill=WHITE)
         # steam
         for n in range(6):
-            q = (i / FRAMES * 2 + n / 6) % 1
+            q = (i / (24 if quick else FRAMES / 2) + n / 6) % 1
             r = 2 + q * 4
             sx, sy = 53 - q * 46, 38 - 12 * q + math.sin(q * 6)
             d.ellipse((sx - r, sy - r, sx + r, sy + r), fill=mix(WHITE, (190, 220, 246), q))
-    return animate(gradient((100, 190, 250), (206, 240, 255)), paint)
+    return animate(gradient((100, 190, 250), (206, 240, 255)), paint, count)
 
 
 def fun_dragon(w):
@@ -3039,6 +3074,71 @@ def fun_dragon(w):
 # ---------- for the Barcelona fans ----------
 # The club's colours are stripes of BLAU (blue) and GRANA (dark red).
 BLAU, GRANA, GOLD = (20, 70, 180), (180, 20, 70), (255, 200, 40)
+# The club's badge: the cross of Saint George, the Catalan stripes, the letters, seven stripes in the club's colours, and the old ball.
+BADGE_INK = {"K": (16, 12, 20), "G": (232, 186, 20), "W": (255, 255, 255), "R": (214, 40, 52), "Y": (255, 216, 40), "B": (0, 76, 156), "N": (165, 26, 68)}
+BADGE = (
+    "..K.....KKK.....K..",
+    ".KGK..KKGGGKK..KGK.",
+    ".KGGKKGGGGGGGKKGGK.",
+    "..KGWWRRWWYRYRYGK..",
+    "..KGRRRRRRYRYRYGK..",
+    "..KGRRRRRRYRYRYGK..",
+    ".KGGWWRRWWYRYRYGGK.",
+    "KGGGWWRRWWYRYRYGGGK",
+    "KGGGKKKGKKKGKKGGGGK",
+    "KGGGKGGGKGGGKKKGGGK",
+    ".KGGKKGGKGGGKGKGGK.",
+    ".KGGKGGGKKKGKKKGGK.",
+    ".KBBNNBBGGGBBNNBBK.",
+    ".KGBNNBGGKGGBNNBGK.",
+    ".KGBNNBGKGKGBNNBGK.",
+    "..KGNNBBGGGBBNNGK..",
+    "..KGGNBBNNNBBNGGK..",
+    "...KGGGBNNNBGGGK...",
+    "....KKGGGGGGGKK....",
+    "......KKGGGKK......",
+    "........KKK........",
+)
+BIG_BADGE = (
+    "............KK.........KK............",
+    "...K......KKGGKK.....KKGGKK......K...",
+    "..KGKKKKKKGGGGGGKKKKKGGGGGGKKKKKKGK..",
+    "..KGGGGGGGGGRRGGGGGGGGGRRGGGGGGGGGK..",
+    "..KGGGGGGGRRRRWWGGGGGRYRRYRGGGGGGGK..",
+    "...KGGWWWWRRRRWWWWKYYRYRRYRRYRYGGK...",
+    "...KGGWWWWRRRRWWWWKYYRYRRYRRYRYGGK...",
+    "....KGGWWWRRRRWWWWKYYRYRRYRRYRGGK....",
+    "....KGGRRRRRRRRRRRKYYRYRRYRRYRGGK....",
+    "....KGGRRRRRRRRRRRKYYRYRRYRRYRGGK....",
+    "....KGGRRRRRRRRRRRKYYRYRRYRRYRGGK....",
+    "....KGGWWWRRRRWWWWKYYRYRRYRRYRGGK....",
+    "....KGGWWWRRRRWWWWKYYRYRRYRRYRGGK....",
+    "...KGGWWWWRRRRWWWWKYYRYRRYRRYRYGGK...",
+    "...KGGWWWWRRRRWWWWKYYRYRRYRRYRYGGK...",
+    "..KGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGK..",
+    "..KGGGGGGGGGKKKGGKKKGGKKGGGGGGGGGGK..",
+    ".KGGGGGGGGGGKGGGGKGGGGKGKGGGGGGGGGGK.",
+    "KGGGGGGGGGGGKKGGGKGGGGKKGGGGGGGGGGGGK",
+    ".KGGGGGGGGGGKGGGGKGGGGKGKGGGGGGGGGGK.",
+    ".KGGGGGGGGGGKGGGGKKKGGKKGGGGGGGGGGGK.",
+    "..KGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGK..",
+    "..KGKKKKKKKKKKKKKKKKKKKKKKKKKKKKKGK..",
+    "..KGBBBBNNNNBBBBNNNNNBBBBNNNNBBBBGK..",
+    "..KGBBBBNNNNBBBBKKKKKBBBBNNNNBBBBGK..",
+    "..KGBBBBNNNNBBBKGGGGGKBBBNNNNBBBBGK..",
+    "..KGBBBBNNNNBBKGGKGGGGKBBNNNNBBBBGK..",
+    "...KGBBBNNNNBBKGKGKKKGKBBNNNNBBBGK...",
+    "...KGBBBNNNNBBKGGKGKGGKBBNNNNBBBGK...",
+    "....KGBBNNNNBBKGKKKGKGKBBNNNNBBGK....",
+    "....KGBBNNNNBBKGGGGKGGKBBNNNNBBGK....",
+    ".....KGGNNNNBBBKGGGGGKBBBNNNNGGK.....",
+    "......KKGGNNBBBBKKKKKBBBBNNGGKK......",
+    "........KKGGGGBBNNNNNBBGGGGKK........",
+    "..........KKKKGGGGGGGGGKKKK..........",
+    "..............KKKGGGKKK..............",
+    ".................KGK.................",
+    "..................K..................",
+)
 
 
 def stripes(d, x0, y0, x1, y1, wide=2, first=0):
@@ -3125,14 +3225,7 @@ def fun_barca_tifo(w):
                 lift = math.sin(turn * 2 - x / 7)  # a wave runs along the stand
                 c = (BLAU, GRANA)[x // 8 % 2]
                 d.rectangle((x, y, x + 1, y + 1), fill=mix(c, WHITE, max(0, lift) * .28 + ((x * 7 + y * 5) % 4) * .03))
-        d.rectangle((3, 14, 60, 42), fill=(14, 40, 120))
-        d.rectangle((3, 14, 60, 14), fill=GOLD)
-        d.rectangle((3, 42, 60, 42), fill=GOLD)
-        for text, y, c in (("VISCA", 17, WHITE), ("BARCA", 30, GOLD)):
-            x = 13
-            for k, ch in enumerate(text):
-                pop(d, ch, x + k * 8, y + round(math.sin(turn * 2 - k * .8)), c, 2, GRANA)
-        d.line((38, 41, 37, 41), fill=GOLD)
+        sprite(d, BIG_BADGE, 13, 8 + round(math.sin(turn)), BADGE_INK)  # held up by the whole stand
         d.rectangle((0, 49, 63, 51), fill=PLUM)
         for k in range(3):
             d.rectangle((0, 52 + k * 4, 63, 55 + k * 4), fill=((60, 170, 90), (74, 190, 102))[k % 2])
@@ -3143,6 +3236,8 @@ def fun_barca_tifo(w):
             for q in range(8):
                 y = 44 + round(math.sin(turn * 3 - q * .8 + n))
                 d.line((x + 1 + q, y, x + 1 + q, y + 5), fill=(BLAU, GRANA)[q // 2 % 2] if n % 2 else (GOLD, (220, 40, 40))[(q // 2) % 2])
+        d.rectangle((0, 55, 63, 63), fill=PLUM)
+        centre(d, "VISCA BARCA!", 57, GOLD)
     return animate(gradient((12, 14, 50), (30, 34, 96)), paint)
 
 
@@ -3458,40 +3553,47 @@ def fun_f1_race(w):
     pick, (upper, _, lower), sky, place = f1_look(w)
     helmets, wet, dark = (pick(WHITE, CORAL, MINT, BUBBLE), pick(SUN, WHITE, AQUA)), pick(False, False, False, True), sum(sky[0]) < 250
     ahead = pick(1, 1, -1)  # who is in front at the start
+    quick, move, count = pace(w)
     def paint(im, d, i, turn):
         for x in (-60, 0, 60):
-            cloud(d, x - i * 2 + 66, 8, .8, mix(WHITE, sky[0], .6) if dark else WHITE)
+            cloud(d, x - move(i * 2, i, 0) + 66, 8, .8, mix(WHITE, sky[0], .6) if dark else WHITE)
         f1_track(d, place, 15, dark)
         for x in range(0, 64, 2):  # a blur of fans
-            n = (x + i * 4) % 64
+            n = (x + move(i * 4, i, 8)) % 64
             for y in (16, 19, 22):
-                d.rectangle((x, y, x + 1, y + 1), fill=mix(POP[(n // 2 + y) % 5], (60, 70, 130), .35))
+                d.rectangle((x, y, x + 1, y + 1), fill=mix(POP[(n // 2 + y) % (4 if quick else 5)], (60, 70, 130), .35))
         d.rectangle((0, 25, 63, 29), fill=WHITE)
-        for k in range(5):
-            x = k * 16 - i * 48 // FRAMES % 16
+        for k in range(6 if quick else 5):
+            x = k * 16 - move(i * 48 // FRAMES % 16, i, 32)
             d.rectangle((x, 26, x + 8, 28), fill=(CORAL, (40, 110, 220))[k % 2 == 0])
         d.rectangle((0, 30, 63, 33), fill=(80, 190, 110))
         d.rectangle((0, 34, 63, 63), fill=(96, 94, 116))
         for k in range(-1, 10):
-            x = k * 8 - i * 64 // FRAMES % 16
+            x = k * 8 - move(i * 64 // FRAMES % 16, i, 16)
             d.rectangle((x, 34, x + 7, 35), fill=(CORAL, WHITE)[k % 2])
             d.rectangle((x, 61, x + 7, 63), fill=(CORAL, WHITE)[k % 2])
-        for n in range(6):
+        for n in range(18 if quick else 6):
             x = (n * 23 - i * 128 // FRAMES) % 80 - 12
-            d.line((x, 38 + n * 4, x + 6, 38 + n * 4), fill=(124, 122, 146))
-        pass_by = ahead * math.sin(turn)
+            if quick:  # the same lines, three in a row
+                x = (n % 6 * 23 - move(0, i, 32)) % 32 + n // 6 * 32 - 12
+            d.line((x, 38 + n % 6 * 4, x + 6, 38 + n % 6 * 4), fill=(124, 122, 146))
+        pass_by = ahead * (.5 + .15 * math.sin(turn) if quick else math.sin(turn))
         ax, bx = 24 + 12 * pass_by, 9 - 9 * pass_by
         f1_side(d, round(ax), 47, upper, helmets[0], i)
         f1_side(d, round(bx), 59 + i // 2 % 2, lower, helmets[1], i + 1)
         for n in range(7):  # sparks from the floor
-            q = (i / 6 + n / 7) % 1
+            q = (i / (QUICK if quick else 6) + n / 7) % 1
             d.point((bx + 2 - q * 14, 58 - 5 * math.sin(q * 3 + n)), fill=mix(SUN, CORAL, q))
         for n in range(4):
             y = 40 + n * 5
             d.line((ax - 4 - n * 3, y - 4, ax - 10 - n * 2, y - 4), fill=(200, 200, 220))
-        if wet:
+        if wet and quick:
+            for n in range(64):  # in every column four drops, so that each takes the place of the next
+                x, y = n * 4 % 64, (n // 16 * 16 + n * 7 % 16 + move(0, i, 16)) % 64
+                d.line((x, y, x, y + 2), fill=(190, 220, 255))
+        elif wet:
             fall(d, i, {"sky": "rain"}, (0, 0, 63, 63))
-    return animate(gradient(*sky), paint)
+    return animate(gradient(*sky), paint, count)
 
 
 def fun_f1_pit(w):
@@ -3558,7 +3660,7 @@ def curls(d, blobs, colour):
         d.ellipse((x - r, y - r, x + r, y + r), fill=colour)
 
 
-def dog(d, x, y, i, wag=1, run=False, ball=False):
+def dog(d, x, y, i, wag=1, run=False, ball=False, wagging=6):
     """the dog from the side, about 26 pixels long. (x, y) is between the front paws."""
     # front and back legs swing against each other
     beat = math.sin(TURN * i / 10)
@@ -3568,7 +3670,7 @@ def dog(d, x, y, i, wag=1, run=False, ball=False):
         d.line((x + lx, y - 8, foot, y - 2), fill=WOOL_SHADE, width=3)
         d.ellipse((foot - 2, y - 4, foot + 2, y), fill=WOOL)
     # a tail that wags
-    tail = round(3 * math.sin(TURN * i / 6)) * wag
+    tail = round(3 * math.sin(TURN * i / wagging)) * wag
     d.line((x - 19, y - 12, x - 23, y - 18 + tail), fill=WOOL, width=2)
     curls(d, ((x - 23, y - 19 + tail, 3),), WOOL)
     # the body is a row of curls with two brown spots
@@ -3679,28 +3781,30 @@ def fun_dog_fetch(w):
         (((16, 16, 60), (70, 60, 140)), CREAM, (90, 90, 150), (50, 80, 110), (30, 90, 90), (50, 120, 110), (40, 110, 90)),
         (((140, 210, 250), (255, 226, 240)), SUN, WHITE, (170, 226, 150), (255, 170, 205), (255, 210, 230), (130, 210, 120)))
     toy, shout = pick("ball", "stick", "disc", "bone", "duck"), pick(f"RUN {OURS['dog']} RUN!", f"GO {OURS['dog']} GO!", "GOT IT!", "ZOOMIES!", "AGAIN! AGAIN!", "MINE! MINE!", "CATCH ME!")
+    quick, move, count = pace(w)
     def paint(im, d, i, turn):
+        beat = i * 2.5 if quick else i  # its legs need ten pictures for two steps
         d.ellipse((44, 5, 58, 19), fill=sun)
         for x in (-60, 0, 60):
-            cloud(d, x - i * 2 + 66, 9, .8, puff)
+            cloud(d, x - move(i * 2, i, 0) + 66, 9, .8, puff)
         # hills, then trees, then grass: the nearer, the faster
         for x in (-30, 0, 30, 60, 90):
-            d.ellipse((x - i, 32, x - i + 32, 66), fill=hill)
-        for x in (-60, 0, 60):
-            t = x - i * 2 + 60
+            d.ellipse((x - move(i, i, 0), 32, x - move(i, i, 0) + 32, 66), fill=hill)
+        for x in (range(-72, 48, 24) if quick else (-60, 0, 60)):
+            t = x - move(i * 2, i, 24) + 60
             d.rectangle((t + 8, 32, t + 10, 46), fill=(130, 84, 60))
             d.ellipse((t, 16, t + 18, 36), fill=leaf)
             d.ellipse((t + 3, 18, t + 9, 25), fill=light)
         d.rectangle((0, 46, 63, 54), fill=grass)
-        for x in range(-12, 76, 12):
-            q = x - i * 60 // FRAMES % 12
+        for x in range(-32, 96, 32) if quick else range(-12, 76, 12):
+            q = x - move(i * 60 // FRAMES % 12, i, 32)
             d.point((q, 48), fill=WHITE)
             d.point((q + 5, 51), fill=SUN)
             d.line((q + 8, 53, q + 9, 50), fill=mix(grass, PLUM, .2) if "look" in w else (60, 170, 90))
         # it bounces as it runs, over its shadow
-        hop = round(3 * abs(math.sin(TURN * i / 10)))
+        hop = round(3 * abs(math.sin(TURN * beat / 10)))
         d.ellipse((12, 52, 42, 54), fill=mix(grass, PLUM, .2) if "look" in w else (66, 170, 92))
-        dog(d, 35, 53 - hop, i, run=True, ball=toy == "ball")
+        dog(d, 35, 53 - hop, beat, run=True, ball=toy == "ball", wagging=10 if quick else 6)
         x, y = 49, 36 - hop  # what it carries
         if toy == "stick":
             d.line((x - 7, y + 2, x + 8, y - 1), fill=(120, 76, 50), width=2)
@@ -3717,11 +3821,11 @@ def fun_dog_fetch(w):
             d.line((x + 9, y - 2, x + 10, y - 2), fill=(255, 130, 40))
         # bits of grass fly up behind it
         for k in range(4):
-            q = (i / 10 + k / 4) % 1
+            q = (beat / 10 + k / 4) % 1
             d.point((12 - q * 9, 52 - q * 5), fill=mix(CREAM, grass, q))
         d.rectangle((0, 55, 63, 63), fill=PLUM)
         centre(d, plain(shout)[:15], 57, SUN)
-    return animate(gradient(*sky), paint)
+    return animate(gradient(*sky), paint, count)
 
 
 # ---------- match day ----------
@@ -3729,6 +3833,29 @@ def fun_dog_fetch(w):
 def short_minute(text):
     """90'+4' becomes 90+4."""
     return text.replace("'", "").strip()
+
+
+badges = {}  # the badges that are ready to draw, by the number of the team
+
+
+def badge_number(logo):
+    """The number of a team, from the address of its badge. None if that looks odd."""
+    found = re.search(r"/(\d{1,9})\.png$", urllib.parse.urlparse(logo).path)
+    return found and found[1]
+
+
+def small_badge(raw, wide=19, high=21):
+    """A badge made small enough for the wall, with crisp edges and strong colours."""
+    im = Image.open(io.BytesIO(raw), formats=("PNG",))
+    if max(im.size) > 2000:
+        raise ValueError("too big")
+    im = im.convert("RGBA")
+    im = im.crop(im.getchannel("A").getbbox())
+    k = min(wide / im.width, high / im.height)
+    im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
+    out = ImageEnhance.Color(im.convert("RGB").filter(ImageFilter.UnsharpMask(1, 90, 0))).enhance(1.25)
+    out.putalpha(im.getchannel("A").point(lambda v: 255 if v > 110 else 0))
+    return out
 
 
 class Football:
@@ -3740,6 +3867,7 @@ class Football:
 
     def __init__(self):
         self.match, self.looked_at, self.ended_at, self.error = None, 0, 0, ""
+        self.badge_tried = {}  # when each badge was last asked for
         self.heard, self.news, self.said = (None, set()), [], {}  # what the commentary has told us, and what is worth showing
 
     @staticmethod
@@ -3819,7 +3947,8 @@ class Football:
         status = event.get("status") or game["status"]
         # the few things the wall needs to know about a team
         side = lambda c: {"name": plain(c["team"].get("abbreviation") or c["team"]["displayName"])[:3],
-                          "score": int(float(c["score"])) if isinstance(c.get("score"), (str, int, float)) else 0, "colour": c["team"].get("color") or ""}
+                          "score": int(float(c["score"])) if isinstance(c.get("score"), (str, int, float)) else 0, "colour": c["team"].get("color") or "",
+                          "logo": str(c["team"].get("logo") or ((c["team"].get("logos") or [{}])[0] or {}).get("href") or "")}
         theirs = "away" if ours == "home" else "home"
         # `goals` are ours, for the celebration. `every` has all of them, for the list.
         goals, every, reds = [], [], {"home": 0, "away": 0}
@@ -3846,6 +3975,33 @@ class Football:
                 "home": side(sides["home"]), "away": side(sides["away"]), "ours": ours, "theirs": theirs, "goals": goals,
                 "every": every, "reds": reds, "period": figure(status.get("period"), 0), "kicks": [],
                 "pens": tuple(int(sides[k]["shootoutScore"]) for k in ("home", "away")) if all(sides[k].get("shootoutScore") is not None for k in sides) else None}
+
+    def fetch_badges(self):
+        """Get the real badge of the team we play, once. Without it, that team keeps a plain shield."""
+        m = self.match
+        side = m[m["theirs"]] if m else {}
+        logo = side.get("logo", "")
+        where, number = urllib.parse.urlparse(logo), badge_number(logo)
+        if not number or number in badges or time.time() - self.badge_tried.get(number, 0) < 6 * 3600:
+            return
+        self.badge_tried[number] = time.time()
+        path = os.path.join(BADGES, number + ".png")
+        try:
+            if not os.path.exists(path):
+                if where.scheme != "https" or not (where.hostname or "").endswith(".espncdn.com"):
+                    return
+                code, raw, _ = fetch(logo)
+                if code != 200:
+                    raise RuntimeError(f"answered {code}")
+                with PICTURES:
+                    small = small_badge(raw)
+                os.makedirs(BADGES, exist_ok=True)
+                small.save(path + ".tmp", "PNG")
+                os.replace(path + ".tmp", path)
+            with Image.open(path, formats=("PNG",)) as im:
+                badges[number] = im.convert("RGBA")
+        except Exception as e:  # a plain shield is fine too
+            LOG.say("badge", f"{type(e).__name__} {e}" if isinstance(e, RuntimeError) else type(e).__name__)
 
     def matches(self, path, league=""):
         """Our matches from one address of the feed."""
@@ -4142,7 +4298,19 @@ def scene_tennis_score(m):
 
 
 def shield(d, x, y, side, ours, i=0):
-    """A plain shield in the team's colours."""
+    """A team's badge. Ours is drawn here, the others come from the feed, and until then it is a plain shield in their colours."""
+    if ours:
+        return sprite(d, BADGE, x - 9, y - 2, BADGE_INK)
+    real = badges.get(badge_number(side.get("logo", "")))
+    if real:
+        # In the middle of where the shield would be. It may stick out a little on the side.
+        left, top = min(63 - real.width, x - real.width // 2), y - 2 + (21 - real.height) // 2
+        for v in range(real.height):
+            for u in range(real.width):
+                r, g, b, a = real.getpixel((u, v))
+                if a:
+                    d.point((left + u, top + v), fill=(r, g, b))
+        return None
     try:
         base = tuple(int(side["colour"][k:k + 2], 16) for k in (0, 2, 4))
     except ValueError:
@@ -4151,12 +4319,9 @@ def shield(d, x, y, side, ours, i=0):
         base = mix(base, WHITE, .3)
     for r in range(18):
         half = 8 if r < 10 else round(8 * math.cos((r - 9) / 9 * math.pi / 2) ** .8)
-        d.line((x - half - 1, y + r, x + half + 1, y + r), fill=GOLD if ours else WHITE)
+        d.line((x - half - 1, y + r, x + half + 1, y + r), fill=WHITE)
         for q in range(-half, half + 1):
-            if ours:
-                c = (BLAU, GRANA)[(q + 9) // 3 % 2]
-            else:
-                c = base if (q + 9) // 6 % 2 else mix(base, WHITE, .25)
+            c = base if (q + 9) // 6 % 2 else mix(base, WHITE, .25)
             if 0 < r < 17:
                 d.point((x + q, y + r), fill=c)
     gleam = i * 2 - 12
@@ -6754,6 +6919,8 @@ FUN = {
 # These tell a story from start to end, so the wall shows moments from all of it instead of one quick movement.
 STORIES = {fun_dog, fun_barca_goal, fun_tennis, fun_badminton, fun_f1_start, fun_f1_pit, fun_sunset, fun_office, fun_blocks, fun_runner,
            fun_stretch, fun_brush_teeth, fun_make_bed, fun_breakfast_pets, fun_toaster}
+# These can draw four pictures that loop perfectly. The others get the best four from their full loop.
+LOOPERS = {fun_dog_fetch, fun_f1_race, fun_train, fun_karts, fun_car_chase, fun_neon_drive, fun_beach_dog}
 
 
 def choose_fun(w, dice, lately=(), every=False):
@@ -7169,7 +7336,18 @@ def load_photo(name, folder=None):
 # ---------- Pixoo 64 ----------
 def burst(frames, ms=STEP_MS):
     """Four pictures that are close together, to play quickly: smoother than four from all over the loop, for the same hourglass.
-    Returns them with the milliseconds for each, or None if nothing much moves.
+    Returns them with the milliseconds for each, or None if nothing much moves."""
+    rating, mean, picks, gap = best_four(frames)
+    if mean < .5:
+        return None
+    # When big areas turn light and dark, it goes at half the speed, so that it never flickers.
+    light = [frames[p].convert("L").resize((8, 8), Image.BOX) for p in picks]
+    flicker = max(sum(ImageChops.difference(light[n], light[(n + 1) % 4]).histogram()[26:]) for n in range(4)) > 16
+    return [frames[p] for p in picks], 300 if flicker else round(max(150, min(300, ms * gap / 2)))
+
+
+def best_four(frames):
+    """The four pictures that loop best, as (rating, movement, their numbers, the gap between them). A lower rating is better.
     The best piece either ends where it starts, or goes there and back. It moves about as much as the rest of the loop does,
     because a dull piece is no fun, and a sudden flash is no fun twice a second."""
     small, total = [f.convert("RGB").resize((32, 32), Image.BOX) for f in frames], len(frames)
@@ -7187,14 +7365,9 @@ def burst(frames, ms=STEP_MS):
 
     every = sorted(change(*sorted((n, (n + gap) % total))) for n in range(total) for gap in (1, 2, 3))
     usual = max(every[len(every) * 6 // 10], every[-1] / 4, .01)
-    (_, mean), picks, gap = min((rate(picks, extra), picks, gap) for gap in (1, 2, 3) for n in range(total) for picks, extra in (
+    (rating, mean), picks, gap = min((rate(picks, extra), picks, gap) for gap in (1, 2, 3) for n in range(total) for picks, extra in (
         ([(n + k * gap) % total for k in range(4)], 0), ([(n + k * gap) % total for k in (0, 1, 2, 1)], .3)))
-    if mean < .5:
-        return None
-    # When big areas turn light and dark, it goes at half the speed, so that it never flickers.
-    light = [frames[p].convert("L").resize((8, 8), Image.BOX) for p in picks]
-    flicker = max(sum(ImageChops.difference(light[n], light[(n + 1) % 4]).histogram()[26:]) for n in range(4)) > 16
-    return [frames[p] for p in picks], 300 if flicker else round(max(150, min(300, ms * gap / 2)))
+    return rating, mean, picks, gap
 
 
 def without_flashes(grey, change):
@@ -7326,6 +7499,10 @@ class Pixoo:
     def moving(self, kind):
         """Does this kind of scene move?"""
         return self.cfg["moves"] and self.cfg["animate"] and kind in self.MOVING
+
+    def smooth(self, kind):
+        """May this kind of scene play four close pictures quickly?"""
+        return bool(self.cfg.get("smooth")) and kind in self.SMOOTH and not self.care
 
     def settled(self, scene):
         """Is this scene up, and staying as it is for now? In a moving scene, small news can wait, like another song in the house.
@@ -7482,7 +7659,9 @@ class Pixoo:
             if kind == "art":
                 return [frames[n * len(frames) // self.RECORD] for n in range(self.RECORD)], self.TURN
             # After a restart, it is back to the slow way for two hours. That one is well tested.
-            if self.cfg.get("smooth") and kind in self.SMOOTH and not self.care and not getattr(frames, "story", False):
+            if self.smooth(kind) and not getattr(frames, "story", False):
+                if getattr(frames, "quick", None):  # drawn for this
+                    return list(frames.quick), QUICK_MS
                 quick = burst(frames, getattr(frames, "ms", STEP_MS))
                 if quick:
                     return quick
@@ -7618,6 +7797,7 @@ class Finds:
     """The GIF collection. It fills itself from GIPHY, and every night a few new ones take the place of the oldest."""
     API = "https://api.giphy.com/v1/gifs/search?"
     SIZE, A_DAY = 150, 20
+    SPARE = 3  # so many more than needed from each search, and the ones that loop worst go again
     BATCH, EACH = 10, 5  # so many at a time, and from one search: GIPHY allows 100 searches an hour, and a Pi needs its breaks
 
     def __init__(self, cfg):
@@ -7685,38 +7865,54 @@ class Finds:
             self.busy.release()
 
     def gather(self, topic, dice, most):
-        """A few GIFs about one topic. What was tried once never comes back."""
-        found, tried = 0, set(self.book["seen"])
+        """A few GIFs about one topic: it tries some more than it needs, and keeps the ones that loop best. What was tried once never comes back."""
+        found, tried = [], set(self.book["seen"])
         choices = [g for g in self.search(topic, dice.randrange(0, 100)) if g.get("id") and g["id"] not in tried]
         dice.shuffle(choices)
-        for g in choices[:most * 2]:
+        for g in choices[:most + 2 * self.SPARE]:
             self.book["seen"] = (self.book["seen"] + [g["id"]])[-5000:]
-            found += self.take(g, topic)
-            if found >= most:
+            name = self.take(g, topic)
+            if name:
+                found.append((self.loops(name), name))
+            if len(found) >= most + self.SPARE:
                 break
-        return found
+        found.sort()
+        for _, name in found[most:]:
+            self.drop(name)
+        return len(found[:most])
+
+    @staticmethod
+    def loops(name):
+        """How well a stored GIF loops with the few pictures that the Pixoo gets. Lower is better, and one that hardly moves comes last."""
+        try:
+            rating, movement, _, _ = best_four(load_photo(name, FINDS))
+            # Above 25 the whole picture changes every time: more of a slide show than a movement.
+            return 9 if movement < .5 else rating + max(0, movement - 25) / 10
+        except Exception as e:  # no opinion, so it just counts as a middling one
+            LOG.say("find", f"no rating: {type(e).__name__}")
+            return 2
 
     def take(self, g, topic):
-        """Store one GIF. False if it cannot be used."""
+        """Store one GIF. Returns its name, or None if it cannot be used."""
         try:
             sizes = g["images"]
             if not 4 <= int(sizes["original"].get("frames") or 9) <= 200:  # it has to move, and a long one keeps a small Pi busy for too long
-                return False
+                return None
             wide = int(sizes["original"]["width"]) >= int(sizes["original"]["height"])
             url = sizes["fixed_height_small" if wide else "fixed_width_small"]["url"]
             where = urllib.parse.urlparse(url)
             if where.scheme != "https" or not (where.hostname or "").endswith(".giphy.com"):
-                return False
+                return None
             code, raw, _ = fetch(url)
             if code != 200:
-                return False
+                return None
             with PICTURES:
                 name = add_photo(raw, FINDS)
             self.book["titles"][name] = plain(topic)[:30]
-            return True
+            return name
         except Exception as e:  # skip a bad one and carry on
             LOG.say("find", type(e).__name__)
-            return False
+            return None
 
     def drop(self, name):
         """Throw a GIF away."""
@@ -8288,9 +8484,31 @@ class Board:
     def draw_fun(self):
         """The random scene that is on."""
         fun = self.fun or fun_window_cat
-        out = fun({**self.weather.now(), "look": self.look})
+        w = {**self.weather.now(), "look": self.look}
+        out = fun(w)
         out.story = fun in STORIES
+        if fun in LOOPERS:
+            out.quick = self.draw_quick(lambda: fun({**w, "quick": True}))
         return out
+
+    def draw_trippy(self):
+        """Hypnotic colours."""
+        seed = self.pick(range(20))
+        out = scene_trippy(seed)
+        if seed % 5 in (0, 2, 4):  # spirals and flowers can flow for ever, and the others look better going there and back
+            out.quick = self.draw_quick(lambda: scene_trippy(seed, True))
+        return out
+
+    def draw_quick(self, draw):
+        """The four pictures that loop perfectly, or None. Then the wall picks four from the full loop, as it always did."""
+        if not (self.pixoo.slow and self.pixoo.moving(self.kind) and self.pixoo.smooth(self.kind)):
+            return None
+        try:
+            out = draw()
+            return out if len(out) == QUICK else None
+        except Exception as e:  # a spare is ready, so this must never cost a scene
+            LOG.say("scene", f"quick {self.kind} {e!r}")
+            return None
 
     def draw_photos(self):
         """A picture from the camera roll."""
@@ -8328,7 +8546,7 @@ class Board:
         "message": lambda b: scene_message(b.cfg["message"] or "Hello!", seed=b.seed),
         "fun": draw_fun,
         "cities": lambda b: scene_cities(b.weather.cities(), b.cfg["clock24"]),
-        "trippy": lambda b: scene_trippy(b.pick(range(20))),
+        "trippy": draw_trippy,
         "game": lambda b: scene_game(b.cfg["scores"]),
         "best": lambda b: scene_best(*b.extra),
         "scan": lambda b: b.address and scene_scan(b.address),
@@ -9232,6 +9450,7 @@ class Board:
             if not self.wanted("match"):
                 return 120
             wait, goal = self.football.poll()
+            self.football.fetch_badges()
             with self.lock:
                 news, self.football.news = self.football.news, []
                 show = ([("goal", 20, goal)] if goal else []) + [("moment", 12, (self.football.match, e)) for e in news]
