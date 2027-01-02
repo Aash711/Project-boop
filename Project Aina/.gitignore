@@ -3,6 +3,7 @@ personal.json
 config.json
 config.json.tmp
 config.json.bak
+seen.json*
 wall-log.csv*
 photos/
 finds/

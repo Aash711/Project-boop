@@ -4,7 +4,7 @@
 
 These pictures come straight from the code that draws the wall. **All names, songs, scores and places in them are made up.**
 
-On this page: [Music](#music) · [At home](#at-home) · [Out and about](#out-and-about) · [Match day](#match-day) · [With guests](#with-guests) · [Days that matter](#days-that-matter) · [Weather and time of day](#weather-and-time-of-day) · [Morning and food](#morning-and-food) · [Animals and adventures](#animals-and-adventures) · [Games and speed](#games-and-speed) · [Sports, just for fun](#sports-just-for-fun) · [Trippy](#trippy)
+On this page: [Music](#music) · [At home](#at-home) · [Out and about](#out-and-about) · [Match day](#match-day) · [With guests](#with-guests) · [Days that matter](#days-that-matter) · [Weather and time of day](#weather-and-time-of-day) · [Morning and food](#morning-and-food) · [Animals and adventures](#animals-and-adventures) · [Games and speed](#games-and-speed) · [Sports, just for fun](#sports-just-for-fun) · [Trippy](#trippy) · [Invented on the spot](#invented-on-the-spot)
 
 ## Music
 
@@ -224,6 +224,16 @@ Moving patterns, picked by chance.
 <td align="center" valign="top" width="25%"><img src="images/trippy-2.gif" width="192" alt="Pattern two"><br><b>Pattern two</b></td>
 </tr>
 </table>
+
+## Invented on the spot
+
+More than half of the random scenes are made up as they go. The wall picks a hero, something to do and a place, then adds a hat, a friend, the weather and new colours. There are more than 25,000 combinations before the extras.
+
+| ![An avocado skating in Paris](images/made-1.gif) | ![A fox playing guitar on the moon](images/made-2.gif) | ![A corgi surfing through the city](images/made-3.gif) |
+|:---:|:---:|:---:|
+| ![A panda floating over Japan](images/made-4.gif) | ![A robot riding a snail in wonderland](images/made-5.gif) | ![A duck as a DJ in candyland](images/made-6.gif) |
+
+The dog and the racing cars come in new colours, seasons and places each time too. The wall remembers what it showed, also after a restart, so that nothing comes back too soon.
 
 ## Not pictured
 

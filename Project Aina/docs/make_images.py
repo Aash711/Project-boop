@@ -133,6 +133,11 @@ def scenes():
         "diwali": B.scene_diwali, "holi": B.scene_holi, "ganesh": B.scene_ganesh, "raksha": B.scene_raksha,
         "navratri": B.scene_navratri, "dussehra": B.scene_dussehra, "new-year": lambda: B.scene_new_year(0), "birthday": B.scene_family_birthday,
         "trippy": lambda: B.scene_trippy(3), "trippy-2": lambda: B.scene_trippy(5),
+        # Scenes that the wall invents. The seed decides the colours.
+        **{f"made-{n}": (lambda m=m, t=t: B.scene_made(dict(zip(("hero", "act", "place", "hat", "friend", "passing", "seed"), m)), weather(night=t))) for n, (t, *m) in enumerate((
+            (False, "AVOCADO", "skate", "paris", "shades", "", "birds", 4), (True, "FOX", "guitar", "moon", "headphones", "cat", "star", 2),
+            (False, "CORGI", "surf", "city", "", "", "", 9), (False, "PANDA", "balloons", "blossom", "bow", "", "", 3),
+            (True, "ROBOT", "snail", "mushrooms", "crown", "", "", 5), (False, "DUCK", "dj", "candy", "cap", "", "", 8)), 1)},
         # The rest is the FUN list. fun_night_ops becomes night-ops, and so on.
         **{f.__name__[4:].replace("_", "-"): (lambda f=f: f(night if f.__name__ in LATE else weather())) for f in B.FUN if f.__name__ not in ("fun_office", "fun_camera")},  # those two show the words from personal.json
     }

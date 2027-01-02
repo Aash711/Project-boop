@@ -27,9 +27,10 @@ WHERE TO FIND THINGS (search for the line of dashes)
   the board                                         class Board: what is up, and why
   commands                                          setup, service and run
 
+THE SCENE MAKER invents scenes out of HEROES, ACTS and PLACES. Add one entry to any of them, and it mixes with all the rest.
 TO ADD A SCENE: write fun_something(w), where w is the weather, and add it to FUN with how well it suits the moment.
 """
-import base64, calendar, copy, csv, datetime, functools, getpass, gzip, hashlib, hmac, io, ipaddress, itertools, json, math, os, random, re, secrets, shutil, signal, socket, sys, tempfile, threading, time, unicodedata, zipfile, zoneinfo
+import base64, calendar, copy, csv, datetime, functools, getpass, gzip, hashlib, hmac, io, ipaddress, itertools, json, math, os, random, re, secrets, shutil, signal, socket, sys, tempfile, threading, time, types, unicodedata, zipfile, zoneinfo
 import http.client, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageStat
@@ -805,6 +806,12 @@ def animate(back, paint):
         paint(im, ImageDraw.Draw(im), i, TURN * i / FRAMES)
         out.append(im)
     return out
+
+
+def look(w):
+    """Dice for the scenes that were drawn by hand. The first choice is how the scene has always looked, and the board asks for others with w["look"]."""
+    dice = random.Random(w["look"]) if w and "look" in w else None
+    return lambda *choices: dice.choice(choices) if dice else choices[0]
 
 
 def gradient(*stops):
@@ -3364,8 +3371,43 @@ def f1_front(d, x, y, colour, size=1.0):
     d.rectangle((x - s(12), y - s(1.5), x + s(12), y), fill=mix(colour, WHITE, .15))
 
 
+F1_COLOURS = (AQUA, (255, 140, 40), (225, 30, 50), (40, 90, 220), (30, 150, 100), BUBBLE, SUN, (130, 90, 220), (236, 236, 246))
+F1_SKIES = (((70, 170, 250), (200, 238, 255)), ((60, 30, 110), (255, 130, 90)), ((12, 12, 48), (60, 40, 110)), ((110, 130, 170), (190, 204, 220)), ((255, 150, 160), (255, 226, 190)))
+
+
+def f1_look(w):
+    """Which cars, which sky and which track today."""
+    pick = look(w)
+    cars = (AQUA, (255, 140, 40), (225, 30, 50))
+    if w and "look" in w:
+        cars = random.Random(w["look"]).sample(F1_COLOURS, 3)
+    return pick, cars, pick(*F1_SKIES), pick("", "city", "sea", "desert", "hills")
+
+
+def f1_track(d, place, y, dark):
+    """What stands behind the track, down to line y."""
+    if place == "city":
+        for k in range(8):
+            high = 5 + k * 7 % 11
+            d.rectangle((k * 8, y - high, k * 8 + 6, y), fill=(70, 60, 130))
+            d.point([(k * 8 + 2, y - high + 2), (k * 8 + 4, y - high + 5)], fill=SUN)
+    elif place == "sea":
+        d.rectangle((0, y - 5, 63, y), fill=(40, 130, 200))
+        for x in (6, 28, 49):
+            d.polygon([(x - 1, y - 3), (x + 10, y - 3), (x + 8, y), (x + 1, y)], fill=WHITE)
+            d.line((x + 4, y - 3, x + 4, y - 9), fill=WHITE)
+    elif place == "desert":
+        for x in (0, 22, 46):
+            d.ellipse((x - 12, y - 8, x + 20, y + 14), fill=mix((240, 196, 120), PLUM, .4 * dark))
+    elif place == "hills":
+        for x in (4, 30, 56):
+            d.polygon([(x - 18, y), (x, y - 12), (x + 18, y)], fill=mix((90, 180, 120), PLUM, .4 * dark))
+
+
 def fun_f1_start(w):
     """Five red lights, and they are off."""
+    pick, (third, second, first), sky, place = f1_look(w)
+    shout = pick("GO GO GO!", "LIGHTS OUT!", "AND AWAY!", "SEND IT!", "FULL GAS!")
     def paint(im, d, i, turn):
         # a crowd that jumps when it starts
         for x in range(0, 64, 3):
@@ -3394,24 +3436,30 @@ def fun_f1_start(w):
         # the cars tremble while they wait
         shake = i % 2 if 12 < i < 20 else 0
         # After the start each car grows and moves outwards, so it seems to drive past us.
-        for x, y, c, size in ((46, 34, AQUA, .55), (20, 41, (255, 140, 40), .75), (40, 53, (225, 30, 50), 1.0)):
+        for x, y, c, size in ((46, 34, third, .55), (20, 41, second, .75), (40, 53, first, 1.0)):
             grow = 1 + rush * 1.6 * size
             f1_front(d, x + (x - 32) * rush * 1.4 + shake * .6, y + rush * 34 * size, c, size * grow)
         if go:
-            pop_centre(d, "GO GO GO!" if i % 4 < 3 else "", 28, SUN, 1)
+            pop_centre(d, shout if i % 4 < 3 else "", 28, SUN, 1)
         else:
             # warm air above the engines
             for k in range(3):
                 q = (i / 8 + k / 3) % 1
                 d.point((28 + k * 9, 52 - q * 6), fill=(190, 190, 210))
-    return animate(gradient((90, 180, 250), (210, 240, 255)), paint)
+    back = gradient(*(sky if w and "look" in w else ((90, 180, 250), (210, 240, 255))))
+    f1_track(ImageDraw.Draw(back), place, 20, sum(sky[0]) < 250)
+    return animate(back, paint)
 
 
 def fun_f1_race(w):
     """Two cars, wheel to wheel."""
+    pick, (upper, _, lower), sky, place = f1_look(w)
+    helmets, wet, dark = (pick(WHITE, CORAL, MINT, BUBBLE), pick(SUN, WHITE, AQUA)), pick(False, False, False, True), sum(sky[0]) < 250
+    ahead = pick(1, 1, -1)  # who is in front at the start
     def paint(im, d, i, turn):
         for x in (-60, 0, 60):
-            cloud(d, x - i * 2 + 66, 8, .8, WHITE)
+            cloud(d, x - i * 2 + 66, 8, .8, mix(WHITE, sky[0], .6) if dark else WHITE)
+        f1_track(d, place, 15, dark)
         for x in range(0, 64, 2):  # a blur of fans
             n = (x + i * 4) % 64
             for y in (16, 19, 22):
@@ -3429,21 +3477,25 @@ def fun_f1_race(w):
         for n in range(6):
             x = (n * 23 - i * 128 // FRAMES) % 80 - 12
             d.line((x, 38 + n * 4, x + 6, 38 + n * 4), fill=(124, 122, 146))
-        pass_by = math.sin(turn)
+        pass_by = ahead * math.sin(turn)
         ax, bx = 24 + 12 * pass_by, 9 - 9 * pass_by
-        f1_side(d, round(ax), 47, AQUA, WHITE, i)
-        f1_side(d, round(bx), 59 + i // 2 % 2, (225, 30, 50), SUN, i + 1)
+        f1_side(d, round(ax), 47, upper, helmets[0], i)
+        f1_side(d, round(bx), 59 + i // 2 % 2, lower, helmets[1], i + 1)
         for n in range(7):  # sparks from the floor
             q = (i / 6 + n / 7) % 1
             d.point((bx + 2 - q * 14, 58 - 5 * math.sin(q * 3 + n)), fill=mix(SUN, CORAL, q))
         for n in range(4):
             y = 40 + n * 5
             d.line((ax - 4 - n * 3, y - 4, ax - 10 - n * 2, y - 4), fill=(200, 200, 220))
-    return animate(gradient((70, 170, 250), (200, 238, 255)), paint)
+        if wet:
+            fall(d, i, {"sky": "rain"}, (0, 0, 63, 63))
+    return animate(gradient(*sky), paint)
 
 
 def fun_f1_pit(w):
     """In for new tyres."""
+    pick, (_, _, car), _, _ = f1_look(w)
+    goal, done, wall = pick(2.1, 1.9, 2.4, 2.6, 3.1), pick("BOX DONE!", "GO GO GO!", "PERFECT!", "NEW TYRES!"), pick((60, 66, 120), (110, 50, 80), (40, 100, 110), (90, 70, 50))
     # one mechanic
     def crew(d, x, y, colour, busy, flip=1):
         d.ellipse((x - 2, y - 11, x + 2, y - 7), fill=colour)
@@ -3455,7 +3507,7 @@ def fun_f1_pit(w):
 
     def paint(im, d, i, turn):
         # the garage, with tyres
-        d.rectangle((0, 0, 63, 27), fill=(60, 66, 120))
+        d.rectangle((0, 0, 63, 27), fill=wall)
         for x in (2, 23, 44):
             d.rectangle((x, 9, x + 17, 27), fill=(34, 32, 70))
             for k in range(3):
@@ -3467,7 +3519,7 @@ def fun_f1_pit(w):
         stopped = 6 <= i < 22
         # up on the jack
         lift = 2 if 8 <= i < 20 else 0
-        f1_side(d, round(x), 52 - lift, (225, 30, 50), SUN, i if not stopped else 0)
+        f1_side(d, round(x), 52 - lift, car, SUN, i if not stopped else 0)
         # the old wheels come off and the new ones go on, with sparks
         if stopped:
             for wx in (22, 40):
@@ -3484,10 +3536,10 @@ def fun_f1_pit(w):
         crew(d, 56, 47 - away, WHITE, 0, -1)
         d.rounded_rectangle((13, 0, 50, 7), 1, fill=(20, 16, 40))
         # the stopwatch
-        spent = max(0, min(2.1, (i - 6) * .13))
+        spent = max(0, min(goal, (i - 6) * .13 * goal / 2.1))
         centre(d, f"{spent:.1f} SEC", 1, MINT if i >= 22 else SUN)
         if i >= 23:
-            pop_centre(d, "BOX DONE!", 12, SUN)
+            pop_centre(d, done, 12, SUN)
     return animate(blank((110, 108, 130))[0], paint)
 
 
@@ -3540,11 +3592,14 @@ def dog(d, x, y, i, wag=1, run=False, ball=False):
 
 def fun_dog(w):
     """A portrait, with the famous head tilt."""
+    pick = look(w)
+    wall, rays = pick(((90, 200, 214), (116, 214, 226)), ((250, 150, 170), (255, 176, 190)), ((120, 110, 210), (146, 136, 230)), ((250, 180, 80), (255, 200, 110)), ((100, 190, 130), (130, 212, 156)), ((60, 50, 120), (84, 72, 150)))
+    scarf, hat, praise = pick(CORAL, AQUA, SUN, (90, 110, 230), BUBBLE), pick("", "", "shades", "bow", "flower"), pick("GOOD DOG!", "BEST FRIEND", "VERY FLUFFY", "SNACK TIME?", "WALKIES?", "WHO IS CUTE?", "BOOP THE SNOOT", "TREAT PLEASE", "TEN OUT OF TEN")
     def paint(im, d, i, turn):
         # beams of light turn behind it
         for ray in range(12):
             a = TURN * (ray + i / FRAMES) / 12
-            d.polygon([(32, 30)] + [(32 + 60 * math.cos(a + e), 30 + 60 * math.sin(a + e)) for e in (0, .26)], fill=(116, 214, 226))
+            d.polygon([(32, 30)] + [(32 + 60 * math.cos(a + e), 30 + 60 * math.sin(a + e)) for e in (0, .26)], fill=rays)
         # The head is drawn on its own layer, so that it can tilt.
         head = Image.new("RGBA", (64, 64))
         h = ImageDraw.Draw(head)
@@ -3575,52 +3630,77 @@ def fun_dog(w):
         h.arc((26, 31, 32, 37), 20, 150, fill=PLUM)
         h.arc((32, 31, 38, 37), 30, 160, fill=PLUM)
         h.rounded_rectangle((30, 36, 34, 41 + (i // 4) % 2), 2, fill=(255, 120, 140))
+        put_hat(h, hat, 32, 15 if hat == "shades" else 5, scarf, i)
         # it tilts to one side, stays there a moment, and then tries the other
         tilt = 12 * max(-1, min(1, 1.8 * math.sin(turn)))
         head = head.rotate(tilt, Image.NEAREST, center=(32, 46))
         im.paste(head, (0, 1), head)
         # a bandana
-        d.polygon([(19, 45), (45, 45), (32, 55)], fill=CORAL)
-        d.line((19, 45, 45, 45), fill=(255, 150, 130))
+        d.polygon([(19, 45), (45, 45), (32, 55)], fill=scarf)
+        d.line((19, 45, 45, 45), fill=(255, 150, 130) if scarf == CORAL else mix(scarf, WHITE, .4))
         d.rectangle((0, 54, 63, 63), fill=PLUM)
-        centre(d, plain(OURS["dog"]) if i < 15 else "GOOD DOG!", 57, SUN)
+        centre(d, plain(OURS["dog"]) if i < 15 else praise, 57, SUN)
         for k in range(2):
             t = (i / FRAMES + k / 2) % 1
-            heart(d, (4, 57)[k], round(44 - t * 34), mix(CORAL, (90, 200, 214), t))
-    return animate(blank((90, 200, 214))[0], paint)
+            heart(d, (4, 57)[k], round(44 - t * 34), mix(CORAL, wall, t))
+    return animate(blank(wall)[0], paint)
 
 
 def fun_dog_fetch(w):
-    """The dog brings the ball back."""
+    """The dog brings something back."""
+    pick = look(w)
+    # a season: the sky, the sun or moon, clouds, hills, leaves, leaves in the light, and grass
+    sky, sun, puff, hill, leaf, light, grass = pick(
+        (((96, 204, 255), (210, 244, 255)), SUN, WHITE, (130, 224, 140), (60, 180, 110), (120, 214, 140), (90, 200, 110)),
+        (((120, 190, 240), (255, 230, 190)), SUN, CREAM, (236, 190, 110), (236, 120, 50), (255, 170, 80), (210, 160, 80)),
+        (((150, 190, 236), (230, 240, 255)), CREAM, WHITE, (210, 226, 246), (170, 200, 226), WHITE, (236, 244, 255)),
+        (((90, 50, 140), (255, 140, 110)), CORAL, (255, 190, 170), (150, 90, 150), (90, 60, 130), (130, 90, 160), (110, 90, 150)),
+        (((16, 16, 60), (70, 60, 140)), CREAM, (90, 90, 150), (50, 80, 110), (30, 90, 90), (50, 120, 110), (40, 110, 90)),
+        (((140, 210, 250), (255, 226, 240)), SUN, WHITE, (170, 226, 150), (255, 170, 205), (255, 210, 230), (130, 210, 120)))
+    toy, shout = pick("ball", "stick", "disc", "bone", "duck"), pick(f"RUN {OURS['dog']} RUN!", f"GO {OURS['dog']} GO!", "GOT IT!", "ZOOMIES!", "AGAIN! AGAIN!", "MINE! MINE!", "CATCH ME!")
     def paint(im, d, i, turn):
-        d.ellipse((44, 5, 58, 19), fill=SUN)
+        d.ellipse((44, 5, 58, 19), fill=sun)
         for x in (-60, 0, 60):
-            cloud(d, x - i * 2 + 66, 9, .8, WHITE)
+            cloud(d, x - i * 2 + 66, 9, .8, puff)
         # hills, then trees, then grass: the nearer, the faster
         for x in (-30, 0, 30, 60, 90):
-            d.ellipse((x - i, 32, x - i + 32, 66), fill=(130, 224, 140))
+            d.ellipse((x - i, 32, x - i + 32, 66), fill=hill)
         for x in (-60, 0, 60):
             t = x - i * 2 + 60
             d.rectangle((t + 8, 32, t + 10, 46), fill=(130, 84, 60))
-            d.ellipse((t, 16, t + 18, 36), fill=(60, 180, 110))
-            d.ellipse((t + 3, 18, t + 9, 25), fill=(120, 214, 140))
-        d.rectangle((0, 46, 63, 54), fill=(90, 200, 110))
+            d.ellipse((t, 16, t + 18, 36), fill=leaf)
+            d.ellipse((t + 3, 18, t + 9, 25), fill=light)
+        d.rectangle((0, 46, 63, 54), fill=grass)
         for x in range(-12, 76, 12):
             q = x - i * 60 // FRAMES % 12
             d.point((q, 48), fill=WHITE)
             d.point((q + 5, 51), fill=SUN)
-            d.line((q + 8, 53, q + 9, 50), fill=(60, 170, 90))
+            d.line((q + 8, 53, q + 9, 50), fill=mix(grass, PLUM, .2) if "look" in w else (60, 170, 90))
         # it bounces as it runs, over its shadow
         hop = round(3 * abs(math.sin(TURN * i / 10)))
-        d.ellipse((12, 52, 42, 54), fill=(66, 170, 92))
-        dog(d, 35, 53 - hop, i, run=True, ball=True)
+        d.ellipse((12, 52, 42, 54), fill=mix(grass, PLUM, .2) if "look" in w else (66, 170, 92))
+        dog(d, 35, 53 - hop, i, run=True, ball=toy == "ball")
+        x, y = 49, 36 - hop  # what it carries
+        if toy == "stick":
+            d.line((x - 7, y + 2, x + 8, y - 1), fill=(120, 76, 50), width=2)
+        elif toy == "disc":
+            d.ellipse((x - 3, y - 1, x + 10, y + 3), fill=CORAL)
+            d.line((x, y, x + 6, y), fill=(255, 160, 140))
+        elif toy == "bone":
+            d.line((x - 2, y + 1, x + 8, y + 1), fill=CREAM, width=2)
+            for bx in (x - 3, x + 8):
+                d.rectangle((bx, y - 1, bx + 1, y + 3), fill=CREAM)
+        elif toy == "duck":
+            d.ellipse((x - 1, y - 1, x + 7, y + 5), fill=SUN)
+            d.ellipse((x + 4, y - 5, x + 9, y), fill=SUN)
+            d.line((x + 9, y - 2, x + 10, y - 2), fill=(255, 130, 40))
         # bits of grass fly up behind it
         for k in range(4):
             q = (i / 10 + k / 4) % 1
-            d.point((12 - q * 9, 52 - q * 5), fill=mix(CREAM, (90, 200, 110), q))
+            d.point((12 - q * 9, 52 - q * 5), fill=mix(CREAM, grass, q))
         d.rectangle((0, 55, 63, 63), fill=PLUM)
-        centre(d, plain(f"RUN {OURS['dog']} RUN!")[:15], 57, SUN)
-    return animate(gradient((96, 204, 255), (210, 244, 255)), paint)
+        centre(d, plain(shout)[:15], 57, SUN)
+    return animate(gradient(*sky), paint)
 
 
 # ---------- match day ----------
@@ -6576,7 +6656,1219 @@ class Weather:
         return w
 
 
+# ---------- the scene maker ----------
+# Invents scenes: a hero, something to do and a place, plus a hat, a friend and the weather. invent() picks the parts,
+# scene_made() draws them. To add a hero, an act or a place, add one entry to HEROES, ACTS or PLACES, and it mixes with all the rest.
+ROAD = 51  # where feet touch the ground. The caption starts just below.
+INKY = (36, 24, 60)
+
+
+# The heroes: all the same size, seen from the front, so that every hat and every act fits every one of them.
+# name: (fur, face, ears, colour inside the ears, something of its own)
+HEROES = {
+    "CAT": ((255, 160, 70), (255, 226, 190), "cat", (255, 150, 160), "stripes"), "BLACK CAT": ((70, 62, 96), (110, 100, 140), "cat", (255, 150, 170), ""),
+    "FOX": ((240, 110, 50), (255, 246, 232), "cat", (70, 40, 50), ""), "BEAR": ((160, 104, 66), (224, 180, 130), "round", (224, 180, 130), ""),
+    "PANDA": ((250, 250, 250), (250, 250, 250), "round", (50, 46, 66), "panda"), "BUNNY": ((246, 236, 246), (255, 255, 255), "long", (255, 170, 190), ""),
+    "PENGUIN": ((52, 60, 104), (255, 255, 255), "", None, "beak"), "FROG": ((110, 206, 90), (196, 240, 150), "frog", None, ""),
+    "RACCOON": ((150, 150, 172), (236, 236, 244), "cat", (70, 66, 90), "mask"), "KOALA": ((156, 166, 186), (206, 212, 226), "big", (255, 200, 210), "nose"),
+    "DOG": ((255, 252, 244), (255, 252, 244), "flop", (168, 104, 60), "patch"), "CORGI": ((236, 156, 80), (255, 250, 240), "cat", (255, 190, 180), "blaze"),
+    "PIG": ((255, 170, 190), (255, 196, 210), "cat", (236, 120, 150), "snout"), "TIGER": ((255, 150, 40), (255, 240, 220), "round", (60, 40, 50), "stripes"),
+    "MONKEY": ((140, 90, 60), (250, 208, 160), "big", (250, 208, 160), ""), "LION": ((246, 190, 90), (255, 230, 170), "mane", (190, 100, 40), ""),
+    "UNICORN": ((252, 246, 255), (255, 232, 246), "cat", (255, 170, 210), "horn"), "ROBOT": ((150, 190, 214), (40, 50, 90), "robot", (255, 92, 77), "screen"),
+    "ALIEN": ((140, 230, 120), (140, 230, 120), "alien", (255, 130, 190), "alien"), "GHOST": ((244, 246, 255), (244, 246, 255), "", None, "ghost"),
+    "DINO": ((80, 190, 130), (200, 244, 190), "spikes", (255, 200, 70), ""), "AXOLOTL": ((255, 176, 200), (255, 206, 220), "gills", (236, 84, 130), ""),
+    "DUCK": ((255, 222, 80), (255, 236, 140), "tuft", (255, 222, 80), "beak"), "COW": ((252, 250, 250), (255, 200, 210), "cat", (60, 50, 70), "cow"),
+    "AVOCADO": ((94, 150, 60), (224, 236, 140), "food", None, "stone"), "DONUT": ((222, 160, 96), (255, 130, 190), "food", None, "sprinkles"), "CACTUS": ((70, 176, 110), (70, 176, 110), "food", None, "spines"),
+}
+HATS = ("", "", "party", "beanie", "crown", "top hat", "cap", "shades", "headphones", "flower", "bow", "wizard", "cowboy", "chef", "propeller", "scarf")
+
+
+def put_hat(d, hat, x, y, colour, i=0):
+    """Something to wear. (x, y) is the top of the head."""
+    dark = mix(colour, PLUM, .35)
+    if hat == "party":
+        d.polygon([(x - 4, y + 2), (x + 4, y + 2), (x, y - 8)], fill=colour)
+        d.line((x - 2, y - 2, x + 3, y), fill=WHITE)
+        d.ellipse((x - 1, y - 10, x + 1, y - 8), fill=SUN)
+    elif hat == "beanie":
+        d.pieslice((x - 8, y - 4, x + 8, y + 10), 180, 360, fill=colour)
+        d.rectangle((x - 8, y + 2, x + 8, y + 4), fill=dark)
+        d.ellipse((x - 2, y - 7, x + 2, y - 3), fill=WHITE)
+    elif hat == "crown":
+        d.polygon([(x - 6, y + 2), (x - 6, y - 5), (x - 3, y - 1), (x, y - 6), (x + 3, y - 1), (x + 6, y - 5), (x + 6, y + 2)], fill=SUN)
+        for k in (-4, 0, 4):
+            d.point((x + k, y + 1), fill=CORAL)
+    elif hat == "top hat":
+        d.rectangle((x - 5, y - 9, x + 5, y + 1), fill=INKY)
+        d.rectangle((x - 5, y - 2, x + 5, y - 1), fill=colour)
+        d.rectangle((x - 9, y + 1, x + 9, y + 2), fill=INKY)
+    elif hat == "cap":
+        d.pieslice((x - 8, y - 4, x + 8, y + 10), 180, 360, fill=colour)
+        d.rectangle((x + 2, y + 3, x + 13, y + 4), fill=dark)
+    elif hat == "shades":
+        d.rectangle((x - 8, y + 6, x + 8, y + 7), fill=INKY)
+        for s in (-7, 1):
+            d.rounded_rectangle((x + s, y + 6, x + s + 6, y + 10), 1, fill=INKY)
+            d.line((x + s + 1, y + 8, x + s + 2, y + 7), fill=WHITE)
+    elif hat == "headphones":
+        d.arc((x - 11, y - 3, x + 11, y + 19), 180, 360, fill=colour, width=2)
+        for s in (-12, 9):
+            d.rounded_rectangle((x + s, y + 5, x + s + 3, y + 12), 1, fill=dark)
+    elif hat == "flower":
+        for a in range(5):
+            px, py = x + 6 + 2.6 * math.cos(TURN * a / 5), y + 2 + 2.6 * math.sin(TURN * a / 5)
+            d.ellipse((px - 1.5, py - 1.5, px + 1.5, py + 1.5), fill=colour)
+        d.rectangle((x + 5, y + 1, x + 7, y + 3), fill=SUN)
+    elif hat == "bow":
+        d.polygon([(x, y + 1), (x - 7, y - 4), (x - 7, y + 5)], fill=colour)
+        d.polygon([(x, y + 1), (x + 7, y - 4), (x + 7, y + 5)], fill=colour)
+        d.rectangle((x - 1, y - 1, x + 1, y + 2), fill=dark)
+    elif hat == "wizard":
+        d.polygon([(x - 7, y + 2), (x + 7, y + 2), (x + 3, y - 12)], fill=(104, 70, 190))
+        d.rectangle((x - 10, y + 2, x + 10, y + 3), fill=(80, 50, 150))
+        for px, py in ((-2, 0), (2, -4), (4, 0)):
+            d.point((x + px, y + py), fill=SUN)
+    elif hat == "cowboy":
+        d.rounded_rectangle((x - 5, y - 6, x + 5, y + 2), 2, fill=(170, 104, 60))
+        d.line((x - 5, y, x + 5, y), fill=colour)
+        d.rounded_rectangle((x - 12, y + 1, x + 12, y + 3), 1, fill=(140, 84, 50))
+    elif hat == "chef":
+        for k in (-4, 0, 4):
+            d.ellipse((x + k - 4, y - 9, x + k + 4, y - 1), fill=WHITE)
+        d.rectangle((x - 5, y - 4, x + 5, y + 2), fill=(232, 232, 244))
+    elif hat == "propeller":
+        d.pieslice((x - 7, y - 3, x + 7, y + 9), 180, 270, fill=CORAL)
+        d.pieslice((x - 7, y - 3, x + 7, y + 9), 270, 360, fill=AQUA)
+        d.line((x, y - 7, x, y - 3), fill=PLUM)
+        wide = (6, 2)[i // 2 % 2]
+        d.line((x - wide, y - 7, x + wide, y - 7), fill=SUN, width=2)
+    elif hat == "scarf":
+        d.rounded_rectangle((x - 7, y + 14, x + 7, y + 17), 1, fill=colour)
+        d.rectangle((x + 3, y + 16, x + 6, y + 23 + i // 3 % 2), fill=dark)
+
+
+def critter(d, name, x, y, i=0, arms="down", hat="", colour=CORAL, asleep=False, stride=0):
+    """A hero, 31 pixels high with ears. (x, y) is the ground between the feet. `arms` is down, up, out, left or right."""
+    fur, face, ears, inner, own = HEROES[name]
+    shade, top = mix(fur, PLUM, .22), y - 26
+    # the legs, which step if stride is set, and the arms
+    step = round(stride * 2 * math.sin(TURN * i / 7.5))
+    if own == "ghost":
+        for k in range(-5, 6):
+            d.line((x + k, y - 8, x + k, y - 3 + (k + i // 4) % 3), fill=shade if abs(k) > 3 else fur)
+    else:
+        for s in (-1, 1):
+            lift = max(0, s * step)
+            d.rectangle((x + s * 3 - 1, y - 4, x + s * 3 + 1, y - lift), fill=shade)
+            d.point((x + s * 3 + 2, y - lift), fill=shade)
+    wave = round(1.5 * math.sin(TURN * i / 10))
+    for s in (-1, 1):
+        high = arms == "up" or arms == ("left" if s < 0 else "right")
+        hand = (x + s * 11, y - 14 + s * wave) if high else (x + s * 11, y - 9 + s * wave) if arms == "out" else (x + s * 8, y - 5)
+        d.line((x + s * 4, y - 9, *hand), fill=shade if own != "ghost" else fur, width=3)
+    if ears == "food":  # one big shape with a face on it
+        if name == "AVOCADO":
+            d.ellipse((x - 10, y - 18, x + 10, y - 2), fill=fur)
+            d.ellipse((x - 7, top - 2, x + 7, y - 9), fill=fur)
+            d.ellipse((x - 8, y - 17, x + 8, y - 4), fill=face)
+            d.ellipse((x - 5, top, x + 5, y - 9), fill=face)
+            d.ellipse((x - 4, y - 11, x + 4, y - 4), fill=(150, 90, 50))
+            d.point((x - 2, y - 9), fill=(220, 170, 120))
+        elif name == "DONUT":
+            d.ellipse((x - 12, top, x + 12, y - 3), fill=fur)
+            d.ellipse((x - 11, top, x + 11, y - 5), fill=face)
+            for k in range(12):
+                a = TURN * k / 12 + .2
+                d.line((x + 9 * math.cos(a), y - 15 + 7.5 * math.sin(a), x + 9 * math.cos(a) + k % 2, y - 15 + 7.5 * math.sin(a) + 1), fill=(SUN, AQUA, WHITE, MINT)[k % 4])
+        else:
+            d.rounded_rectangle((x - 7, top, x + 7, y - 2), 6, fill=fur)
+            for k in (-4, 0, 4):
+                d.line((x + k, top + 3, x + k, y - 4), fill=mix(fur, PLUM, .15))
+            for px, py in ((-6, -8), (5, -6), (-2, -6), (6, -20), (-6, -22)):
+                d.point((x + px, y + py), fill=CREAM)
+            d.ellipse((x - 2, top - 3, x + 3, top + 1), fill=BUBBLE)
+    else:
+        # the ears go behind the head
+        if ears == "cat":
+            for s in (-1, 1):
+                d.polygon([(x + s * 9, top + 7), (x + s * 8, top - 4), (x + s * 2, top + 1)], fill=fur)
+                d.polygon([(x + s * 7, top + 4), (x + s * 7, top - 1), (x + s * 4, top + 1)], fill=inner)
+        elif ears in ("round", "big"):
+            r = 4 if ears == "round" else 6
+            for s in (-1, 1):
+                ex, ey = x + s * (7 if r == 4 else 10), top + (1 if r == 4 else 5)
+                d.ellipse((ex - r, ey - r, ex + r, ey + r), fill=inner if own == "panda" else fur)
+                d.ellipse((ex - r + 2, ey - r + 2, ex + r - 2, ey + r - 2), fill=inner)
+        elif ears == "long":
+            for s in (-1, 1):
+                d.rounded_rectangle((x + s * 4 - 2, top - 9 + (s > 0) * (i // 8 % 2), x + s * 4 + 2, top + 5), 2, fill=fur)
+                d.line((x + s * 4, top - 6, x + s * 4, top + 2), fill=inner)
+        elif ears == "mane":
+            for k in range(12):
+                a = TURN * k / 12
+                d.ellipse((x + 10 * math.cos(a) - 4, top + 8 + 9 * math.sin(a) - 4, x + 10 * math.cos(a) + 4, top + 8 + 9 * math.sin(a) + 4), fill=inner)
+        elif ears == "spikes":
+            for k in (-6, 0, 6):
+                d.polygon([(x + k - 3, top + 3), (x + k + 3, top + 3), (x + k, top - 4 + abs(k) // 3)], fill=inner)
+        elif ears == "gills":
+            for s in (-1, 1):
+                for k in (-3, 1, 5):
+                    d.line((x + s * 7, top + 7 + k // 2, x + s * 13, top + 5 + k + wave), fill=inner, width=2)
+        elif ears in ("alien", "robot"):
+            for s in (-1, 1) if ears == "alien" else (0,):
+                d.line((x + s * 3, top + 1, x + s * 6, top - 4), fill=shade)
+                d.ellipse((x + s * 6 - 1, top - 6, x + s * 6 + 1, top - 4), fill=inner if i // 4 % 2 else SUN)
+        # the body, with a lighter tummy
+        if own == "ghost":
+            d.rectangle((x - 6, y - 13, x + 6, y - 6), fill=fur)
+        else:
+            d.rounded_rectangle((x - 5, y - 13, x + 5, y - 3), 3, fill=fur)
+            d.ellipse((x - 3, y - 11, x + 3, y - 4), fill=face if own != "screen" else shade)
+        # the head
+        if ears == "robot":
+            d.rounded_rectangle((x - 9, top, x + 9, top + 14), 3, fill=fur)
+            d.rounded_rectangle((x - 7, top + 3, x + 7, top + 12), 2, fill=face)
+        else:
+            d.ellipse((x - 9, top, x + 9, top + 15), fill=fur)
+        if ears == "frog":
+            for s in (-1, 1):
+                d.ellipse((x + s * 5 - 4, top - 4, x + s * 5 + 4, top + 4), fill=fur)
+        elif ears == "flop":
+            for s in (-1, 1):
+                d.ellipse((x + s * 9 - 3, top + 2, x + s * 9 + 3, top + 13 + wave), fill=inner)
+        elif ears == "tuft":
+            d.line((x, top, x + 2, top - 4), fill=fur, width=2)
+        if name in ("CAT", "FOX", "TIGER", "RACCOON", "PENGUIN", "CORGI", "MONKEY", "LION", "DINO", "BEAR", "AXOLOTL"):
+            d.ellipse((x - 6, top + 7, x + 6, top + 14), fill=face)
+        if name in ("PENGUIN", "MONKEY", "RACCOON"):
+            for s in (-1, 1):
+                d.ellipse((x + s * 4 - 3, top + 4, x + s * 4 + 3, top + 11), fill=face)
+    # what makes each of them special
+    eye = top + 8
+    if own == "stripes":
+        for k in (-3, 0, 3):
+            d.line((x + k, top + 1, x + k, top + 3), fill=mix(fur, PLUM, .55))
+    elif own in ("panda", "mask"):
+        for s in (-1, 1):
+            d.ellipse((x + s * 4 - 3, eye - 2, x + s * 4 + 3, eye + 4), fill=(60, 54, 78))
+    elif own == "patch":
+        d.ellipse((x + 1, top + 3, x + 8, top + 11), fill=inner)
+    elif own == "blaze":
+        d.polygon([(x - 1, top + 1), (x + 1, top + 1), (x + 3, eye + 3), (x - 3, eye + 3)], fill=face)
+    elif own == "cow":
+        d.ellipse((x - 8, top + 2, x - 2, top + 8), fill=inner)
+        d.ellipse((x - 5, top + 9, x + 5, top + 15), fill=face)
+    elif own == "horn":
+        d.polygon([(x - 2, top + 2), (x + 2, top + 2), (x, top - 8)], fill=SUN)
+        for k, c in enumerate((BUBBLE, AQUA, SUN)):
+            d.ellipse((x + 6 + k, top + k * 4, x + 11 + k, top + 5 + k * 4), fill=c)
+    # the face: eyes that blink, cheeks and a mouth
+    if own == "stone":
+        eye = top + 5
+    big = own == "alien"
+    for s in (-1, 1):
+        ex = x + s * (4 if ears != "frog" else 5) - 1
+        ey = eye if ears != "frog" else top - 1
+        if asleep or i in (12, 13):
+            d.line((ex, ey + 1, ex + 1, ey + 1), fill=WHITE if own in ("panda", "mask", "screen") else PLUM)
+        elif own == "screen":
+            d.rectangle((ex, ey - 1, ex + 1, ey + 1), fill=AQUA)
+        else:
+            if ears == "frog":
+                d.rectangle((ex - 1, ey - 1, ex + 2, ey + 2), fill=WHITE)
+            d.rectangle((ex - big, ey - big, ex + 1 + big, ey + 2 + big), fill=SUN if name == "BLACK CAT" else INKY)
+            d.point((ex if s < 0 else ex + 1, ey), fill=WHITE)  # a twinkle on the outside looks kind, on the inside cross
+    if own != "screen":
+        for s in (-1, 1):
+            d.point((x + s * 7 - (own == "stone") * s * 3, eye + 4), fill=(255, 130, 140))
+    if own == "beak":
+        d.polygon([(x - 3, eye + 2), (x + 3, eye + 2), (x, eye + 5)], fill=(255, 150, 40))
+    elif own == "snout":
+        d.ellipse((x - 3, eye + 2, x + 3, eye + 6), fill=inner)
+        d.point((x - 1, eye + 4), fill=PLUM)
+        d.point((x + 1, eye + 4), fill=PLUM)
+    elif own == "nose":
+        d.ellipse((x - 2, eye, x + 2, eye + 5), fill=(70, 66, 90))
+    elif own == "screen":
+        d.line((x - 2, eye + 3, x + 2, eye + 3), fill=AQUA)
+    elif own in ("ghost", "alien", "stone", "sprinkles", "spines") or ears == "frog":
+        d.arc((x - 2, eye, x + 2, eye + 4), 10, 170, fill=PLUM)
+    else:
+        d.rectangle((x - 1, eye + 2, x, eye + 3), fill=PLUM)
+        d.point([(x - 2, eye + 4), (x - 1, eye + 5), (x, eye + 5), (x + 1, eye + 4)], fill=mix(PLUM, face, .3))
+    put_hat(d, hat, x, top + (0 if hat != "shades" or own != "stone" else -3), colour, i)
+
+
+# The acts. Each gets a brush `d` and `p`: x, y, i, turn, c (a colour), and draws what is behind the hero (front is False)
+# and then what is in front (front is True).
+def board_of(d, p, colour, wheels=True):
+    d.rounded_rectangle((p.x - 13, p.y + 1, p.x + 13, p.y + 3), 1, fill=colour)
+    if wheels:
+        for k in (-8, 7):
+            d.rectangle((p.x + k, p.y + 4, p.x + k + 1, p.y + 5), fill=INKY)
+
+
+def act_skate(d, p, front):
+    if front:
+        board_of(d, p, p.c)
+
+
+def act_scooter(d, p, front):
+    if front:
+        d.line((p.x + 11, p.y + 1, p.x + 9, p.y - 14), fill=p.c, width=2)
+        d.line((p.x + 5, p.y - 14, p.x + 12, p.y - 14), fill=INKY)
+        d.rectangle((p.x - 9, p.y + 1, p.x + 11, p.y + 2), fill=p.c)
+        for k in (-10, 11):
+            d.ellipse((p.x + k - 2, p.y + 1, p.x + k + 2, p.y + 5), fill=INKY)
+
+
+def act_bike(d, p, front):
+    if front:
+        d.line([(p.x - 11, p.y + 1), (p.x - 4, p.y - 6), (p.x + 8, p.y - 6), (p.x + 12, p.y + 1)], fill=p.c, width=2)
+        d.line([(p.x - 4, p.y - 6), (p.x, p.y + 1), (p.x + 8, p.y - 6), (p.x + 7, p.y - 10), (p.x + 11, p.y - 10)], fill=p.c)
+        for k in (-11, 12):
+            d.ellipse((p.x + k - 5, p.y - 4, p.x + k + 5, p.y + 6), outline=INKY, width=2)
+            a = p.turn * 2
+            d.line((p.x + k - 3 * math.cos(a), p.y + 1 - 3 * math.sin(a), p.x + k + 3 * math.cos(a), p.y + 1 + 3 * math.sin(a)), fill=(220, 220, 236))
+
+
+def act_unicycle(d, p, front):
+    if not front:
+        d.ellipse((p.x - 6, p.y - 1, p.x + 6, p.y + 11), outline=INKY, width=2)
+        a = p.turn * 2
+        d.line((p.x - 4 * math.cos(a), p.y + 5 - 4 * math.sin(a), p.x + 4 * math.cos(a), p.y + 5 + 4 * math.sin(a)), fill=WHITE)
+        d.line((p.x, p.y - 2, p.x, p.y + 5), fill=p.c, width=2)
+
+
+def act_rocket(d, p, front):
+    if front:
+        flame = 5 + p.i % 3 * 2
+        d.polygon([(p.x - 15, p.y - 5), (p.x - 15, p.y + 3), (p.x - 17 - flame, p.y - 1)], fill=SUN)
+        d.polygon([(p.x - 15, p.y - 3), (p.x - 15, p.y + 1), (p.x - 15 - flame // 2, p.y - 1)], fill=CORAL)
+        d.polygon([(p.x - 15, p.y - 1), (p.x - 20, p.y + 6), (p.x - 8, p.y + 3)], fill=mix(p.c, PLUM, .35))
+        d.rounded_rectangle((p.x - 15, p.y - 6, p.x + 13, p.y + 4), 4, fill=WHITE)
+        d.pieslice((p.x + 4, p.y - 6, p.x + 21, p.y + 4), 270, 90, fill=p.c)
+        d.rectangle((p.x - 11, p.y - 6, p.x - 9, p.y + 4), fill=p.c)
+        d.ellipse((p.x + 5, p.y - 3, p.x + 9, p.y + 1), fill=AQUA)
+
+
+def act_balloons(d, p, front):
+    if not front:
+        for k, (bx, by) in enumerate(((-15, -27), (15, -28), (-20, -17), (20, -18))):
+            sway = round(math.sin(p.turn + k))
+            d.line((p.x + (11 if bx > 0 else -11), p.y - 14, p.x + bx + sway, p.y + by), fill=(230, 226, 240))
+            d.ellipse((p.x + bx + sway - 5, p.y + by - 12, p.x + bx + sway + 5, p.y + by), fill=POP[(k + p.n) % 5])
+            d.point((p.x + bx + sway - 2, p.y + by - 9), fill=WHITE)
+
+
+def act_umbrella(d, p, front):
+    if not front:
+        x, y = p.x + 11, p.y - 14
+        d.line((x, y + 2, x, y - 18), fill=INKY)
+        d.pieslice((x - 15, y - 28, x + 15, y - 6), 180, 360, fill=p.c)
+        d.pieslice((x - 5, y - 28, x + 5, y - 6), 180, 360, fill=mix(p.c, WHITE, .45))
+
+
+def act_carpet(d, p, front):
+    if front:
+        xs = range(p.x - 18, p.x + 19)
+        for k, c in ((0, SUN), (1, p.c), (2, p.c), (3, mix(p.c, PLUM, .35)), (4, SUN)):
+            d.point([(x, p.y + k + round(1.6 * math.sin(x * .35 + p.turn * 2))) for x in xs], fill=c)
+        for e in (-19, 19):
+            d.line((p.x + e, p.y, p.x + e + (2 if e > 0 else -2), p.y + 4), fill=SUN)
+
+
+def act_cloud(d, p, front):
+    if front:
+        for k, r in ((-12, 5), (-5, 6), (4, 7), (12, 5)):
+            d.ellipse((p.x + k - r, p.y + 1 - r // 2, p.x + k + r, p.y + 1 + r), fill=WHITE)
+        d.line((p.x - 12, p.y + 7, p.x + 12, p.y + 7), fill=(206, 214, 240))
+
+
+def act_jetpack(d, p, front):
+    if not front:
+        for s in (-1, 1):
+            d.rounded_rectangle((p.x + s * 8 - 2, p.y - 15, p.x + s * 8 + 2, p.y - 4), 2, fill=(170, 176, 204))
+            fire = 4 + (p.i + s) % 3 * 2
+            d.polygon([(p.x + s * 8 - 2, p.y - 3), (p.x + s * 8 + 2, p.y - 3), (p.x + s * 8, p.y + fire)], fill=(SUN, CORAL)[p.i // 2 % 2])
+
+
+def act_saucer(d, p, front):
+    if front:
+        d.ellipse((p.x - 20, p.y - 9, p.x + 20, p.y + 3), fill=(160, 170, 206))
+        d.ellipse((p.x - 14, p.y - 9, p.x + 14, p.y - 2), fill=(200, 210, 236))
+        for k in range(5):
+            d.rectangle((p.x - 14 + k * 7, p.y - 2, p.x - 13 + k * 7, p.y - 1), fill=SUN if (k + p.i // 3) % 3 else p.c)
+
+
+def waves(d, p, top, colour=(40, 150, 220)):
+    for k, c in ((0, mix(colour, WHITE, .25)), (4, colour)):
+        line = [(x, top + k + round(1.6 * math.sin(x / 64 * TURN * 3 + p.turn * 2 + k))) for x in range(64)]
+        d.polygon(line + [(63, 54), (0, 54)], fill=c)
+        d.point(line, fill=WHITE)
+
+
+def act_surf(d, p, front):
+    if front:
+        board_of(d, p, p.c, False)
+        waves(d, p, 48)
+        for k in range(5):
+            q = (p.i / 10 + k / 5) % 1
+            d.point((p.x - 14 - q * 10, p.y + 2 - 8 * math.sin(q * math.pi)), fill=WHITE)
+
+
+def act_boat(d, p, front):
+    if front:
+        d.polygon([(p.x - 19, p.y - 7), (p.x + 19, p.y - 7), (p.x + 12, p.y + 3), (p.x - 12, p.y + 3)], fill=WHITE)
+        d.polygon([(p.x - 19, p.y - 7), (p.x, p.y - 7), (p.x - 4, p.y + 3), (p.x - 12, p.y + 3)], fill=(220, 226, 244))
+        d.line((p.x - 18, p.y - 6, p.x + 18, p.y - 6), fill=p.c)
+        waves(d, p, 47)
+
+
+def act_floatie(d, p, front):
+    if front:
+        d.ellipse((p.x - 15, p.y - 10, p.x + 15, p.y + 2), fill=SUN)
+        d.ellipse((p.x + 9, p.y - 20, p.x + 18, p.y - 11), fill=SUN)
+        d.polygon([(p.x + 17, p.y - 16), (p.x + 21, p.y - 15), (p.x + 17, p.y - 13)], fill=(255, 140, 40))
+        d.point((p.x + 15, p.y - 17), fill=INKY)
+        waves(d, p, 47)
+
+
+def act_sled(d, p, front):
+    if front:
+        d.rectangle((p.x - 13, p.y - 2, p.x + 11, p.y), fill=(190, 120, 70))
+        for k in (-8, 6):
+            d.line((p.x + k, p.y, p.x + k, p.y + 3), fill=(140, 84, 50))
+        d.line([(p.x - 14, p.y + 4), (p.x + 12, p.y + 4), (p.x + 16, p.y), (p.x + 14, p.y - 3)], fill=p.c, width=2)
+
+
+def act_snail(d, p, front):
+    if front:
+        d.rounded_rectangle((p.x - 20, p.y + 1, p.x + 20, p.y + 6), 3, fill=(240, 200, 150))
+        d.ellipse((p.x - 13, p.y - 8, p.x + 9, p.y + 5), fill=p.c)
+        for r in (5, 2):
+            d.arc((p.x - 2 - r * 1.5, p.y - 2 - r, p.x - 2 + r * 1.5, p.y - 2 + r), 20, 330, fill=mix(p.c, PLUM, .4))
+        d.rounded_rectangle((p.x + 14, p.y - 6, p.x + 20, p.y + 5), 3, fill=(240, 200, 150))
+        for k in (15, 19):
+            d.line((p.x + k, p.y - 6, p.x + k + 1, p.y - 11), fill=(240, 200, 150))
+            d.point((p.x + k + 1, p.y - 11), fill=INKY)
+
+
+def act_big_duck(d, p, front):
+    if front:
+        d.ellipse((p.x - 17, p.y - 7, p.x + 12, p.y + 6), fill=WHITE)
+        d.polygon([(p.x - 15, p.y - 2), (p.x - 21, p.y - 8), (p.x - 9, p.y - 5)], fill=WHITE)
+        d.ellipse((p.x + 7, p.y - 17, p.x + 18, p.y - 6), fill=WHITE)
+        d.rectangle((p.x + 9, p.y - 8, p.x + 13, p.y), fill=WHITE)
+        d.polygon([(p.x + 17, p.y - 13), (p.x + 23, p.y - 11), (p.x + 17, p.y - 9)], fill=(255, 150, 40))
+        d.rectangle((p.x + 13, p.y - 14, p.x + 14, p.y - 12), fill=INKY)
+        d.arc((p.x - 11, p.y - 5, p.x + 3, p.y + 3), 20, 160, fill=(200, 206, 226))
+
+
+def act_trampoline(d, p, front):
+    if not front:
+        d.ellipse((p.x - 18, ROAD - 7, p.x + 18, ROAD - 1), fill=p.c)
+        d.ellipse((p.x - 14, ROAD - 6, p.x + 14, ROAD - 2), fill=INKY)
+        for k in (-15, 15):
+            d.line((p.x + k, ROAD - 3, p.x + k, ROAD + 2), fill=(200, 200, 220), width=2)
+
+
+def act_hoop(d, p, front):
+    box = (p.x - 15, p.y - 10 + p.i // 3 % 2, p.x + 15, p.y - 4 + p.i // 3 % 2)
+    d.arc(box, 0 if front else 180, 180 if front else 360, fill=p.c, width=2)
+
+
+def act_juggle(d, p, front):
+    if front:
+        for k in range(4):
+            a = p.turn + TURN * k / 4
+            bx, by = p.x + 16 * math.cos(a), p.y - 24 + 13 * math.sin(a)
+            d.ellipse((bx - 2, by - 2, bx + 2, by + 2), fill=POP[(k + p.n) % 5])
+
+
+def notes(d, p, x, y):
+    for k in range(3):
+        q = (p.i / FRAMES + k / 3) % 1
+        nx, ny = x + 6 * math.sin(q * 6 + k), y - q * 24
+        d.ellipse((nx - 1, ny, nx + 1, ny + 2), fill=POP[(k + p.n) % 5])
+        d.line((nx + 1, ny - 4, nx + 1, ny + 1), fill=POP[(k + p.n) % 5])
+
+
+def act_guitar(d, p, front):
+    if front:
+        d.line((p.x + 2, p.y - 7, p.x + 16, p.y - 13), fill=(120, 70, 50), width=2)
+        d.rectangle((p.x + 15, p.y - 15, p.x + 18, p.y - 12), fill=INKY)
+        d.ellipse((p.x - 9, p.y - 11, p.x + 1, p.y - 2), fill=p.c)
+        d.ellipse((p.x - 2, p.y - 10, p.x + 5, p.y - 4), fill=p.c)
+        d.ellipse((p.x - 3, p.y - 8, p.x, p.y - 5), fill=INKY)
+        notes(d, p, p.x + 20, p.y - 16)
+
+
+def act_dj(d, p, front):
+    if front:
+        d.rectangle((p.x - 19, p.y - 9, p.x + 19, p.y + 1), fill=INKY)
+        d.line((p.x - 19, p.y - 9, p.x + 19, p.y - 9), fill=p.c)
+        for s in (-1, 1):
+            d.ellipse((p.x + s * 11 - 5, p.y - 12, p.x + s * 11 + 5, p.y - 6), fill=(70, 60, 110))
+            a = p.turn * 2
+            d.line((p.x + s * 11, p.y - 9, p.x + s * 11 + 4 * math.cos(a), p.y - 9 + 2 * math.sin(a)), fill=WHITE)
+        for k in range(9):
+            high = 1 + (k * 5 + p.i // 2 * 3) % 5
+            d.line((p.x - 16 + k * 4, p.y, p.x - 16 + k * 4, p.y - high), fill=POP[k % 5], width=2)
+        notes(d, p, p.x - 22, p.y - 14)
+
+
+def act_drums(d, p, front):
+    if front:
+        for k, r, c in ((-13, 6, p.c), (13, 6, p.c), (0, 8, WHITE)):
+            d.rounded_rectangle((p.x + k - r, p.y - 7 - (r == 6) * 2, p.x + k + r, p.y + 1), 2, fill=mix(c, PLUM, .15))
+            d.ellipse((p.x + k - r, p.y - 9 - (r == 6) * 2, p.x + k + r, p.y - 5 - (r == 6) * 2), fill=CREAM)
+        for s in (-1, 1):
+            hit = 5 if (p.i // 4 + (s > 0)) % 2 else 0
+            d.line((p.x + s * 10, p.y - 14, p.x + s * 15, p.y - 18 + hit), fill=(190, 120, 70))
+            if hit:
+                d.point([(p.x + s * 13 + a, p.y - 15 - abs(a)) for a in (-4, 4)], fill=SUN)
+
+
+def act_paint(d, p, front):
+    if front:
+        x = p.x + 15
+        d.line((x - 5, p.y + 1, x, p.y - 20), fill=(150, 96, 60))
+        d.line((x + 9, p.y + 1, x + 4, p.y - 20), fill=(150, 96, 60))
+        d.rectangle((x - 5, p.y - 21, x + 10, p.y - 6), fill=WHITE)
+        for k in range(min(5, p.i // 5 + 1)):
+            d.line((x - 3, p.y - 19 + k * 3, x + 8, p.y - 18 + k * 3), fill=POP[(k + p.n) % 5], width=2)
+
+
+def act_fish(d, p, front):
+    if front:
+        tug = round(2 * math.sin(p.turn * 2))
+        d.line((p.x + 10, p.y - 13, p.x + 22, p.y - 27 + tug), fill=(190, 120, 70))
+        d.line((p.x + 22, p.y - 27 + tug, p.x + 22, p.y - 11 + tug), fill=(240, 240, 250))
+        y = p.y - 8 + tug
+        d.ellipse((p.x + 19, y - 4, p.x + 25, y + 5), fill=p.c)
+        d.polygon([(p.x + 22, y + 4), (p.x + 18, y + 9), (p.x + 26, y + 9)], fill=p.c)
+        d.point((p.x + 21, y - 2), fill=INKY)
+
+
+def act_bubbles(d, p, front):
+    if front:
+        d.line((p.x + 10, p.y - 13, p.x + 13, p.y - 17), fill=p.c)
+        for k in range(6):
+            q = (p.i / FRAMES + k / 6) % 1
+            r, x, y = 1 + k % 3 * 1.5, p.x + 14 + 8 * math.sin(k * 2 + q * 4), p.y - 18 - q * 28
+            d.ellipse((x - r, y - r, x + r, y + r), outline=(190, 240, 255))
+            d.point((x - r / 2, y - r / 2), fill=WHITE)
+
+
+def act_pizza(d, p, front):
+    if front:
+        q = abs(math.sin(p.turn))
+        y, r = p.y - 31 - q * 9, 4 + 2 * abs(math.cos(p.turn * 2))
+        d.ellipse((p.x - 13, y - r, p.x + 13, y + r), fill=(236, 180, 100))
+        d.ellipse((p.x - 11, y - r + 1, p.x + 11, y + r - 1), fill=(255, 210, 90))
+        for k in (-6, 0, 6):
+            d.rectangle((p.x + k - 1, y - 1, p.x + k, y), fill=CORAL)
+
+
+def act_boba(d, p, front):
+    if front:
+        x = p.x + 16
+        d.line((x + 1, p.y - 23, x - 1, p.y - 8), fill=p.c, width=2)
+        d.polygon([(x - 6, p.y - 17), (x + 6, p.y - 17), (x + 4, p.y + 1), (x - 4, p.y + 1)], fill=(226, 180, 140))
+        d.rectangle((x - 7, p.y - 18, x + 7, p.y - 17), fill=WHITE)
+        for k in range(7):
+            d.rectangle((x - 3 + k % 3 * 3, p.y - 1 - k // 3 * 3 - (p.i // 5 + k) % 2, x - 2 + k % 3 * 3, p.y - k // 3 * 3 - (p.i // 5 + k) % 2), fill=INKY)
+
+
+def act_read(d, p, front):
+    if front:
+        flap = (0, 2, 4, 2)[p.i // 4 % 4]
+        d.polygon([(p.x, p.y - 4), (p.x - 11, p.y - 7), (p.x - 11, p.y + 1), (p.x, p.y + 3)], fill=CREAM)
+        d.polygon([(p.x, p.y - 4), (p.x + 11, p.y - 7), (p.x + 11, p.y + 1), (p.x, p.y + 3)], fill=WHITE)
+        d.polygon([(p.x, p.y - 4), (p.x + 8 - flap * 2, p.y - 8 - flap // 2), (p.x + 8 - flap * 2, p.y), (p.x, p.y + 3)], fill=(230, 220, 210))
+        d.line([(p.x - 11, p.y + 2), (p.x, p.y + 4), (p.x + 11, p.y + 2)], fill=p.c)
+
+
+def act_yoga(d, p, front):
+    if front:
+        d.ellipse((p.x - 10, p.y - 4, p.x + 10, p.y + 1), fill=mix(HEROES[p.hero][0], PLUM, .22))
+    else:
+        r = 20 + 2 * math.sin(p.turn)
+        for k in range(12):
+            a = TURN * k / 12 + p.turn / 12
+            d.ellipse((p.x + r * math.cos(a) - 1, p.y - 15 + r * math.sin(a) - 1, p.x + r * math.cos(a) + 1, p.y - 14 + r * math.sin(a)), fill=(SUN, WHITE)[k % 2])
+        d.ellipse((p.x - 12, ROAD - 1, p.x + 12, ROAD + 1), fill=INKY)
+
+
+def act_nap(d, p, front):
+    if front:
+        d.rounded_rectangle((p.x - 15, p.y - 9, p.x + 15, p.y + 2), 3, fill=p.c)
+        for k in range(-12, 15, 8):
+            d.rectangle((p.x + k, p.y - 6, p.x + k + 2, p.y - 4), fill=mix(p.c, WHITE, .5))
+        d.rounded_rectangle((p.x - 16, p.y - 10, p.x + 16, p.y - 8), 1, fill=WHITE)
+        for k in range(3):
+            q = (p.i / FRAMES + k / 3) % 1
+            write(d, "Z", round(p.x + 11 + q * 9), round(p.y - 22 - q * 18), WHITE)
+    else:
+        d.rounded_rectangle((p.x - 14, p.y - 23, p.x + 14, p.y - 8), 4, fill=CREAM)
+
+
+def act_garden(d, p, front):
+    if front:
+        d.rounded_rectangle((p.x + 9, p.y - 15, p.x + 16, p.y - 9), 1, fill=p.c)
+        d.line((p.x + 16, p.y - 11, p.x + 20, p.y - 15), fill=p.c, width=2)
+        for k in range(3):
+            d.point((p.x + 21 + k % 2, p.y - 13 + (p.i + k * 4) % 9), fill=(170, 230, 255))
+        high = 3 + p.i // 3
+        d.line((p.x + 23, p.y, p.x + 23, p.y - high), fill=(70, 190, 90), width=2)
+        if high > 7:
+            for a in range(5):
+                fx, fy = p.x + 23 + 3 * math.cos(TURN * a / 5), p.y - high - 2 + 3 * math.sin(TURN * a / 5)
+                d.ellipse((fx - 1, fy - 1, fx + 1, fy + 1), fill=BUBBLE)
+            d.rectangle((p.x + 22, p.y - high - 3, p.x + 24, p.y - high - 1), fill=SUN)
+
+
+def act_basket(d, p, front):
+    if front:
+        q = p.i / FRAMES
+        x, y = p.x + 10 + 12 * q, p.y - 14 - 50 * q * (1 - q) * 1.6 - 8 * q
+        d.rectangle((p.x + 24, p.y - 34, p.x + 26, p.y - 20), fill=WHITE)
+        d.line((p.x + 17, p.y - 23, p.x + 24, p.y - 23), fill=CORAL, width=2)
+        for k in (18, 21):
+            d.line((p.x + k, p.y - 21, p.x + k + 1, p.y - 16), fill=(230, 230, 240))
+        d.ellipse((x - 3, y - 3, x + 3, y + 3), fill=(255, 140, 50))
+        d.line((x - 3, y, x + 3, y), fill=INKY)
+
+
+def act_football(d, p, front):
+    if front:
+        y = p.y - 31 - 11 * abs(math.sin(p.turn))
+        d.ellipse((p.x - 4, y - 4, p.x + 4, y + 4), fill=WHITE)
+        for a in range(3):
+            d.rectangle((p.x + 2.6 * math.cos(p.turn + a * 2.1) - .5, y + 2.6 * math.sin(p.turn + a * 2.1) - .5, p.x + 2.6 * math.cos(p.turn + a * 2.1) + .5, y + 2.6 * math.sin(p.turn + a * 2.1) + .5), fill=INKY)
+
+
+def act_magic(d, p, front):
+    if front:
+        d.line((p.x + 10, p.y - 13, p.x + 17, p.y - 20), fill=INKY, width=2)
+        d.point((p.x + 18, p.y - 21), fill=WHITE)
+        for k in range(10):
+            q = (p.i / 15 + k / 10) % 1
+            a = k * 2.4
+            x, y = p.x + 18 + q * 15 * math.cos(a), p.y - 21 + q * 15 * math.sin(a)
+            d.rectangle((x, y, x + (q < .5), y + (q < .5)), fill=POP[(k + p.n) % 5])
+
+
+def act_kite(d, p, front):
+    if front:
+        x, y = p.x + 19 + 3 * math.sin(p.turn), p.y - 37 + 3 * math.cos(p.turn)
+        d.line((p.x + 10, p.y - 13, x, y + 6), fill=WHITE)
+        d.polygon([(x, y - 7), (x + 5, y), (x, y + 7), (x - 5, y)], fill=p.c)
+        d.polygon([(x, y - 7), (x + 5, y), (x, y)], fill=mix(p.c, WHITE, .5))
+        for k in range(3):
+            d.point((x - 2 - k * 2 + math.sin(p.turn * 2 + k), y + 9 + k * 2), fill=SUN)
+
+
+def act_pancakes(d, p, front):
+    if front:
+        q = p.i / FRAMES
+        d.rectangle((p.x + 10, p.y - 13, p.x + 14, p.y - 12), fill=INKY)
+        d.rounded_rectangle((p.x + 13, p.y - 14, p.x + 25, p.y - 11), 1, fill=(70, 66, 90))
+        r, y = 1 + 2 * abs(math.cos(TURN * q)), p.y - 16 - 90 * q * (1 - q)
+        d.ellipse((p.x + 14, y - r, p.x + 24, y + r), fill=(240, 180, 90))
+        d.line((p.x + 16, y, p.x + 22, y), fill=(255, 226, 150))
+
+
+def act_sing(d, p, front):
+    if front:
+        d.line((p.x + 12, p.y + 1, p.x + 8, p.y - 11), fill=INKY)
+        d.ellipse((p.x + 5, p.y - 15, p.x + 9, p.y - 11), fill=(200, 200, 220))
+        notes(d, p, p.x + 20, p.y - 12)
+        notes(d, p, p.x - 20, p.y - 18)
+    else:
+        d.polygon([(p.x - 4, 0), (p.x + 4, 0), (p.x + 20, ROAD), (p.x - 20, ROAD)], fill=p.glow)
+
+
+def act_lift(d, p, front):
+    if front:
+        y = p.y - 15 - round(8 * max(0, math.sin(p.turn)))
+        d.line((p.x - 22, y, p.x + 22, y), fill=(210, 214, 230), width=2)
+        for s in (-1, 1):
+            d.ellipse((p.x + s * 21 - 4, y - 7, p.x + s * 21 + 4, y + 7), fill=(222, 160, 96))
+            d.ellipse((p.x + s * 21 - 3, y - 6, p.x + s * 21 + 3, y + 5), fill=p.c)
+            d.ellipse((p.x + s * 21 - 1, y - 2, p.x + s * 21 + 1, y + 1), fill=INKY)
+
+
+def act_treasure(d, p, front):
+    if front:
+        x = p.x + 17
+        for k in range(7):
+            q = (p.i / 12 + k / 7) % 1
+            d.point((x - 6 + k * 2, p.y - 11 - q * 16), fill=mix(SUN, WHITE, q))
+        d.pieslice((x - 8, p.y - 19, x + 8, p.y - 7), 180, 360, fill=(150, 90, 50))
+        d.ellipse((x - 7, p.y - 11, x + 7, p.y - 5), fill=SUN)
+        d.rectangle((x - 8, p.y - 7, x + 8, p.y + 1), fill=(176, 110, 60))
+        d.rectangle((x - 1, p.y - 7, x + 1, p.y - 4), fill=SUN)
+
+
+def act_walk_snail(d, p, front):
+    if front:
+        x = p.x + 21
+        d.line((p.x + 9, p.y - 6, x + 4, p.y - 2), fill=CREAM)
+        d.rectangle((x - 5, p.y - 1, x + 5, p.y), fill=(240, 200, 150))
+        d.ellipse((x - 5, p.y - 8, x + 2, p.y - 1), fill=p.c)
+        d.point((x - 2, p.y - 5), fill=WHITE)
+        d.line((x + 5, p.y - 1, x + 5, p.y - 5), fill=(240, 200, 150))
+
+
+def act_dance(d, p, front):
+    if not front:
+        for k in range(4):
+            a = p.turn + k * TURN / 4
+            d.line((p.x, 0, p.x + 44 * math.cos(a / 2 + k), ROAD), fill=mix(POP[(k + p.n) % 5], p.glow, .45), width=3)
+        d.line((p.x, 0, p.x, 3), fill=WHITE)
+        d.ellipse((p.x - 5, 2, p.x + 5, 12), fill=(200, 206, 230))
+        for k in range(6):
+            d.point((p.x - 3 + k % 3 * 3, 5 + k // 3 * 4), fill=WHITE if (k + p.i // 3) % 2 else (130, 130, 170))
+
+
+# name: (what the caption says, how to draw it, how the hero moves, arms, is the ground rolling by, how high the feet are)
+ACTS = {
+    "skate": ("SKATES", act_skate, "hop", "out", 1, 5), "scooter": ("SCOOTS", act_scooter, "bump", "down", 1, 5), "bike": ("CYCLES", act_bike, "bump", "down", 1, 6),
+    "unicycle": ("UNICYCLES", act_unicycle, "sway", "out", 1, 10), "rocket": ("BLASTS OFF", act_rocket, "fly", "up", 1, 12), "balloons": ("FLOATS", act_balloons, "fly", "up", 0, 4),
+    "umbrella": ("DRIFTS", act_umbrella, "fly", "right", 1, 7), "carpet": ("FLIES A CARPET", act_carpet, "fly", "out", 1, 10), "cloud": ("CLOUD SURFS", act_cloud, "fly", "out", 1, 12),
+    "jetpack": ("ZOOMS", act_jetpack, "fly", "out", 1, 11), "saucer": ("VISITS", act_saucer, "fly", "up", 1, 9), "surf": ("SURFS", act_surf, "sway", "out", 1, 6),
+    "boat": ("SETS SAIL", act_boat, "sway", "up", 1, 3), "floatie": ("SPLASHES", act_floatie, "sway", "up", 0, 3), "sled": ("SLEDS", act_sled, "bump", "up", 1, 4),
+    "snail": ("RIDES A SNAIL", act_snail, "sway", "up", 1, 7), "big duck": ("RIDES A DUCK", act_big_duck, "bump", "up", 1, 6), "trampoline": ("BOUNCES", act_trampoline, "bounce", "up", 0, 4),
+    "hoop": ("HULA HOOPS", act_hoop, "sway", "up", 0, 0), "juggle": ("JUGGLES", act_juggle, "", "up", 0, 0), "guitar": ("ROCKS OUT", act_guitar, "dance", "down", 0, 0),
+    "dj": ("DROPS BEATS", act_dj, "dance", "up", 0, 1), "drums": ("DRUMS", act_drums, "dance", "up", 0, 1), "paint": ("PAINTS", act_paint, "", "right", 0, 0),
+    "fish": ("FISHES", act_fish, "", "right", 0, 0), "bubbles": ("BLOWS BUBBLES", act_bubbles, "", "right", 0, 0), "pizza": ("MAKES PIZZA", act_pizza, "", "up", 0, 0),
+    "boba": ("SIPS BOBA", act_boba, "", "right", 0, 0), "read": ("READS", act_read, "", "down", 0, 0), "yoga": ("FINDS PEACE", act_yoga, "fly", "down", 0, 5),
+    "nap": ("NAPS", act_nap, "", "down", 0, -1), "garden": ("GARDENS", act_garden, "", "right", 0, 0), "basket": ("SHOOTS HOOPS", act_basket, "", "right", 0, 0),
+    "football": ("SHOWS OFF", act_football, "dance", "out", 0, 0), "magic": ("DOES MAGIC", act_magic, "", "right", 0, 0), "kite": ("FLIES A KITE", act_kite, "", "right", 0, 0),
+    "pancakes": ("FLIPS PANCAKES", act_pancakes, "", "right", 0, 0), "sing": ("SINGS", act_sing, "dance", "down", 0, 0), "lift": ("LIFTS DONUTS", act_lift, "", "up", 0, 0),
+    "treasure": ("GETS RICH", act_treasure, "bounce", "up", 0, 0), "walk snail": ("WALKS A SNAIL", act_walk_snail, "walk", "down", 0, 0), "dance": ("DANCES", act_dance, "dance", "up", 0, 0),
+}
+
+
+# The places. `far` is the brush for what stands still, `near` for what rolls by; r is the dice. Nothing in `near` may cross the left or right edge.
+def tree(d, x, y, size, leaf, trunk=(130, 84, 60)):
+    d.rectangle((x - 1, y - size, x + 1, y), fill=trunk)
+    d.ellipse((x - size * .55, y - size * 1.7, x + size * .55, y - size * .6), fill=leaf)
+    d.ellipse((x - size * .4, y - size * 1.6, x, y - size * 1.1), fill=mix(leaf, WHITE, .25))
+
+
+def hills(d, r, y, colour, count=3):
+    for k in range(count):
+        x, size = k * 64 // count + r.randrange(-4, 14), r.randrange(12, 20)
+        d.ellipse((x - size, y - size * .6, x + size, y + size), fill=mix(colour, WHITE, k % 2 * .12))
+
+
+def floor(near, colour, line=None, y=46):
+    near.rectangle((0, y, 63, 54), fill=colour)
+    near.line((0, y, 63, y), fill=line or mix(colour, WHITE, .3))
+
+
+def place_park(far, near, r, c):
+    hills(far, r, 46, (130, 220, 130))
+    floor(near, (90, 200, 110))
+    for x in (r.randrange(7, 16), r.randrange(46, 56)):
+        tree(near, x, 47, r.randrange(11, 17), r.choice(((60, 180, 110), (90, 190, 90), (40, 160, 120))))
+    for _ in range(7):
+        near.point((r.randrange(64), r.randrange(48, 54)), fill=r.choice((WHITE, SUN, BUBBLE)))
+
+
+def place_beach(far, near, r, c):
+    far.rectangle((0, 32, 63, 46), fill=(40, 170, 214))
+    for _ in range(7):
+        x, y = r.randrange(58), r.randrange(34, 44)
+        far.line((x, y, x + 5, y), fill=(150, 226, 240))
+    x = r.randrange(8, 50)
+    far.polygon([(x, 24), (x, 33), (x + 8, 33)], fill=WHITE)
+    far.rectangle((x - 2, 34, x + 9, 35), fill=CORAL)
+    floor(near, (250, 216, 146), y=44)
+    x = r.choice((9, 54))
+    near.line((x, 46, x + 2, 20), fill=(160, 106, 70), width=2)
+    for px, py in ((-8, 23), (-5, 15), (7, 15), (8, 23)):
+        near.line((x + 2, 20, x + px, py), fill=(50, 170, 100), width=2)
+    near.ellipse((30, 47, 36, 53), fill=c)
+
+
+def place_moon(far, near, r, c):
+    x = r.randrange(8, 44)
+    far.ellipse((x, 5, x + 14, 19), fill=(70, 150, 240))
+    far.ellipse((x + 2, 8, x + 8, 13), fill=(100, 210, 130))
+    far.ellipse((x + 8, 13, x + 12, 17), fill=(100, 210, 130))
+    hills(far, r, 47, (150, 150, 176))
+    floor(near, (196, 196, 214))
+    for _ in range(5):
+        x, y = r.randrange(4, 52), r.randrange(48, 52)
+        near.ellipse((x, y, x + r.randrange(4, 9), y + 2), fill=(150, 150, 176))
+    near.line((8, 46, 8, 30), fill=WHITE)
+    near.rectangle((9, 30, 17, 35), fill=c)
+
+
+def place_mars(far, near, r, c):
+    far.ellipse((46, 6, 52, 12), fill=(255, 220, 190))
+    far.ellipse((12, 13, 15, 16), fill=(255, 220, 190))
+    for k in range(4):
+        x, h = k * 17 + r.randrange(6), r.randrange(8, 22)
+        far.polygon([(x - 9, 47), (x - 3, 47 - h), (x + 4, 47 - h), (x + 10, 47)], fill=mix((190, 84, 60), (120, 50, 70), k % 2 * .5))
+    floor(near, (220, 110, 70))
+    near.ellipse((4, 34, 18, 52), fill=(210, 230, 244))
+    near.rectangle((4, 46, 18, 52), fill=(220, 110, 70))
+    near.rectangle((9, 41, 13, 46), fill=AQUA)
+    near.ellipse((46, 49, 56, 52), fill=(180, 80, 60))
+
+
+def place_city(far, near, r, c):
+    for k in range(7):
+        x, h = k * 9, r.randrange(14, 38)
+        shade = mix((70, 60, 130), r.choice((CORAL, AQUA, BUBBLE, (90, 90, 200))), .25)
+        far.rectangle((x, 46 - h, x + 8, 46), fill=shade)
+        for wy in range(49 - h, 45, 4):
+            for wx in (x + 2, x + 5):
+                if r.random() < .6:
+                    far.rectangle((wx, wy, wx + 1, wy + 1), fill=r.choice((SUN, CREAM, AQUA)))
+    floor(near, (84, 78, 120), (150, 146, 190))
+    for x in range(4, 64, 16):
+        near.line((x, 51, x + 7, 51), fill=CREAM)
+    near.line((6, 46, 6, 30), fill=(200, 200, 220))
+    near.ellipse((4, 27, 8, 31), fill=SUN)
+
+
+def place_desert(far, near, r, c):
+    for x, h in ((r.randrange(10, 24), 22), (r.randrange(38, 54), 15)):
+        far.polygon([(x - h, 46), (x, 46 - h), (x + h, 46)], fill=(240, 190, 100))
+        far.polygon([(x, 46 - h), (x + h, 46), (x + h * .2, 46)], fill=(206, 150, 80))
+    floor(near, (250, 206, 120))
+    for x in (r.randrange(5, 14), r.randrange(50, 58)):
+        h = r.randrange(9, 17)
+        near.rounded_rectangle((x - 2, 48 - h, x + 2, 48), 2, fill=(70, 170, 110))
+        near.line([(x + 2, 44), (x + 5, 44), (x + 5, 40)], fill=(70, 170, 110), width=2)
+        near.point((x, 47 - h), fill=BUBBLE)
+
+
+def place_snow(far, near, r, c):
+    for x, h in ((12, r.randrange(22, 34)), (34, r.randrange(16, 30)), (54, r.randrange(22, 36))):
+        far.polygon([(x - h * .8, 46), (x, 46 - h), (x + h * .8, 46)], fill=(120, 140, 200))
+        far.polygon([(x - h * .24, 46 - h * .7), (x, 46 - h), (x + h * .24, 46 - h * .7), (x, 46 - h * .62)], fill=WHITE)
+    floor(near, (236, 244, 255), WHITE)
+    for x in (8, 55):
+        for k in range(3):
+            near.polygon([(x - 7 + k * 2, 46 - k * 6), (x + 7 - k * 2, 46 - k * 6), (x, 36 - k * 6)], fill=(50, 130, 110))
+            near.line((x - 4 + k, 45 - k * 6, x + 1, 45 - k * 6), fill=WHITE)
+
+
+def place_sea(far, near, r, c):
+    for k in range(4):
+        x = k * 18 + r.randrange(8)
+        far.polygon([(x, 0), (x + 6, 0), (x - 8, 46), (x - 18, 46)], fill=(64, 176, 226))
+    for _ in range(3):
+        x, y, fish = r.randrange(6, 54), r.randrange(8, 32), r.choice(POP)
+        far.ellipse((x, y, x + 7, y + 4), fill=fish)
+        far.polygon([(x, y + 2), (x - 3, y), (x - 3, y + 4)], fill=fish)
+        far.point((x + 5, y + 1), fill=INKY)
+    floor(near, (240, 214, 150))
+    for x in (5, 11, 52, 58):
+        h = r.randrange(9, 20)
+        near.line([(x + k % 2 * 2, 48 - k) for k in range(h)], fill=r.choice(((60, 190, 120), (40, 160, 120))), width=2)
+    for px in (-3, 0, 3):
+        near.line((46, 49, 46 + px, 39 + abs(px)), fill=CORAL, width=2)
+
+
+def place_candy(far, near, r, c):
+    hills(far, r, 46, (255, 190, 220))
+    floor(near, (255, 236, 246), BUBBLE)
+    for x in (9, 54):
+        h, colour = r.randrange(18, 28), r.choice(POP)
+        near.line((x, 47, x, 47 - h), fill=WHITE, width=2)
+        near.ellipse((x - 7, 40 - h, x + 7, 54 - h), fill=colour)
+        near.arc((x - 4, 43 - h, x + 4, 51 - h), 0, 270, fill=WHITE)
+    for k in range(6):
+        near.rectangle((k * 11 + 3, 50, k * 11 + 5, 52), fill=POP[k % 5])
+
+
+def place_jungle(far, near, r, c):
+    for _ in range(9):
+        x, y = r.randrange(64), r.randrange(4, 40)
+        far.ellipse((x - 12, y - 7, x + 12, y + 7), fill=mix((30, 120, 90), (80, 190, 100), r.random()))
+    for x in (r.randrange(8, 20), r.randrange(42, 56)):
+        far.line([(x + 2 * math.sin(y / 4), y) for y in range(r.randrange(18, 32))], fill=(150, 220, 90))
+    floor(near, (60, 150, 90))
+    for x in (6, 57):
+        for a in (-2.7, -2.1, -1.57, -1, -.4):
+            near.line((x, 49, x + 6 * math.cos(a), 49 + 16 * math.sin(a)), fill=(110, 220, 110), width=2)
+    near.ellipse((46, 43, 50, 47), fill=CORAL)
+
+
+def place_volcano(far, near, r, c):
+    far.polygon([(4, 46), (24, 14), (40, 14), (60, 46)], fill=(96, 60, 100))
+    far.polygon([(24, 14), (40, 14), (36, 20), (34, 34), (31, 22), (28, 27)], fill=CORAL)
+    for k in range(3):
+        far.ellipse((24 + k * 5, 2 + k % 2 * 3, 33 + k * 5, 11 + k % 2 * 3), fill=(150, 120, 150))
+    floor(near, (80, 56, 90))
+    for x in (4, 26, 48):
+        near.rounded_rectangle((x, 50, x + 11, 52), 1, fill=(255, 150, 50))
+        near.line((x + 2, 51, x + 8, 51), fill=SUN)
+
+
+def place_blossom(far, near, r, c):
+    far.polygon([(4, 46), (26, 14), (36, 14), (60, 46)], fill=(110, 130, 200))
+    far.polygon([(22, 20), (26, 14), (36, 14), (40, 20), (35, 23), (31, 20), (27, 23)], fill=WHITE)
+    floor(near, (150, 214, 130))
+    for x, s in ((8, 1), (55, -1)):
+        near.line((x, 48, x + s * 2, 28), fill=(110, 70, 70), width=3)
+        for _ in range(6):
+            px, py = x + r.randrange(-3, 4), r.randrange(17, 32)
+            near.ellipse((px - 5, py - 4, px + 5, py + 4), fill=r.choice(((255, 180, 210), (255, 206, 226), (255, 150, 190))))
+    for _ in range(8):
+        near.point((r.randrange(64), r.randrange(47, 54)), fill=(255, 190, 216))
+
+
+def place_paris(far, near, r, c):
+    x = r.choice((14, 32, 50))
+    grey = (110, 90, 120)
+    far.polygon([(x - 11, 46), (x - 3, 26), (x - 1, 6), (x + 1, 6), (x + 3, 26), (x + 11, 46), (x + 6, 46), (x, 36), (x - 6, 46)], fill=grey)
+    far.line((x - 4, 26, x + 4, 26), fill=CREAM)
+    far.line((x - 7, 37, x + 7, 37), fill=CREAM)
+    for k in range(0, 64, 11):
+        if abs(k + 5 - x) > 11:
+            h = r.randrange(8, 14)
+            far.rectangle((k, 46 - h, k + 10, 46), fill=CREAM)
+            far.rectangle((k, 43 - h, k + 10, 46 - h), fill=(120, 130, 170))
+            far.rectangle((k + 2, 49 - h, k + 3, 51 - h), fill=(120, 130, 170))
+            far.rectangle((k + 7, 49 - h, k + 8, 51 - h), fill=(120, 130, 170))
+    floor(near, (186, 180, 200))
+    near.line((7, 47, 7, 32), fill=INKY)
+    near.ellipse((5, 28, 9, 32), fill=SUN)
+
+
+def place_bridge(far, near, r, c):
+    hills(far, r, 40, (120, 170, 130), 2)
+    far.rectangle((0, 38, 63, 46), fill=(60, 150, 200))
+    red = (226, 84, 60)
+    for x in (12, 48):
+        far.rectangle((x, 8, x + 3, 42), fill=red)
+        far.line((x - 1, 18, x + 4, 18), fill=red)
+    line = [(x, 10 + 18 * (1 - ((x - 31.5) / 18) ** 2) if 13 <= x <= 50 else 10 + (13 - x if x < 13 else x - 50) * 1.6) for x in range(64)]
+    far.line(line, fill=red)
+    for x, y in line[::4]:
+        far.line((x, y, x, 34), fill=(240, 140, 110))
+    far.rectangle((0, 34, 63, 35), fill=red)
+    floor(near, (150, 200, 120))
+    near.ellipse((3, 42, 13, 50), fill=(90, 170, 100))
+    near.ellipse((50, 43, 60, 50), fill=(90, 170, 100))
+
+
+def place_farm(far, near, r, c):
+    hills(far, r, 46, (170, 214, 110))
+    x = r.choice((6, 40))
+    far.rectangle((x, 28, x + 18, 46), fill=(206, 70, 60))
+    far.polygon([(x - 2, 28), (x + 3, 19), (x + 15, 19), (x + 20, 28)], fill=(140, 50, 60))
+    far.rectangle((x + 6, 35, x + 12, 46), fill=CREAM)
+    far.line((x + 6, 35, x + 12, 46), fill=CORAL)
+    floor(near, (150, 200, 90))
+    for k in range(0, 64, 8):
+        near.rectangle((k + 2, 39, k + 3, 48), fill=WHITE)
+    near.line((0, 41, 63, 41), fill=WHITE)
+    near.line((0, 45, 63, 45), fill=WHITE)
+
+
+def place_castle(far, near, r, c):
+    wall = r.choice(((190, 180, 214), (230, 200, 220), (176, 196, 224)))
+    far.rectangle((16, 28, 48, 46), fill=wall)
+    for x, top in ((12, 20), (28, 14), (44, 20)):
+        far.rectangle((x, top, x + 8, 46), fill=mix(wall, WHITE, .25))
+        far.polygon([(x - 2, top), (x + 10, top), (x + 4, top - 11)], fill=c)
+        far.rectangle((x + 3, top + 5, x + 5, top + 8), fill=SUN)
+    far.pieslice((27, 34, 37, 54), 180, 360, fill=(110, 74, 70))
+    floor(near, (120, 204, 130))
+    for x in (6, 57):
+        near.ellipse((x - 5, 38, x + 5, 48), fill=(70, 170, 110))
+
+
+def place_library(far, near, r, c):
+    far.rectangle((0, 0, 63, 46), fill=(120, 76, 70))
+    for y in (1, 13, 25, 37):
+        x = 1
+        while x < 62:
+            wide, high = r.randrange(2, 5), r.randrange(6, 10)
+            far.rectangle((x, y + 10 - high, min(62, x + wide - 1), y + 10), fill=mix(r.choice(POP + ((90, 110, 200),)), PLUM, .3))
+            x += wide + (r.random() < .2)
+        far.rectangle((0, y + 11, 63, y + 11), fill=(80, 48, 56))
+    floor(near, (176, 100, 90), (210, 140, 110))
+    near.line((8, 47, 8, 24), fill=INKY)
+    near.polygon([(3, 26), (13, 26), (10, 17), (6, 17)], fill=SUN)
+
+
+def place_arcade(far, near, r, c):
+    far.rectangle((0, 0, 63, 46), fill=(50, 30, 96))
+    for k in range(4):
+        x, colour = 1 + k * 16, POP[(k + r.randrange(5)) % 5]
+        far.rounded_rectangle((x, 12, x + 13, 46), 2, fill=mix(colour, PLUM, .3))
+        far.rectangle((x + 2, 18, x + 11, 28), fill=INKY)
+        for _ in range(6):
+            far.point((r.randrange(x + 3, x + 11), r.randrange(19, 28)), fill=r.choice(POP))
+        far.rectangle((x + 2, 13, x + 11, 15), fill=SUN)
+        far.point((x + 4, 32), fill=CORAL)
+    floor(near, (90, 50, 140), BUBBLE)
+    for k in range(0, 64, 8):
+        near.rectangle((k, 50, k + 3, 53), fill=(120, 76, 180))
+
+
+def place_stadium(far, near, r, c):
+    far.rectangle((0, 12, 63, 40), fill=(70, 70, 130))
+    for y in range(14, 40, 4):
+        for x in range(y // 4 % 2, 64, 3):
+            far.rectangle((x, y, x + 1, y + 1), fill=r.choice(POP + (CREAM,)))
+    for x in (7, 56):
+        far.line((x, 14, x, 4), fill=(200, 200, 220))
+        far.rectangle((x - 5, 1, x + 5, 5), fill=(255, 255, 220))
+    far.rectangle((0, 40, 63, 46), fill=INKY)
+    far.line((0, 40, 63, 40), fill=c)
+    floor(near, (80, 190, 100), WHITE)
+    for k in range(0, 64, 16):
+        near.rectangle((k, 47, k + 7, 54), fill=(96, 206, 112))
+
+
+def place_autumn(far, near, r, c):
+    hills(far, r, 46, (230, 160, 80))
+    floor(near, (200, 130, 70))
+    for x in (8, 54):
+        tree(near, x, 47, r.randrange(13, 19), r.choice(((240, 130, 50), (226, 84, 60), (250, 190, 60))))
+    for _ in range(10):
+        near.point((r.randrange(64), r.randrange(47, 54)), fill=r.choice((SUN, CORAL, (255, 150, 50))))
+
+
+def place_mushrooms(far, near, r, c):
+    for _ in range(4):
+        x, h = r.randrange(6, 58), r.randrange(14, 26)
+        far.rectangle((x - 2, 46 - h, x + 2, 46), fill=(150, 130, 180))
+        far.pieslice((x - 9, 38 - h, x + 9, 54 - h), 180, 360, fill=(110, 90, 170))
+    floor(near, (70, 170, 130))
+    for x in (9, 54):
+        h, colour = r.randrange(10, 20), r.choice((CORAL, BUBBLE, (255, 160, 60)))
+        near.rectangle((x - 3, 48 - h, x + 3, 48), fill=CREAM)
+        near.pieslice((x - 9, 39 - h, x + 9, 57 - h), 180, 360, fill=colour)
+        for px, py in ((-5, -3), (0, -6), (4, -2)):
+            near.rectangle((x + px, 48 - h + py, x + px + 1, 49 - h + py), fill=WHITE)
+
+
+def place_clouds(far, near, r, c):
+    for k, colour in enumerate((CORAL, (255, 160, 60), SUN, MINT, AQUA, (150, 130, 240))):
+        far.arc((2 + k * 2, 10 + k * 2, 61 - k * 2, 69 - k * 2), 180, 360, fill=colour, width=2)
+    near.rectangle((0, 49, 63, 54), fill=WHITE)
+    for k in range(6):
+        near.ellipse((k * 11 - 1, 43 + k % 2 * 2, k * 11 + 10, 53), fill=WHITE)
+        near.arc((k * 11 + 1, 48, k * 11 + 8, 54), 20, 160, fill=(206, 216, 244))
+
+
+def place_game(far, near, r, c):
+    for x, y in ((r.randrange(4, 14), 20), (r.randrange(42, 52), 16)):
+        for k in range(2):
+            far.rectangle((x + k * 7, y, x + k * 7 + 5, y + 5), fill=(240, 170, 60), outline=(170, 100, 40))
+        far.ellipse((x + 4, y - 7, x + 8, y - 2), fill=SUN)
+    near.rectangle((0, 46, 63, 54), fill=(206, 120, 70))
+    near.rectangle((0, 46, 63, 48), fill=(90, 210, 90))
+    for k in range(0, 64, 8):
+        near.line((k, 49, k, 54), fill=(160, 84, 50))
+    near.rectangle((50, 36, 60, 46), fill=(60, 180, 90))
+    near.rectangle((48, 33, 62, 37), fill=(90, 214, 110))
+
+
+def place_supermarket(far, near, r, c):
+    far.rectangle((0, 0, 63, 46), fill=(214, 236, 240))
+    far.rectangle((0, 3, 63, 5), fill=c)
+    for y in (8, 21, 34):
+        for x in range(1, 62, 5):
+            colour = r.choice(POP)
+            far.rectangle((x, y + r.randrange(3), x + 3, y + 9), fill=colour)
+            far.line((x, y + 6, x + 3, y + 6), fill=WHITE)
+        far.rectangle((0, y + 10, 63, y + 11), fill=(150, 160, 190))
+    floor(near, (236, 236, 246), WHITE)
+    for k in range(0, 64, 16):
+        near.rectangle((k, 48, k + 7, 54), fill=(206, 214, 232))
+
+
+# name: (the caption, how to draw it, the sky by day, the sky by night, is there weather)
+DAY, DUSK = ((84, 190, 250), (200, 240, 255)), ((18, 16, 58), (84, 60, 140))
+SPACE = ((10, 8, 36), (44, 26, 84))
+PLACES = {
+    "park": ("IN THE PARK", place_park, DAY, DUSK, True), "beach": ("AT THE BEACH", place_beach, DAY, ((40, 24, 90), (240, 120, 130)), True),
+    "moon": ("ON THE MOON", place_moon, SPACE, SPACE, False), "mars": ("ON MARS", place_mars, ((150, 70, 90), (255, 170, 120)), ((50, 24, 60), (170, 80, 90)), False),
+    "city": ("IN THE CITY", place_city, ((255, 150, 130), (255, 220, 160)), ((20, 14, 60), (130, 50, 130)), True), "desert": ("IN THE DESERT", place_desert, ((90, 190, 240), (255, 236, 190)), DUSK, False),
+    "snow": ("IN THE ALPS", place_snow, ((110, 180, 240), (226, 240, 255)), DUSK, True), "sea": ("UNDER THE SEA", place_sea, ((50, 160, 220), (30, 110, 190)), ((20, 70, 140), (14, 40, 100)), False),
+    "candy": ("IN CANDYLAND", place_candy, ((170, 210, 255), (255, 220, 240)), ((70, 40, 120), (200, 100, 170)), False), "jungle": ("IN THE JUNGLE", place_jungle, ((60, 160, 120), (150, 226, 140)), ((10, 40, 60), (30, 90, 90)), True),
+    "volcano": ("BY A VOLCANO", place_volcano, ((90, 50, 110), (255, 140, 90)), ((30, 16, 50), (150, 50, 70)), False), "blossom": ("IN JAPAN", place_blossom, ((130, 200, 250), (255, 226, 236)), DUSK, True),
+    "paris": ("IN PARIS", place_paris, ((140, 190, 250), (255, 220, 210)), DUSK, True), "bridge": ("BY THE BRIDGE", place_bridge, DAY, ((40, 30, 90), (255, 130, 110)), True),
+    "farm": ("ON THE FARM", place_farm, DAY, DUSK, True), "castle": ("AT THE CASTLE", place_castle, ((120, 180, 250), (250, 220, 240)), DUSK, True),
+    "library": ("IN THE LIBRARY", place_library, DAY, DUSK, False), "arcade": ("AT THE ARCADE", place_arcade, SPACE, SPACE, False),
+    "stadium": ("ON MATCH DAY", place_stadium, DAY, DUSK, True), "autumn": ("IN AUTUMN", place_autumn, ((120, 190, 240), (255, 230, 190)), DUSK, True),
+    "mushrooms": ("IN WONDERLAND", place_mushrooms, ((130, 110, 220), (255, 190, 220)), ((30, 20, 80), (110, 70, 160)), False), "clouds": ("ON CLOUD NINE", place_clouds, ((110, 190, 255), (220, 240, 255)), DUSK, False),
+    "game": ("IN A GAME", place_game, ((90, 150, 255), (170, 210, 255)), ((30, 24, 90), (90, 70, 170)), False), "shop": ("AT THE STORE", place_supermarket, DAY, DAY, False),
+}
+DARK_ROOMS = ("library", "arcade", "shop")  # no stars and no birds in here
+FRIENDS = ("", "", "cat", "dog", "duckling", "snail")
+PASSING = ("", "birds", "butterfly", "plane", "star", "saucer", "balloon")
+
+
+def read_seen():
+    """What was on the wall before, so that a restart does not bring the same scenes back."""
+    try:
+        with open(os.path.join(os.path.dirname(CONFIG), "seen.json")) as f:
+            told = json.load(f)
+        return {str(k): [str(n) for n in names][-1000:] for k, names in told.items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def write_seen(seen):
+    path = os.path.join(os.path.dirname(CONFIG), "seen.json")
+    try:
+        with open(path + ".tmp", "w") as f:
+            json.dump(seen, f)
+        os.replace(path + ".tmp", path)
+    except OSError as e:  # no great loss: the wall only forgets what it showed
+        LOG.say("scene", f"could not remember what was on: {e}")
+
+
+def rarest(dice, options, used):
+    """One of the options that we have not seen for the longest time. `used` lists them, newest last."""
+    options = sorted(set(options))
+    dice.shuffle(options)
+    options.sort(key=lambda k: used.index(k) if k in used else -1)
+    return dice.choice(options[:max(1, len(options) // 3)])
+
+
+def invent(dice, used):
+    """The parts of a new scene. `used` remembers what was on before, and learns what is on now."""
+    for _ in range(20):  # the same three together have to wait for a thousand scenes
+        made = {part: rarest(dice, options, used.setdefault(part, [])) for part, options in (("hero", HEROES), ("act", ACTS), ("place", PLACES))}
+        if "+".join(made.values()) not in used.setdefault("scene", []):
+            break
+    for part, name in (*made.items(), ("scene", "+".join(made.values()))):
+        used[part] = ([k for k in used[part] if k != name] + [name])[-1000:]
+    return {**made, "hat": dice.choice(HATS), "friend": dice.choice(FRIENDS), "passing": dice.choice(PASSING), "seed": dice.randrange(1 << 30)}
+
+
+def made_title(made):
+    """What is going on, in two short lines."""
+    hero = made["hero"]
+    first, second = f"{hero} {ACTS[made['act']][0]}", PLACES[made["place"]][0]
+    return (first, second) if len(first) <= 15 else (hero, ACTS[made["act"]][0])
+
+
+def passes_by(d, kind, i, sea):
+    """Something small in the distance."""
+    x = i * 84 // FRAMES - 10
+    if kind == "birds" and not sea:
+        for k in range(3):
+            up = (i // 3 + k) % 2
+            d.line([(x - k * 7 - 2, 8 + k * 2 - up), (x - k * 7, 9 + k * 2), (x - k * 7 + 2, 8 + k * 2 - up)], fill=INKY)
+    elif kind == "butterfly":
+        y, wide = 20 + round(5 * math.sin(TURN * i / 15)), 1 + i // 3 % 2
+        d.rectangle((x - wide, y - 1, x + wide, y + 1), fill=BUBBLE)
+        d.line((x, y - 1, x, y + 1), fill=INKY)
+    elif kind == "plane" and not sea:
+        d.line((x - 9, 7, x - 4, 7), fill=WHITE)
+        d.line((x - 3, 6, x + 3, 6), fill=CORAL, width=2)
+        d.point((x - 3, 5), fill=CORAL)
+    elif kind == "star" and i < 14:
+        d.line((60 - i * 4, 2 + i, 67 - i * 4, i), fill=CREAM)
+    elif kind == "saucer":
+        y = 9 + round(2 * math.sin(TURN * i / 10))
+        d.ellipse((x - 3, y - 3, x + 3, y + 1), fill=AQUA)
+        d.ellipse((x - 6, y - 1, x + 6, y + 2), fill=(190, 196, 224))
+    elif kind == "balloon":
+        y = 50 - i * 70 // FRAMES
+        d.line((6, y + 4, 6, y + 9), fill=WHITE)
+        d.ellipse((3, y - 3, 9, y + 4), fill=CORAL)
+
+
+def scene_made(made, w):
+    """Draw an invented scene."""
+    r = random.Random(made["seed"])
+    _, draw_act, moves, arms, rolling, high = ACTS[made["act"]]
+    _, draw_place, day, night, weather = PLACES[made["place"]]
+    dark, room, sea = w["night"], made["place"] in DARK_ROOMS, made["place"] == "sea"
+    sky = night if dark else day
+    tint = r.choice(POP)
+    back = gradient(*(mix(c, tint, .12) for c in sky))
+    colour = r.choice(POP + ((120, 110, 240), (255, 150, 60)))
+    near = Image.new("RGBA", (64, 64))
+    draw_place(ImageDraw.Draw(back), ImageDraw.Draw(near), r, colour)
+    if dark and not room and sky is not SPACE:  # the lights are low, but the hero stays bright
+        back = Image.blend(back, Image.new("RGB", (64, 64), (24, 18, 70)), .3)
+        near = Image.merge("RGBA", (*Image.blend(near.convert("RGB"), Image.new("RGB", (64, 64), (24, 18, 70)), .3).split(), near.getchannel("A")))
+    starry = (dark or sky is SPACE) and not room and not sea
+    lines = made_title(made)
+    left = draw_act in (act_paint, act_fish, act_bubbles, act_boba, act_garden, act_basket, act_magic, act_kite, act_pancakes, act_treasure, act_walk_snail)  # these need room on the right
+    p = types.SimpleNamespace(hero=made["hero"], n=r.randrange(5), c=colour if colour != HEROES[made["hero"]][0] else AQUA, glow=mix(sky[1], WHITE, .25))
+
+    def paint(im, d, i, turn):
+        if starry:
+            sky_only = back.getpixel((0, 0))
+            for x, y in STARS[i // 8 % 2::2] + STARS[:14]:
+                if y < 24 and sum(abs(a - b) for a, b in zip(im.getpixel((x, y)), sky_only)) < 90:
+                    d.point((x, y), fill=(255, 250, 225))
+        elif weather is False and sea:
+            for k in range(6):
+                d.ellipse((k * 11 + 3, (50 - i * 54 // FRAMES + k * 23) % 54, k * 11 + 5, (50 - i * 54 // FRAMES + k * 23) % 54 + 2), outline=(190, 236, 255))
+        if not room:
+            passes_by(d, made["passing"], i, sea)
+        ground = ImageChops.offset(near, -i * 64 // FRAMES, 0) if rolling else near
+        im.paste(ground, (0, 0), ground)
+        # where the hero is
+        x, y, stride = 24 if left else 32, ROAD - high, 0
+        if moves == "hop":
+            y -= round(11 * math.sin(math.pi * (i - 8) / 14)) if 8 < i < 22 else 0
+        elif moves == "bump":
+            y -= i // 3 % 2
+        elif moves == "sway":
+            x, y = x + round(2 * math.sin(turn)), y - round(1.4 * math.sin(turn * 2))
+        elif moves == "fly":
+            x, y = x + round(2 * math.sin(turn)), y - 2 - round(3 * math.cos(turn))
+        elif moves == "bounce":
+            y -= round(11 * abs(math.sin(turn)))
+        elif moves == "dance":
+            x, y, stride = x + round(3 * math.sin(turn * 2)), y - round(2 * abs(math.sin(turn * 2))), 1
+        elif moves == "walk":
+            stride = 1
+        p.x, p.y, p.i, p.turn = x, y, i, turn
+        if high < 4 and moves != "bounce":
+            d.ellipse((x - 9, ROAD - 1, x + 9, ROAD + 1), fill=mix(im.getpixel((x, 53)), INKY, .35))
+        friend = made["friend"]
+        if friend and not rolling:
+            fx = 54 if not left else 7
+            if friend == "cat":
+                small_cat(d, fx, ROAD + 1, i, flip=not left)
+            elif friend == "dog":
+                small_dog(d, fx, ROAD + 1, i, flip=not left)
+            elif friend == "duckling":
+                hop = i // 4 % 2
+                d.ellipse((fx - 4, ROAD - 5 - hop, fx + 3, ROAD - hop), fill=SUN)
+                d.ellipse((fx - 5, ROAD - 9 - hop, fx - 1, ROAD - 4 - hop), fill=SUN)
+                d.point((fx - 6, ROAD - 6 - hop), fill=(255, 130, 40))
+                d.point((fx - 4, ROAD - 7 - hop), fill=INKY)
+            else:
+                d.rectangle((fx - 5, ROAD - 1, fx + 5, ROAD), fill=(240, 200, 150))
+                d.ellipse((fx - 3, ROAD - 8, fx + 4, ROAD - 1), fill=MINT)
+                d.line((fx - 5, ROAD - 1, fx - 5 - i // 8 % 2, ROAD - 5), fill=(240, 200, 150))
+        draw_act(d, p, False)
+        critter(d, made["hero"], x, y, i, arms, made["hat"], colour, made["act"] in ("nap", "yoga"), stride)
+        draw_act(d, p, True)
+        if weather:
+            fall(d, i, w, (0, 0, 63, 53))
+        d.rectangle((0, 55, 63, 63), fill=PLUM)
+        centre(d, lines[i >= FRAMES // 2], 57, SUN)
+    return animate(back, paint)
+
+
 # How well each scene suits the moment: 0 never, 1 any time, more when it fits.
+# ---------- the scenes drawn by hand ----------
+# How well each one suits the moment, where w is the weather: 0 is never, 1 is normal, and 5 or more is made for right now.
 FUN = {
     fun_window_cat: lambda w: 5 if w["known"] and w["sky"] != "clear" else 1.5,
     fun_rainy_duck: lambda w: 5 if w["sky"] == "rain" else 0,
@@ -6634,7 +7926,12 @@ FUN = {
 def choose_fun(w, dice, lately=(), every=False):
     """Pick a scene that suits the moment, or with `every`, run through the whole collection."""
     options = [(f, 1 if every else fit(w)) for f, fit in FUN.items() if every or fit(w) > 0]
-    fresh = [(f, n) for f, n in options if f not in lately] or options
+    # Something may come back when everything else has had its turn. What is made for right now, like fireworks tonight, may come back sooner.
+    recent = lately[-8:]
+    fresh = [(f, n) for f, n in options if f not in (recent if n >= 5 and not every else lately)]
+    if not fresh:  # all seen: start again with those that were on longest ago
+        options.sort(key=lambda pair: lately.index(pair[0]))
+        fresh = options[:max(1, len(options) // 3)]
     return dice.choices([f for f, _ in fresh], [n for _, n in fresh])[0]
 
 
@@ -7566,6 +8863,7 @@ class Board:
         self.misses = 0  # how many times in a row the Pixoo did not answer
         self.spotify, self.flights, self.pixoo = Spotify(cfg, self.lock), Flights(cfg), Pixoo(cfg)
         self.weather, self.lately, self.fun = Weather(cfg), [], None
+        self.seen, self.seen_at, self.made, self.look = read_seen(), time.time(), None, 0  # what was on before, and the invented scene that is on now
         self.football, self.racing = Football(), Racing()
         self.tennis, self.finds, self.trash = Tennis(cfg), Finds(cfg), Trash(cfg)
         self.focus, self.skipped = None, False
@@ -7629,16 +8927,28 @@ class Board:
         if kind == "recap":
             self.recap += 1
         if kind == "fun":
-            every = self.cfg["mode"] == "fun"
-            keep = len(FUN) - 1 if every else 8
-            self.fun = choose_fun(self.weather.now(), self.dice, self.lately[-keep:], every)
-            self.lately = (self.lately + [self.fun])[-len(FUN):]
+            self.start_fun()
         if kind == "house":
             dark = self.weather.now()["night"]
             self.caper = self.dice.choices(CAPERS, (4, 0 if dark else 3, 2 if dark else .4, 1, 2, 3))[0]
         self.started_at = time.time()
         # The rest that the Pixoo needs and the hourglass must not eat into the time a goal or a guest is up.
         self.until = time.time() + self.pixoo.delay() + (seconds or max(self.cfg["every"], self.pixoo.stay()))
+
+    INVENTED = .6  # how many of the random scenes are made up on the spot
+
+    def start_fun(self):
+        """A random scene: an invented one, or one that was drawn by hand, in a new look where it has some."""
+        self.look, self.made = self.dice.randrange(1 << 30), None
+        if self.dice.random() < self.INVENTED:
+            self.made = invent(self.dice, self.seen)
+        else:
+            self.lately = [f for name in self.seen.get("fun", []) for f in FUN if f.__name__ == name]
+            self.fun = choose_fun(self.weather.now(), self.dice, self.lately, self.cfg["mode"] == "fun")
+            self.seen["fun"] = [f.__name__ for f in self.lately if f != self.fun] + [self.fun.__name__]
+        if time.time() - self.seen_at > 600:  # not every time, to spare the memory card
+            self.seen_at = time.time()
+            write_seen(self.seen)
 
     # The daily routine
     def wake_today(self, t):
@@ -8105,7 +9415,7 @@ class Board:
         "moment": lambda b: scene_moment(*b.extra),
         "goal": lambda b: scene_goal(b.extra),
         "message": lambda b: scene_message(b.cfg["message"] or "Hello!", seed=b.seed),
-        "fun": lambda b: (b.fun or fun_window_cat)(b.weather.now()),
+        "fun": lambda b: scene_made(b.made, b.weather.now()) if b.made else (b.fun or fun_window_cat)({**b.weather.now(), "look": b.look}),
         "cities": lambda b: scene_cities(b.weather.cities(), b.cfg["clock24"]),
         "trippy": lambda b: scene_trippy(b.pick(range(20))),
         "game": lambda b: scene_game(b.cfg["scores"]),
@@ -8876,7 +10186,7 @@ class Board:
             return {
                 **{k: c[k] for k in self.PLAINLY},
                 # now
-                "view": self.kind, "shot": hashlib.sha256(f"{self.scene()} {self.cached_at}".encode()).hexdigest()[:12], "scenes": SCENES, "ready": self.ready(), "today": today().isoformat(), "address": self.address,
+                "view": self.kind, "title": " ".join(made_title(self.made)).capitalize() if self.kind == "fun" and self.made else "", "shot": hashlib.sha256(f"{self.scene()} {self.cached_at}".encode()).hexdigest()[:12], "scenes": SCENES, "ready": self.ready(), "today": today().isoformat(), "address": self.address,
                 "song": f"{track['title']} by {track['artist']}" if track and track["artist"] else track["title"] if track else "",
                 "slow": self.pixoo.slow, "motion": self.pixoo.motion(self.scene()), "health": self.pixoo.health(), "errors": [s.error for s in services if s.error],
                 # plans
@@ -10354,7 +11664,7 @@ const open = (k) => {
   };
 // put the state S of the wall on the page
 const show = () => {
-  $('nowt').textContent = S.dark ? 'Switched off' : (S.picture && S.view === 'picture' && S.called[S.picture]) || N[S.view] || 'Guest request';
+  $('nowt').textContent = S.dark ? 'Switched off' : (S.picture && S.view === 'picture' && S.called[S.picture]) || S.title || N[S.view] || 'Guest request';
   $('now').textContent = [S.motion, S.song && 'Playing ' + S.song, ...S.errors].filter(Boolean).join('. ');
   // Fetch the picture only when there is a new one, or a long loop would start again and again. Once a minute, to be sure.
   const fresh = S.shot + '/' + ((Date.now() / 60000) | 0);

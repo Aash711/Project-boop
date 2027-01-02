@@ -221,8 +221,40 @@ class T(unittest.TestCase):
             s.b.change({"topics":["cats"," "]}); s.assertEqual(s.b.cfg["topics"],["cats"])
     def test_every_scene_comes_up(s):
         s.b.cfg["mode"]="fun"; got=[]
-        for _ in range(len(B.FUN)): s.b.start("fun"); got.append(s.b.fun)
+        with mock.patch.object(B.Board,"INVENTED",0):
+            for _ in range(len(B.FUN)): s.b.start("fun"); got.append(s.b.fun)
         s.assertEqual(set(got),set(B.FUN)); s.assertGreaterEqual(len(got),33)
+    def test_invented_scenes(s):
+        """Every hero, act, place and hat draws, by day and by night, and the caption always fits."""
+        w={**s.b.weather.now(),"sky":"rain"}; H,A,P=list(B.HEROES),list(B.ACTS),list(B.PLACES)
+        for n in range(max(len(H),len(A),len(P)*2)):
+            m=dict(hero=H[n%len(H)],act=A[n%len(A)],place=P[n%len(P)],hat=B.HATS[n%len(B.HATS)],friend=B.FRIENDS[n%len(B.FRIENDS)],passing=B.PASSING[n%len(B.PASSING)],seed=n)
+            f=B.scene_made(m,{**w,"night":n>=len(P)}); s.assertEqual((len(f),{i.size for i in f}),(30,{(64,64)}),m); s.assertGreater(min(B.liveliest(f,4)[1],1),.01,m)
+        for h in H:
+            for a in A:
+                for t in B.made_title(dict(hero=h,act=a,place="moon")): s.assertLessEqual(len(t),15); s.assertEqual(t,B.plain(t))
+        for p in P: s.assertLessEqual(len(B.PLACES[p][0]),15)
+    def test_nothing_comes_back_soon(s):
+        """A long evening: no invented scene twice, and a scene drawn by hand only after the others had a turn."""
+        b=s.b; b.cfg["mode"]="auto"; made,drawn=[],[]
+        for _ in range(600):
+            b.start("fun"); b.made and made.append((b.made["hero"],b.made["act"],b.made["place"])); b.made or drawn.append(b.fun)
+        s.assertGreater(len(made),300); s.assertEqual(len(set(made)),len(made)); s.assertEqual({len({x[k] for x in made}) for k in range(3)},{len(B.HEROES),len(B.ACTS),len(B.PLACES)})
+        for k in range(3): s.assertFalse(any(made[n][k] in [x[k] for x in made[max(0,n-8):n]] for n in range(len(made))),k)
+        made_for_now=[f for f,fit in B.FUN.items() if fit(b.weather.now())>=5]; plain=[f for f in drawn if f not in made_for_now]
+        s.assertFalse(any(plain[n] in plain[max(0,n-10):n] for n in range(len(plain))))
+    def test_it_remembers_after_a_restart(s):
+        b=s.b; b.seen_at=0
+        with mock.patch.object(B.Board,"INVENTED",0): b.start("fun")
+        b.seen_at=0; b.start("fun"); again=B.Board(b.cfg); s.assertEqual(again.seen,b.seen); s.assertIn("fun",again.seen)
+        p=B.os.path.join(B.os.path.dirname(B.CONFIG),"seen.json")
+        for junk in ("","[]",'{"fun":3}','{"fun":["gone"],"hero":[1]}'):
+            open(p,"w").write(junk); x=B.Board(b.cfg); [x.start("fun") for _ in range(9)]
+        B.os.remove(p)
+    def test_new_looks(s):
+        """The dog and the racing cars look different each time, and the same for as long as they are up."""
+        w=s.b.weather.now(); print_of=lambda f,**k:hash(b"".join(i.tobytes() for i in f({**w,**k})))
+        for f in (B.fun_dog,B.fun_dog_fetch,B.fun_f1_start,B.fun_f1_race,B.fun_f1_pit): s.assertEqual(print_of(f,look=5),print_of(f,look=5)); s.assertGreater(len({print_of(f,look=n) for n in range(12)}),8,f)
     def test_house(s):
         w=s.b.weather.now()
         for h in (2,8,13,19,23.8):
@@ -786,7 +818,7 @@ class T(unittest.TestCase):
         """Special days and the house move enough to go up as loops."""
         w=s.b.weather.now()
         for f in [x[-1] for x in B.DATES]+[x[-1] for x in B.FESTIVE]: s.assertGreater(B.liveliest(f(),4)[1],.09)
-        s.b.start("house"); s.assertGreater(B.liveliest(s.b.draw(),4)[1],.07)
+        with mock.patch.object(s.b.weather,"now",lambda:{**w,"hour":13.,"night":False}): s.b.start("house"); s.assertGreater(B.liveliest(s.b.draw(),4)[1],.07)  # by day: at night they sleep
     def test_new_year(s):
         """Nobody goes to bed before midnight on New Year's Eve, unless they say so."""
         b=s.b; b.cfg["routine"]=True; now=[0]; lt=time.localtime; at=lambda *t:now.__setitem__(0,time.mktime((*t,0,0,0,-1)))

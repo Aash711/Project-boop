@@ -74,6 +74,12 @@ def fun_sunrise(w):
 
 Then add it to the `FUN` list with a number for how often it should come up, such as `fun_sunrise: lambda w: 1,`.
 
+**Or add one piece to the scene maker.** It mixes heroes, acts and places into new scenes. Add a line to `HEROES`, `ACTS` or `PLACES` in `board.py`, and your piece shows up in combination with all the others. This one is a red panda:
+
+```python
+"RED PANDA": ((200, 90, 50), (255, 240, 226), "round", (70, 40, 50), ""),
+```
+
 ## Tests
 
 ```bash
