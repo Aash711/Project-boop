@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -183,6 +184,51 @@ class Safety(unittest.TestCase):
         self.assertLess(time.time() - start, 1)
         last = app.engine.view()["messages"][-1]
         self.assertTrue(last["say"] and last["radio"])  # the page speaks it
+        web.shutdown()
+        web.server_close()
+
+    def test_button_opens_the_phone(self):
+        app = P.App(tempfile.mkdtemp())
+        e, clock = app.real, [0.0]
+        e.now = lambda: clock[0]
+        web = P.Web(("127.0.0.1", 0), P.make_phone_handler(app))
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        base, got = "http://127.0.0.1:%d" % web.server_port, []
+
+        def press():
+            for mask in (1 << 20, 0):
+                b = bytearray(45)
+                P.HEADER.pack_into(b, 0, 2026, 25, 1, 0, 1, 3, 77, 0, 1, 1, 3, 255)
+                b[29:33] = b"BUTN"
+                struct.pack_into("<I", b, 33, mask)
+                e.handle(bytes(b))
+
+        def wait_on_phone():
+            t = threading.Thread(target=lambda: got.append(urllib.request.urlopen(base + "/wait").read()), daemon=True)
+            t.start()
+            while not app.phones:
+                time.sleep(.01)
+            return t
+        press()                                         # no phone: the usual conversation
+        self.assertEqual(e.messages[-1]["heard"], "where am i losing time")
+        before, t = e.msgId, wait_on_phone()
+        time.sleep(3.5)                                 # long enough for a keep-alive
+        press()
+        t.join(2)
+        self.assertTrue(got[-1].endswith(b"go") and e.view()["listening"])
+        self.assertEqual(e.msgId, before)               # it stays quiet while you talk
+        urllib.request.urlopen(base + "/talk?text=any%20damage").read()
+        self.assertEqual(e.messages[-1]["heard"], "any damage")
+        self.assertFalse(e.view()["listening"])
+        t = wait_on_phone()                             # press, then say nothing
+        press()
+        t.join(2)
+        clock[0] += P.LISTEN + 1
+        press()
+        self.assertIn(e.messages[-1]["heard"], ("where am i losing time", "why", "what else"))
+        for path in ("/set?level=quiet", "/debrief", "/report", "/events"):
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen(base + path)     # a phone can't reach anything else
         web.shutdown()
         web.server_close()
 

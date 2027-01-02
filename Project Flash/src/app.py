@@ -7,6 +7,7 @@ It receives the game's UDP telemetry (format 2025 or 2026), records your laps in
 folder pitwall_data, and serves one page to this device only. Nothing is sent anywhere.
 Uses only Python's standard library.
 """
+import ipaddress
 import json
 import math
 import os
@@ -21,9 +22,11 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3"
+VERSION = "1.4"
 UDP_PORT = 20777
 WEB_PORT = 8080
+PHONE_PORT = 8081              # the only part other devices at home can reach
+LISTEN = 15                    # seconds to wait for a question after the button opens the phone's microphone
 STEP = 5                       # metres between points on a stored lap
 MAX_LAPS = 10                  # full laps kept for each track
 HEADER = struct.Struct("<HBBBBBQfIIBB")
@@ -470,6 +473,7 @@ class Engine:
         self.store = None
         self.topic, self.planAt, self.lastSaid, self.buttons = None, 0, "", 0
         self.pressed, self.pressedAt = 0, -99.0
+        self.mic, self.listenUntil = None, 0.0       # mic() opens the phone's microphone, if one is waiting
         self.uid = None
         self.new_session(None)
 
@@ -508,10 +512,14 @@ class Engine:
     def flush(self):
         """Ordinary calls wait for a straight, as a real engineer would."""
         now, car, keep = self.now(), self.car, []
+        if self.listenUntil and now > self.listenUntil:    # the phone heard nothing: answer the usual question
+            self.listenUntil = 0
+            self.talk(self.next_question())
+            return
         straight = car["throttle"] > .9 and car["brake"] < .05
         for m in self.queue:
             age = now - m["born"]
-            quiet = now - self.cool.get("_spoke", -99) > 3.5
+            quiet = now - self.cool.get("_spoke", -99) > 3.5 and not self.listenUntil
             if m["urgent"] or (straight and quiet) or (age > 10 and quiet):
                 self.msgId += 1
                 self.messages.append({"id": self.msgId, "text": m["text"], "say": m["say"], "heard": m["heard"], "radio": m["radio"], "kind": m["kind"],
@@ -624,6 +632,9 @@ class Engine:
                 if now & bit and not self.buttons & bit:
                     words = BUTTONS[k][1]
                     if words == "engineer":
+                        if self.mic and self.mic():
+                            self.listenUntil = self.now() + LISTEN
+                            continue
                         words = self.next_question()
                     elif words == "toggle":
                         words = "be quiet" if self.level == "coach" else "coach me"
@@ -926,7 +937,7 @@ class Engine:
             if old is not None and old == k - 1 and pts:
                 self.section_done(store.corners[old], pts)
         f = self.focus
-        if f and self.level == "coach" and self.cued is None and car["speed"] > 60 and f["d"]["cue"] and not car["safety"] and not car["pit"]:
+        if f and self.level == "coach" and self.cued is None and not self.listenUntil and car["speed"] > 60 and f["d"]["cue"] and not car["safety"] and not car["pit"]:
             lead = f["at"] - d
             if 0 < lead < car["speed"] / 3.6 * 4.2:
                 self.cued = f["c"]["n"]
@@ -958,6 +969,7 @@ class Engine:
         """Answer a question in plain words and return the reply. radio=True means it came through Siri."""
         with self.lock:
             heard = " ".join(words.split())[:160]
+            self.listenUntil = 0
             text = self.answer(heard)
             self.lastSaid = text
             self.tell(text, kind="answer", force=True, heard=heard, radio=radio)
@@ -1190,7 +1202,7 @@ class Engine:
                 "messages": [dict(m, age=round(now - m["at"], 1)) for m in list(self.messages)[-12:]],
                 "ahead": [self.name(ahead[0]), ahead[1]] if ahead[0] is not None else None,
                 "behind": [self.name(behind[0]), behind[1]] if behind[0] is not None else None,
-                "window": [self.ideal, self.latest, self.rejoin], "laps": self.sessionLaps[-8:], "level": self.level, "ref": self.refMode}
+                "window": [self.ideal, self.latest, self.rejoin], "laps": self.sessionLaps[-8:], "level": self.level, "ref": self.refMode, "listening": self.listenUntil > now}
 
     def debrief(self, lap_id, mode):
         with self.lock:
@@ -1565,7 +1577,9 @@ class App:
 
     def __init__(self, folder):
         self.folder = folder
+        self.phones, self.presses, self.press = 0, 0, threading.Condition()
         self.real = Engine(folder)
+        self.real.mic = self.open_mic
         self.demo = None
         self.netError = ""
         self.apple, self.voiceList, self.voiceNote, self.voiceId = None, [], "", ""
@@ -1641,9 +1655,34 @@ class App:
         if save:
             self.save()
 
+    def open_mic(self):
+        """The wheel button was pressed. Returns False if no phone is waiting for it."""
+        with self.press:
+            if not self.phones:
+                return False
+            self.presses += 1
+            self.press.notify_all()
+            return True
+
+    def wait_for_press(self, still_there):
+        """Hold a phone's request until the button is pressed. still_there() is called every few seconds."""
+        with self.press:
+            self.phones += 1
+            seen = self.presses
+        try:
+            while True:
+                with self.press:
+                    if self.press.wait_for(lambda: self.presses != seen, timeout=3):
+                        return
+                still_there()
+        finally:
+            with self.press:
+                self.phones -= 1
+
     def set_demo(self, on):
         if on and not self.demo:
             e = Engine(None)
+            e.mic = self.open_mic
             e.level, e.refMode = self.real.level, self.real.refMode
             self.demo = e
             threading.Thread(target=self.play, args=(e,), daemon=True).start()
@@ -1661,7 +1700,7 @@ class App:
     def view(self):
         v = self.engine.view()
         v.update(demo=self.demo is not None, ip=wifi_address(), port=UDP_PORT, netError=self.netError, version=VERSION, buttons=[x[0] for x in BUTTONS],
-                 voice=self.voiceId, voices=self.voiceList, voiceNote=self.voiceNote)
+                 voice=self.voiceId, voices=self.voiceList, voiceNote=self.voiceNote, phone=self.phones > 0, phonePort=PHONE_PORT)
         return v
 
     def open_udp(self):
@@ -1775,6 +1814,53 @@ def make_handler(app):
     return Handler
 
 
+PHONE_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Pit Wall radio</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;background:#0a0707;color:#f5f6f8;font:600 18px/1.45 system-ui,sans-serif}
+header{background:#c9060f;padding:26px 18px}h1{margin:0;font-size:32px;line-height:1.1}main{padding:20px 18px}li{margin-bottom:18px}input{width:100%;font:600 16px ui-monospace,Menlo,monospace;padding:12px;border:0;border-radius:4px;background:#231919;color:#ffe100;margin:8px 0}
+button{font:800 18px system-ui;width:100%;min-height:50px;border:0;border-radius:4px;background:#ffe100;color:#140a00}</style></head><body><header><h1>Use this phone as your radio</h1></header><main>
+<p>In the Shortcuts app, tap +, name it Team Radio, and add these. Keep steps 2 to 5 inside the Repeat.</p><ol><li>Repeat. Set it to 500 times.</li><li>Get Contents of URL, with this address:<input id="a" readonly value="http://@@IP@@/wait"><button data-i="a">Copy address 1</button></li>
+<li>Dictate Text.</li><li>URL Encode, using Dictated Text.</li><li>Get Contents of URL, with this address, then the URL Encoded Text variable right after the = sign:<input id="b" readonly value="http://@@IP@@/talk?text="><button data-i="b">Copy address 2</button></li></ol>
+<p>Run it before you race and leave it open. Press your wheel button and the microphone opens here.</p></main>
+<script>for(const b of document.querySelectorAll('button'))b.onclick=()=>{const i=document.getElementById(b.dataset.i);i.focus();i.setSelectionRange(0,i.value.length);b.textContent=document.execCommand('copy')?'Copied':'Hold the address to copy it'}</script></body></html>"""
+
+
+def make_phone_handler(app):
+    """A tiny second server for a phone at home. It can wait for the button and ask questions, nothing else."""
+    class Phone(BaseHTTPRequestHandler):
+        def start(self, kind):
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+        def tick(self):
+            self.wfile.write(b" ")                      # keeps the phone from giving up while it waits
+            self.wfile.flush()
+
+        def do_GET(self):
+            if not ipaddress.ip_address(self.client_address[0]).is_private:
+                return self.send_error(403)
+            url = urlparse(self.path)
+            if url.path == "/":
+                self.start("text/html; charset=utf-8")
+                self.wfile.write(PHONE_PAGE.replace("@@IP@@", "%s:%d" % (wifi_address(), PHONE_PORT)).encode())
+            elif url.path == "/wait":
+                self.start("text/plain")
+                self.tick()
+                app.wait_for_press(self.tick)
+                self.wfile.write(b"go")
+            elif url.path == "/talk":
+                words = parse_qs(url.query).get("text", [""])[0].strip()
+                self.start("text/plain; charset=utf-8")
+                self.wfile.write(spoken(app.engine.talk(words or app.engine.next_question())).encode())
+            else:
+                self.send_error(404)
+
+        def log_message(self, *args):
+            pass
+    return Phone
+
+
 class Web(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -1796,9 +1882,9 @@ def open_dashboard(url):
         return False
 
 
-def alive():
+def alive(port):
     try:
-        s = socket.create_connection(("127.0.0.1", WEB_PORT), timeout=2)
+        s = socket.create_connection(("127.0.0.1", port), timeout=2)
         s.sendall(b"GET /ping HTTP/1.0\r\n\r\n")
         ok = bool(s.recv(20))
         s.close()
@@ -1826,7 +1912,13 @@ def main():
     shown = open_dashboard(url)
     print("Press return here to show the dashboard again." if shown else "Open %s to see the dashboard." % url)
     print("To stop, press Control-C here or swipe a-Shell closed.")
-    threading.Thread(target=watch, args=(web, app), daemon=True).start()
+    threading.Thread(target=watch, args=(web, ("127.0.0.1", WEB_PORT), make_handler(app)), daemon=True).start()
+    try:
+        phone = Web(("", PHONE_PORT), make_phone_handler(app))
+        threading.Thread(target=phone.serve_forever, daemon=True).start()
+        threading.Thread(target=watch, args=(phone, ("", PHONE_PORT), make_phone_handler(app)), daemon=True).start()
+    except OSError as error:
+        print("Phone radio is off:", error)
     try:
         while True:
             try:
@@ -1838,16 +1930,16 @@ def main():
         print("Stopped.")
 
 
-def watch(web, app):
-    """iPadOS can close the page's connection while the iPad sleeps. Open a new one if so."""
+def watch(web, where, handler):
+    """iPadOS can close a server while the iPad sleeps. Open a new one if so."""
     failures = 0
     while True:
         time.sleep(3)
-        failures = 0 if alive() else failures + 1
+        failures = 0 if alive(where[1]) else failures + 1
         if failures >= 2:
             try:
                 web.server_close()
-                web = Web(("127.0.0.1", WEB_PORT), make_handler(app))
+                web = Web(where, handler)
                 threading.Thread(target=web.serve_forever, daemon=True).start()
                 failures = 0
             except OSError:

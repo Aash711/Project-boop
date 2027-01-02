@@ -124,6 +124,30 @@ In F1 25, go to **Settings > Controls, Vibration & Force Feedback**, choose your
 
 Pressing while it's talking moves on at once. After 30 seconds without a press, button 1 starts from the top again.
 
+### Ask your own question with the button
+
+Your iPhone can be the microphone. It waits beside your wheel, and button 1 opens it.
+
+1. Start Pit Wall on the iPad. Its **Setup** page shows an address ending in `:8081`.
+2. Open that address in Safari on the iPhone, on the same Wi-Fi. It has the two addresses you need, with copy buttons.
+3. In **Shortcuts** on the iPhone, make a shortcut called **Team Radio**:
+
+   | Step | Setting |
+   |---|---|
+   | Repeat | 500 times. The next four steps go inside it. |
+   | Get Contents of URL | The address ending in `/wait` |
+   | Dictate Text | |
+   | URL Encode | Dictated Text |
+   | Get Contents of URL | The address ending in `/talk?text=`, then the **URL Encoded Text** variable |
+
+4. Run it before you race and leave it open. Set the iPhone's **Auto-Lock** to **Never** while you drive.
+
+Press button 1, ask, and the iPad answers. While the microphone is open, ordinary calls wait.
+
+- **If you say nothing**, the engineer answers "Where am I losing time?" after 15 seconds. The shortcut may stop, so run it again when you can.
+- **If the phone isn't waiting**, button 1 works as described above.
+- **If the iPad's address changes**, update both addresses. Reserving the iPad's address in your router avoids this.
+
 ## 8. Update it and keep your laps
 
 1. Swipe a-Shell closed and open it again.
@@ -160,6 +184,7 @@ Your laps and settings are in the `pitwall_data` folder beside the app, and upda
 | Opening full screen inside a-Shell | Works on an iPad (A16), with a-Shell's own bar along the top |
 | Natural voices | Tested against a stand-in for Apple's speech engine only |
 | The Siri shortcut | Questions reach Pit Wall on an iPad. Siri was unreliable with version 1.2, so 1.3 is simpler. Not confirmed yet. |
+| The iPhone as a microphone | The waiting, the button and the answers are tested with a stand-in phone. The shortcut itself isn't. |
 | Xbox and PC | Should work the same way. Not tried. |
 
 When something here is confirmed, or turns out to be broken, update this table.

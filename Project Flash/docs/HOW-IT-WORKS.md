@@ -94,6 +94,10 @@ It averages each corner over your last four clean laps against your quickest run
 
 The shortcut turns your words into text and sends them to `/talk`. Pit Wall replies at once, because Siri gives up on slow shortcuts. The page then speaks the answer about a second later, when Siri has let go of the speaker.
 
+## The phone as a microphone
+
+The phone asks `/wait`, and Pit Wall holds that request open until button 1 is pressed, sending a space every three seconds so the phone doesn't give up. Then the phone listens and sends your words to `/talk`. The engineer stays quiet for up to 15 seconds while you speak. If no question arrives, it answers the usual one.
+
 ## The voice
 
 Pages on an iPad can use only its built-in voices, and some of those sound very robotic. Pit Wall skips those. With **Find natural voices**, Python talks to Apple's speech engine directly and can use downloaded ones.

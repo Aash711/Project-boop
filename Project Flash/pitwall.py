@@ -7,6 +7,7 @@ It receives the game's UDP telemetry (format 2025 or 2026), records your laps in
 folder pitwall_data, and serves one page to this device only. Nothing is sent anywhere.
 Uses only Python's standard library.
 """
+import ipaddress
 import json
 import math
 import os
@@ -21,9 +22,11 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.3"
+VERSION = "1.4"
 UDP_PORT = 20777
 WEB_PORT = 8080
+PHONE_PORT = 8081              # the only part other devices at home can reach
+LISTEN = 15                    # seconds to wait for a question after the button opens the phone's microphone
 STEP = 5                       # metres between points on a stored lap
 MAX_LAPS = 10                  # full laps kept for each track
 HEADER = struct.Struct("<HBBBBBQfIIBB")
@@ -470,6 +473,7 @@ class Engine:
         self.store = None
         self.topic, self.planAt, self.lastSaid, self.buttons = None, 0, "", 0
         self.pressed, self.pressedAt = 0, -99.0
+        self.mic, self.listenUntil = None, 0.0       # mic() opens the phone's microphone, if one is waiting
         self.uid = None
         self.new_session(None)
 
@@ -508,10 +512,14 @@ class Engine:
     def flush(self):
         """Ordinary calls wait for a straight, as a real engineer would."""
         now, car, keep = self.now(), self.car, []
+        if self.listenUntil and now > self.listenUntil:    # the phone heard nothing: answer the usual question
+            self.listenUntil = 0
+            self.talk(self.next_question())
+            return
         straight = car["throttle"] > .9 and car["brake"] < .05
         for m in self.queue:
             age = now - m["born"]
-            quiet = now - self.cool.get("_spoke", -99) > 3.5
+            quiet = now - self.cool.get("_spoke", -99) > 3.5 and not self.listenUntil
             if m["urgent"] or (straight and quiet) or (age > 10 and quiet):
                 self.msgId += 1
                 self.messages.append({"id": self.msgId, "text": m["text"], "say": m["say"], "heard": m["heard"], "radio": m["radio"], "kind": m["kind"],
@@ -624,6 +632,9 @@ class Engine:
                 if now & bit and not self.buttons & bit:
                     words = BUTTONS[k][1]
                     if words == "engineer":
+                        if self.mic and self.mic():
+                            self.listenUntil = self.now() + LISTEN
+                            continue
                         words = self.next_question()
                     elif words == "toggle":
                         words = "be quiet" if self.level == "coach" else "coach me"
@@ -926,7 +937,7 @@ class Engine:
             if old is not None and old == k - 1 and pts:
                 self.section_done(store.corners[old], pts)
         f = self.focus
-        if f and self.level == "coach" and self.cued is None and car["speed"] > 60 and f["d"]["cue"] and not car["safety"] and not car["pit"]:
+        if f and self.level == "coach" and self.cued is None and not self.listenUntil and car["speed"] > 60 and f["d"]["cue"] and not car["safety"] and not car["pit"]:
             lead = f["at"] - d
             if 0 < lead < car["speed"] / 3.6 * 4.2:
                 self.cued = f["c"]["n"]
@@ -958,6 +969,7 @@ class Engine:
         """Answer a question in plain words and return the reply. radio=True means it came through Siri."""
         with self.lock:
             heard = " ".join(words.split())[:160]
+            self.listenUntil = 0
             text = self.answer(heard)
             self.lastSaid = text
             self.tell(text, kind="answer", force=True, heard=heard, radio=radio)
@@ -1190,7 +1202,7 @@ class Engine:
                 "messages": [dict(m, age=round(now - m["at"], 1)) for m in list(self.messages)[-12:]],
                 "ahead": [self.name(ahead[0]), ahead[1]] if ahead[0] is not None else None,
                 "behind": [self.name(behind[0]), behind[1]] if behind[0] is not None else None,
-                "window": [self.ideal, self.latest, self.rejoin], "laps": self.sessionLaps[-8:], "level": self.level, "ref": self.refMode}
+                "window": [self.ideal, self.latest, self.rejoin], "laps": self.sessionLaps[-8:], "level": self.level, "ref": self.refMode, "listening": self.listenUntil > now}
 
     def debrief(self, lap_id, mode):
         with self.lock:
@@ -1565,7 +1577,9 @@ class App:
 
     def __init__(self, folder):
         self.folder = folder
+        self.phones, self.presses, self.press = 0, 0, threading.Condition()
         self.real = Engine(folder)
+        self.real.mic = self.open_mic
         self.demo = None
         self.netError = ""
         self.apple, self.voiceList, self.voiceNote, self.voiceId = None, [], "", ""
@@ -1641,9 +1655,34 @@ class App:
         if save:
             self.save()
 
+    def open_mic(self):
+        """The wheel button was pressed. Returns False if no phone is waiting for it."""
+        with self.press:
+            if not self.phones:
+                return False
+            self.presses += 1
+            self.press.notify_all()
+            return True
+
+    def wait_for_press(self, still_there):
+        """Hold a phone's request until the button is pressed. still_there() is called every few seconds."""
+        with self.press:
+            self.phones += 1
+            seen = self.presses
+        try:
+            while True:
+                with self.press:
+                    if self.press.wait_for(lambda: self.presses != seen, timeout=3):
+                        return
+                still_there()
+        finally:
+            with self.press:
+                self.phones -= 1
+
     def set_demo(self, on):
         if on and not self.demo:
             e = Engine(None)
+            e.mic = self.open_mic
             e.level, e.refMode = self.real.level, self.real.refMode
             self.demo = e
             threading.Thread(target=self.play, args=(e,), daemon=True).start()
@@ -1661,7 +1700,7 @@ class App:
     def view(self):
         v = self.engine.view()
         v.update(demo=self.demo is not None, ip=wifi_address(), port=UDP_PORT, netError=self.netError, version=VERSION, buttons=[x[0] for x in BUTTONS],
-                 voice=self.voiceId, voices=self.voiceList, voiceNote=self.voiceNote)
+                 voice=self.voiceId, voices=self.voiceList, voiceNote=self.voiceNote, phone=self.phones > 0, phonePort=PHONE_PORT)
         return v
 
     def open_udp(self):
@@ -1738,7 +1777,7 @@ nav{display:flex;background:var(--p);border-radius:4px 18px 4px 4px;overflow:hid
 #tyres{flex:1 1 0;min-height:230px;display:flex;flex-direction:column}#tyres svg{flex:1;min-height:0;width:100%}
 .kv{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:3px 0}.kv b{font-size:22px;white-space:nowrap}
 .gap{display:flex;align-items:center;justify-content:space-between;padding:7px 14px;background:var(--p)}.gap b{font-size:32px}.gap.near{background:#fff;color:var(--ink)}.gap.near .dim{color:var(--ink)}
-#radio{grid-column:1/-1;display:flex;gap:12px;align-items:center;padding:10px 14px;min-height:82px}#radio .w{width:30px;height:38px;display:flex;align-items:center;gap:3px;flex:none}#radio .w i{flex:1;height:22%;background:var(--yel)}#radio.talk .w i{height:80%}#radio.talk .w i:nth-child(2n){height:45%}
+#radio{grid-column:1/-1;display:flex;gap:12px;align-items:center;padding:10px 14px;min-height:82px}#radio .w{width:30px;height:38px;display:flex;align-items:center;gap:3px;flex:none}#radio .w i{flex:1;height:22%;background:var(--yel)}#radio.hear{outline:3px solid var(--yel);outline-offset:-3px}#radio.talk .w i{height:80%}#radio.talk .w i:nth-child(2n){height:45%}
 #say{flex:1;font-size:21px;line-height:1.2}#say small{display:block;font-size:15px;color:var(--dim)}#ask{display:flex;gap:7px;flex-wrap:wrap;width:500px;max-width:50%}#ask form{display:flex;gap:7px;flex:1 1 100%}input{flex:1;font:inherit;min-height:46px;padding:0 14px;border:0;border-radius:4px;background:#fff;color:var(--ink);-webkit-user-select:text;user-select:text}input::placeholder{color:#6b5a5b}#quick{display:flex;gap:7px;flex:1 1 100%}#quick button{flex:1 1 auto;padding:0 8px}
 /* debrief */
 #debrief,#setup{display:flex;flex-direction:column;gap:9px}.tools{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.chips{display:flex;gap:6px;overflow-x:auto;flex:1 1 320px;padding:2px}.chips button{flex:none;min-height:50px;text-align:left;line-height:1.1;font-size:18px}.chips small{display:block;font-size:14px;font-weight:600}.seg{display:flex;border-radius:4px;overflow:hidden}.seg button{border-radius:0}
@@ -1783,7 +1822,7 @@ nav{display:flex;background:var(--p);border-radius:4px 18px 4px 4px;overflow:hid
 
 <div id="setup" hidden><section class="p"><h2>In the game: Telemetry Settings</h2><div class="set" style="margin-top:12px"><div class="dim">UDP IP Address<b id="ip" style="color:#fff">&#8211;</b></div><div class="dim">UDP Port<b style="color:#fff" id="port"></b></div><div class="dim">UDP Telemetry<b style="color:#fff">On</b></div><div class="dim">Broadcast Mode<b style="color:#fff">Off</b></div><div class="dim">UDP Format<b style="color:#fff">2026</b></div><div class="dim">Send Rate<b style="color:#fff">60 Hz</b></div></div><p class="dim" style="margin-top:12px">60 Hz gives the sharpest braking points. If the picture stutters, use 30 Hz.</p></section>
 <section class="p"><h2>Your engineer</h2><div class="tools" style="margin-top:12px"><div class="seg" id="levels" role="group" aria-label="How much the engineer talks"></div><div class="seg" id="modes" role="group" aria-label="Compare with"></div></div><p class="dim" id="lh" style="margin-top:10px"></p><div class="tools" style="margin-top:12px"><button id="mute" aria-pressed="false">Mute voice</button><button id="test">Radio check</button><button id="nat" class="y">Find natural voices</button><span class="dim" id="vs"></span></div><p class="dim" id="vn" style="margin-top:10px"></p><div class="chips" id="vl" style="margin-top:8px"></div><p class="dim" style="margin-top:8px">For the most human voice, first download one marked Premium or Enhanced in the iPad's Settings, Accessibility, Read &amp; Speak (or Spoken Content), Voices, English. Then tap Find natural voices.</p></section>
-<section class="p"><h2>Talk to your engineer</h2><div class="two" style="margin-top:10px"><div><h3>With Siri</h3><ol><li>Open the <b>Shortcuts</b> app, tap <b>+</b> and name it <b>Race Engineer</b>.</li><li>Add <b>Dictate Text</b>.</li><li>Add <b>URL Encode</b>. It should use the dictated text.</li><li>Add <b>Get Contents of URL</b>. Clear the field, type this address as plain text, then add the <b>URL Encoded Text</b> variable right after the = sign:<br><b class="grn" style="-webkit-user-select:text;user-select:text">http://127.0.0.1:8080/talk?text=</b></li></ol><p class="dim" style="margin-top:8px">Then say "Hey Siri, run Race Engineer", wait for the microphone, and ask one question. Pit Wall speaks the answer once Siri has closed. Keep it on the screen with the radio started.</p></div><div><h3>With your wheel or controller (best while driving)</h3><p style="margin:8px 0">In the game's control settings, give a spare button to each UDP Action you want:</p><div class="bars" id="btns" style="grid-template-columns:auto minmax(0,1fr)"></div></div></div></section>
+<section class="p"><h2>Talk to your engineer</h2><div class="two" style="margin-top:10px"><div><h3>With Siri</h3><ol><li>Open the <b>Shortcuts</b> app, tap <b>+</b> and name it <b>Race Engineer</b>.</li><li>Add <b>Dictate Text</b>.</li><li>Add <b>URL Encode</b>. It should use the dictated text.</li><li>Add <b>Get Contents of URL</b>. Clear the field, type this address as plain text, then add the <b>URL Encoded Text</b> variable right after the = sign:<br><b class="grn" style="-webkit-user-select:text;user-select:text">http://127.0.0.1:8080/talk?text=</b></li></ol><p class="dim" style="margin-top:8px">Then say "Hey Siri, run Race Engineer", wait for the microphone, and ask one question. Pit Wall speaks the answer once Siri has closed. Keep it on the screen with the radio started.</p></div><div><h3>With your wheel or controller (best while driving)</h3><p style="margin:8px 0">In the game's control settings, give a spare button to each UDP Action you want:</p><p style="margin:8px 0"><b class="grn" id="ph"></b></p><div class="bars" id="btns" style="grid-template-columns:auto minmax(0,1fr)"></div></div></div></section>
 <section class="p"><h2>Demo and help</h2><div class="tools" style="margin-top:12px"><button class="y" id="demo">Start demo race</button><button id="rep">Show report</button></div><p class="dim" style="margin-top:10px">The demo is a made-up race with made-up mistakes. Your own laps are kept separately and are not touched.</p><textarea id="rt" readonly hidden aria-label="Report"></textarea></section></div></div>
 
 <div id="start"><svg aria-hidden="true" viewBox="0 0 1180 760" preserveAspectRatio="none"><path d="M720 0H1180V760H400Z" fill="#a8040b"/><path d="M700 0h26L406 760h-26Z" fill="#ffe100"/></svg><h1>Pit Wall</h1><p>Your race engineer is ready. Tap once to turn on the radio.</p><button class="y" id="go">Start the radio</button></div>
@@ -1791,7 +1830,7 @@ nav{display:flex;background:var(--p);border-radius:4px 18px 4px 4px;overflow:hid
 const $=i=>document.getElementById(i),put=(i,t)=>{const e=$(i);t=String(t);if(e.textContent!==t)e.textContent=t},html=(i,h)=>{const e=$(i);if(e._h!==h)e.innerHTML=e._h=h},esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const time=m=>m>0?Math.floor(m/60000)+':'+String(Math.floor(m/1000)%60).padStart(2,'0')+'.'+String(m%1000).padStart(3,'0'):'\u2013',sg=(x,n=2)=>(x<0?'\u2212':'+')+Math.abs(x).toFixed(n),post=u=>fetch(u,{method:'POST'}).catch(()=>{});
 const C={16:['Soft','#ff5a4f'],17:['Medium','#ffd60a'],18:['Hard','#fff'],7:['Intermediate','#4bf096'],8:['Wet','#5aa0ff']};
-let S=null,view='live',lastMsg=null,muted=false,voice=null,rev=-1,D=null,lapSel=null,ref=null,pick=null,talking=null,armed=false;
+let was=false,S=null,view='live',lastMsg=null,muted=false,voice=null,rev=-1,D=null,lapSel=null,ref=null,pick=null,talking=null,armed=false;
 // voice
 const sy=window.speechSynthesis,ROBOT=/eddy|flo\b|grandma|grandpa|reed|rocko|sandy|shelley|albert|bad news|bahh|bells|boing|bubbles|cellos|fred|good news|jester|junior|kathy|organ|ralph|superstar|trinoids|whisper|wobble|zarvox/i;
 const likes=['premium','enhanced','siri','jamie','daniel','arthur','oliver','serena','samantha','karen','moira','tessa','rishi'],rank=v=>{const i=likes.findIndex(x=>(v.name+' '+v.voiceURI).toLowerCase().includes(x));return i<0?99:i};
@@ -1828,10 +1867,11 @@ function draw(d){const c=d.car,ov=S&&S.voice;S=d;if(ov!==d.voice)choose();
  if(d.badFormat&&!c.format){t='Format '+d.badFormat+' is not supported';s='Set UDP Format to 2026'}else if(d.netError){t='Network problem';s=d.netError}else if(d.sizes){s='Some packets look different. Open Setup, then Show report'}
  if(d.live){if(c.safety===1||c.safety===2){cls='orange';t=c.safety===1?'Safety car':'Virtual safety car';s='No overtaking'}else if(c.flag===3){cls='yellow';t='Yellow flag';s='Slow down, no overtaking'}else if(c.flag===2){cls='blue';t='Blue flag';s='Let the faster car through'}else if(c.pit){cls='purple';t='In the pits';s=''}else if(!d.sizes&&!d.netError)s=(c.weather>=3?'Wet':'Dry')+', '+c.airTemp+'\u00b0C air, '+c.trackTemp+'\u00b0C track'}
  $('bar').className=cls;put('st',t);put('sd',s);
+ if(d.listening&&!was)click();was=d.listening;$('radio').classList.toggle('hear',d.listening);
  const m=d.messages[d.messages.length-1];
- if(m){if(lastMsg===null)lastMsg=m.age<4?m.id-1:m.id;put('msg',m.text);$('say').classList.toggle('long',m.text.length>130);put('who',m.heard?'You: '+m.heard:'Your engineer');for(const x of d.messages)if(x.id>lastMsg){lastMsg=x.id;if(x.age<8){if(x.radio)setTimeout(()=>speak(x.say,true),1200);else speak(x.say,x.urgent)}}}
+ if(m){if(lastMsg===null)lastMsg=m.age<4?m.id-1:m.id;put('msg',m.text);$('say').classList.toggle('long',m.text.length>130);put('who',d.listening?'Listening on your phone':m.heard?'You: '+m.heard:'Your engineer');for(const x of d.messages)if(x.id>lastMsg){lastMsg=x.id;if(x.age<8){if(x.radio)setTimeout(()=>speak(x.say,true),1200);else speak(x.say,x.urgent)}}}
  if(d.rev!==rev){rev=d.rev;if(view==='debrief')load()}
- if(view==='setup'){const ap=d.voice.startsWith('apple:');put('vn',d.voiceNote||(ap?'Using the iPad\'s own voice. Tap another to hear it.':'Using the page\'s voice. Tap another to hear it.'));html('vl',(ap?d.voices.slice(0,14).map(v=>['apple:'+v[0],v[1].replace(/ ?\((premium|enhanced)\)/i,''),v[2]+', '+(v[3]===3?'Premium':v[3]===2?'Enhanced':'basic')]):webVoices().slice(0,10).map(v=>['web:'+v.voiceURI,v.name,v.lang])).map(([i,n,l])=>`<button data-v="${esc(i)}" aria-pressed="${ap?i===d.voice:!!voice&&i==='web:'+voice.voiceURI}">${esc(n)}<small>${esc(l)}</small></button>`).join(''));html('btns',d.buttons.map((b,i)=>`<b>UDP Action ${i+1}</b><span>${b}</span>`).join(''));put('ip',d.ip||'Join Wi-Fi');put('port',d.port);put('demo',d.demo?'Stop demo race':'Start demo race');
+ if(view==='setup'){const ap=d.voice.startsWith('apple:');put('vn',d.voiceNote||(ap?'Using the iPad\'s own voice. Tap another to hear it.':'Using the page\'s voice. Tap another to hear it.'));html('vl',(ap?d.voices.slice(0,14).map(v=>['apple:'+v[0],v[1].replace(/ ?\((premium|enhanced)\)/i,''),v[2]+', '+(v[3]===3?'Premium':v[3]===2?'Enhanced':'basic')]):webVoices().slice(0,10).map(v=>['web:'+v.voiceURI,v.name,v.lang])).map(([i,n,l])=>`<button data-v="${esc(i)}" aria-pressed="${ap?i===d.voice:!!voice&&i==='web:'+voice.voiceURI}">${esc(n)}<small>${esc(l)}</small></button>`).join(''));put('ph',d.phone?'Phone radio is connected. Button 1 opens its microphone.':'To ask your own questions with button 1, open http://'+(d.ip||'(join Wi-Fi)')+':'+d.phonePort+' on your iPhone.');html('btns',d.buttons.map((b,i)=>`<b>UDP Action ${i+1}</b><span>${b}</span>`).join(''));put('ip',d.ip||'Join Wi-Fi');put('port',d.port);put('demo',d.demo?'Stop demo race':'Start demo race');
   html('levels',Object.keys(LV).map(k=>`<button data-l="${k}" aria-pressed="${d.level===k}">${LV[k][0]}</button>`).join(''));put('lh',LV[d.level][1]);html('modes',[['best','Chase my best'],['rival','Chase the fastest rival']].map(([k,n])=>`<button data-l="${k}" aria-pressed="${d.ref===k}">${n}</button>`).join(''))}
  if(view!=='live')return;
  const n=Math.round(c.rev/100*15);leds.forEach((e,i)=>e.style.background=i<n?(i<5?'#2fdc7e':i<10?'#ff3b2e':'#4f7dff'):'#35292a');
@@ -1959,6 +1999,53 @@ def make_handler(app):
     return Handler
 
 
+PHONE_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Pit Wall radio</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;background:#0a0707;color:#f5f6f8;font:600 18px/1.45 system-ui,sans-serif}
+header{background:#c9060f;padding:26px 18px}h1{margin:0;font-size:32px;line-height:1.1}main{padding:20px 18px}li{margin-bottom:18px}input{width:100%;font:600 16px ui-monospace,Menlo,monospace;padding:12px;border:0;border-radius:4px;background:#231919;color:#ffe100;margin:8px 0}
+button{font:800 18px system-ui;width:100%;min-height:50px;border:0;border-radius:4px;background:#ffe100;color:#140a00}</style></head><body><header><h1>Use this phone as your radio</h1></header><main>
+<p>In the Shortcuts app, tap +, name it Team Radio, and add these. Keep steps 2 to 5 inside the Repeat.</p><ol><li>Repeat. Set it to 500 times.</li><li>Get Contents of URL, with this address:<input id="a" readonly value="http://@@IP@@/wait"><button data-i="a">Copy address 1</button></li>
+<li>Dictate Text.</li><li>URL Encode, using Dictated Text.</li><li>Get Contents of URL, with this address, then the URL Encoded Text variable right after the = sign:<input id="b" readonly value="http://@@IP@@/talk?text="><button data-i="b">Copy address 2</button></li></ol>
+<p>Run it before you race and leave it open. Press your wheel button and the microphone opens here.</p></main>
+<script>for(const b of document.querySelectorAll('button'))b.onclick=()=>{const i=document.getElementById(b.dataset.i);i.focus();i.setSelectionRange(0,i.value.length);b.textContent=document.execCommand('copy')?'Copied':'Hold the address to copy it'}</script></body></html>"""
+
+
+def make_phone_handler(app):
+    """A tiny second server for a phone at home. It can wait for the button and ask questions, nothing else."""
+    class Phone(BaseHTTPRequestHandler):
+        def start(self, kind):
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+        def tick(self):
+            self.wfile.write(b" ")                      # keeps the phone from giving up while it waits
+            self.wfile.flush()
+
+        def do_GET(self):
+            if not ipaddress.ip_address(self.client_address[0]).is_private:
+                return self.send_error(403)
+            url = urlparse(self.path)
+            if url.path == "/":
+                self.start("text/html; charset=utf-8")
+                self.wfile.write(PHONE_PAGE.replace("@@IP@@", "%s:%d" % (wifi_address(), PHONE_PORT)).encode())
+            elif url.path == "/wait":
+                self.start("text/plain")
+                self.tick()
+                app.wait_for_press(self.tick)
+                self.wfile.write(b"go")
+            elif url.path == "/talk":
+                words = parse_qs(url.query).get("text", [""])[0].strip()
+                self.start("text/plain; charset=utf-8")
+                self.wfile.write(spoken(app.engine.talk(words or app.engine.next_question())).encode())
+            else:
+                self.send_error(404)
+
+        def log_message(self, *args):
+            pass
+    return Phone
+
+
 class Web(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -1980,9 +2067,9 @@ def open_dashboard(url):
         return False
 
 
-def alive():
+def alive(port):
     try:
-        s = socket.create_connection(("127.0.0.1", WEB_PORT), timeout=2)
+        s = socket.create_connection(("127.0.0.1", port), timeout=2)
         s.sendall(b"GET /ping HTTP/1.0\r\n\r\n")
         ok = bool(s.recv(20))
         s.close()
@@ -2010,7 +2097,13 @@ def main():
     shown = open_dashboard(url)
     print("Press return here to show the dashboard again." if shown else "Open %s to see the dashboard." % url)
     print("To stop, press Control-C here or swipe a-Shell closed.")
-    threading.Thread(target=watch, args=(web, app), daemon=True).start()
+    threading.Thread(target=watch, args=(web, ("127.0.0.1", WEB_PORT), make_handler(app)), daemon=True).start()
+    try:
+        phone = Web(("", PHONE_PORT), make_phone_handler(app))
+        threading.Thread(target=phone.serve_forever, daemon=True).start()
+        threading.Thread(target=watch, args=(phone, ("", PHONE_PORT), make_phone_handler(app)), daemon=True).start()
+    except OSError as error:
+        print("Phone radio is off:", error)
     try:
         while True:
             try:
@@ -2022,16 +2115,16 @@ def main():
         print("Stopped.")
 
 
-def watch(web, app):
-    """iPadOS can close the page's connection while the iPad sleeps. Open a new one if so."""
+def watch(web, where, handler):
+    """iPadOS can close a server while the iPad sleeps. Open a new one if so."""
     failures = 0
     while True:
         time.sleep(3)
-        failures = 0 if alive() else failures + 1
+        failures = 0 if alive(where[1]) else failures + 1
         if failures >= 2:
             try:
                 web.server_close()
-                web = Web(("127.0.0.1", WEB_PORT), make_handler(app))
+                web = Web(where, handler)
                 threading.Thread(target=web.serve_forever, daemon=True).start()
                 failures = 0
             except OSError:

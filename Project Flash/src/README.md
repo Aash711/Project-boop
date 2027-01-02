@@ -42,7 +42,7 @@ If the pictures need to change, install [Playwright](https://playwright.dev/pyth
 - **Python 3.9 syntax.** The build checks this.
 - **One bad packet must never stop a race.** Ignore it, count it and carry on.
 - **Urgent calls interrupt. Everything else waits for a straight.**
-- **Serve to the iPad only.** The web server listens on `127.0.0.1`.
+- **Serve the dashboard to the iPad only.** It listens on `127.0.0.1`. The phone server on port 8081 may wait and answer questions, and nothing else.
 - **Player names are untrusted text.** Online players choose their own, so always use `esc()` before showing one.
 - **Never commit `pitwall_data`.** It holds somebody's laps.
 

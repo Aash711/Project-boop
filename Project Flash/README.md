@@ -72,7 +72,7 @@ Tap **Start the radio**, then **Setup > Start demo race** to see it work without
 
 ## Private by design
 
-- The page is served to the iPad only. Other devices can't open it.
+- The dashboard is served to the iPad only. Other devices on your Wi-Fi can reach just one small part, on port 8081: it waits for the wheel button and answers questions, so a phone can be the microphone.
 - The app doesn't send your laps or questions anywhere. Siri follows Apple's own privacy rules.
 - Your laps are saved in `pitwall_data` beside the app, and Git ignores that folder.
 
