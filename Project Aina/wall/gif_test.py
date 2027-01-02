@@ -27,12 +27,12 @@ def drawing(seed, label):
     return frames
 
 
-def pack(frames, ms):
+def pack(frames, ms, colours=255):
     """One plain GIF: the same colours and the whole picture every time, so that even a simple player can show it."""
     sheet = Image.new("RGB", (64, 64 * len(frames)))
     for n, im in enumerate(frames):
         sheet.paste(im, (0, 64 * n))
-    sheet = sheet.quantize(255, dither=Image.Dither.NONE)
+    sheet = sheet.quantize(colours, dither=Image.Dither.NONE)
     flat = [sheet.crop((0, 64 * n, 64, 64 * n + 64)) for n in range(len(frames))]
     for n, im in enumerate(flat):  # two corners that always change keep Pillow from storing only a part of the picture
         for at in ((0, 0), (63, 63)):
@@ -103,12 +103,22 @@ class Test:
             time.sleep(5)
             self.pixoo.command(Command="Channel/GetIndex")
 
-    def attempt(self, n, how, before):
-        """One way to play the GIF. Returns what the person saw: 1 smooth, 2 choppy, 3 nothing."""
+    def usual(self, label):
+        """Three pictures sent the way the wall does it. True if they come up: otherwise the other tests mean nothing."""
+        print(f"\nChecking with pictures sent the usual way, labelled {label}...")
+        frames = self.pixoo.dim(drawing(40, label), "test")
+        self.pixoo.upload([frames[i] for i in (0, 10, 20)], 500)
+        self.watch(REST)
+        saw = ask(f"  Do you see a {label} in the middle?  1 = yes   2 = no : ", "12")
+        self.note(f"Usual way {label}: " + {"1": "shown", "2": "NOT SHOWN"}[saw])
+        return saw == "1"
+
+    def attempt(self, n, how, before, count, colours):
+        """One way to play a GIF. Returns what the person saw: 1 smooth, 2 choppy, 3 nothing."""
         print(f"\nTest {n}: {how}. Drawing and packing...")
-        frames = self.pixoo.dim(drawing(40 + n, str(n)), "test")  # no brighter than the wall ever is
-        gif = pack(frames, B.STEP_MS)
-        before(frames)
+        frames = self.pixoo.dim(drawing(40 + n, str(n)), "test")[::30 // count]  # no brighter than the wall ever is
+        gif = pack(frames, B.STEP_MS * 30 // count, colours)
+        before()
         took = self.play(gif)
         self.note(f"Test {n}: {len(frames)} pictures, {len(gif) // 1024} KB, " + (f"fetched in {took:.1f}s" if took is not None else "never fetched"))
         print(f"  Look at the Pixoo for {LOOK} seconds. A big {n} should be in the middle of a moving pattern.")
@@ -130,15 +140,18 @@ class Test:
     def run(self):
         self.pixoo.command(Command="Channel/OnOffScreen", OnOff=1)
         time.sleep(3)
-        ways = (("only the link", lambda frames: None),
-                ("the custom channel first", lambda frames: self.pixoo.command(Command="Channel/SetIndex", SelectIndex=3)),
-                ("a short loop the usual way first", lambda frames: self.pixoo.upload([frames[i].point(lambda v: v // 3) for i in (0, 10, 20)], 500)))
-        for n, (how, before) in enumerate(ways, 1):
-            if self.attempt(n, how, before) in "12":
+        if not self.usual("X"):
+            return self.note("Even the usual way does not show, so the Pixoo itself is stuck. Nothing else was tried.")
+        nothing = lambda: None
+        ways = (("a big GIF", nothing, 30, 255), ("a tiny GIF", nothing, 6, 15),
+                ("a tiny GIF on the custom channel", lambda: self.pixoo.command(Command="Channel/SetIndex", SelectIndex=3), 6, 15))
+        for n, way in enumerate(ways, 1):
+            if self.attempt(n, *way) in "12":
                 return self.swaps()
             print("  Resting...")
             time.sleep(REST)
-        self.note("No way worked, so the wall stays as it is.")
+        self.usual("Z")
+        self.note("No GIF came up, so the wall stays as it is.")
 
 
 def ask(question, allowed):
