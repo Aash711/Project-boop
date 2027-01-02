@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -159,6 +160,24 @@ class Safety(unittest.TestCase):
         out.close()
         self.assertEqual(app.real.total, sent)
         self.assertEqual(app.real.sizes, {})
+
+    def test_siri_waits_for_the_answer(self):
+        app = P.App(tempfile.mkdtemp())
+        web = P.Web(("127.0.0.1", 0), P.make_handler(app))
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d/talk?text=" % web.server_port
+        start = time.time()
+        text = urllib.request.urlopen(base + "radio%20check").read().decode()
+        took = time.time() - start
+        self.assertEqual(text, "Loud and clear.")
+        self.assertGreater(took, 2)                     # long enough to say it
+        last = app.engine.view()["messages"][-1]
+        self.assertTrue(last["say"] and last["radio"])  # the page speaks it
+        start = time.time()
+        self.assertEqual(urllib.request.urlopen(base).read(), b"")
+        self.assertLess(time.time() - start, 1)         # silence: listen again at once
+        web.shutdown()
+        web.server_close()
 
     def test_built_file_is_up_to_date(self):
         self.assertEqual((ROOT / "pitwall.py").read_text(), build.build(), "run: python3 build.py")

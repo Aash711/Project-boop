@@ -98,9 +98,15 @@ a-Shell isn't allowed to use the microphone, so Siri does the listening. Build t
    ```
    http://127.0.0.1:8080/talk?text=
    ```
-5. Add **Show Result** (some versions call it **Show Content**). It should use the contents of the URL. When you start the shortcut with Siri, Siri should read it out. From the play button it only shows on screen.
+5. Add **Run Shortcut** and choose **Race Engineer** itself. This makes it listen again after every answer.
 
-Say "Hey Siri, **run** Race Engineer", wait for the microphone, then ask. The name matters: "Race radio" started Apple Music, and "Pit Wall" was heard as "Pitbull". Keep Pit Wall on the screen. [What you can say](docs/ENGINEER.md)
+Open Pit Wall and tap **Start the radio**. Say "Hey Siri, **run** Race Engineer", wait for the microphone, then ask. Pit Wall speaks the answer, and the microphone opens again when it has finished. Tap the microphone away to end the conversation.
+
+- **Want one question at a time?** Leave out step 5.
+- **The name matters.** "Race radio" started Apple Music, and "Pit Wall" was heard as "Pitbull".
+- **Background sound counts as talking.** Keep the game's volume down, or use headphones with a microphone. If you say nothing for a while, the shortcut may stop by itself.
+
+[What you can say](docs/ENGINEER.md)
 
 ## 7. Use your wheel or controller
 
@@ -135,7 +141,7 @@ Your laps and settings are in the `pitwall_data` folder beside the app, and upda
 | **Command not found** | Type one line at a time. a-Shell may not understand `;` between commands. |
 | **Siri plays music or searches the web** | Name the shortcut **Race Engineer** and say "run" before it. |
 | **"Couldn't convert from Rich Text to URL"** | The address field holds only a variable. Delete that step and add it again, with the address typed as plain text before the variable. |
-| **"Session activation failed"** | The **Speak Text** step couldn't use the speaker. Replace it with **Show Result**. |
+| **"Session activation failed"** | The **Speak Text** step couldn't use the speaker. Delete it. Pit Wall speaks the answer itself since version 1.2. |
 | **No voice** | Tap **Start the radio**, check the volume, then try **Radio check** in Setup. |
 | **"Some packets look different"** | The game's data may have changed in an update. Tap **Show report** in Setup and keep the text. It shows which packets to look at. |
 
@@ -149,7 +155,7 @@ Your laps and settings are in the `pitwall_data` folder beside the app, and upda
 | Corner analysis, answers and wheel buttons | Tested with simulated races only |
 | Opening full screen inside a-Shell | Works on an iPad (A16), with a-Shell's own bar along the top |
 | Natural voices | Tested against a stand-in for Apple's speech engine only |
-| The Siri shortcut | Questions reach Pit Wall on an iPad. Hearing the answer through Siri isn't confirmed yet. |
+| The Siri shortcut | Questions reach Pit Wall on an iPad. Spoken answers and listening again aren't confirmed yet. |
 | Xbox and PC | Should work the same way. Not tried. |
 
 When something here is confirmed, or turns out to be broken, update this table.

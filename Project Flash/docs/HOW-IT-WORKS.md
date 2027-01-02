@@ -90,6 +90,10 @@ It averages each corner over your last four clean laps against your quickest run
 - In online races, other players may hide their data, and then they can't be used for comparison.
 - Advice comes from fixed rules, not from artificial intelligence. The same lap always gets the same diagnosis.
 
+## Talking through Siri
+
+The shortcut turns your words into text and sends them to `/talk`. Pit Wall speaks the answer and holds its reply back until it should have finished. Only then does the shortcut start listening again, so Siri doesn't hear the engineer and answer it.
+
 ## The voice
 
 Pages on an iPad can use only its built-in voices, and some of those sound very robotic. Pit Wall skips those. With **Find natural voices**, Python talks to Apple's speech engine directly and can use downloaded ones.

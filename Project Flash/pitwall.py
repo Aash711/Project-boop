@@ -21,7 +21,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.1"
+VERSION = "1.2"
 UDP_PORT = 20777
 WEB_PORT = 8080
 STEP = 5                       # metres between points on a stored lap
@@ -99,6 +99,11 @@ def spoken(text):
     text = re.sub(r"(\d) m\b", r"\1 metres", text)
     text = re.sub(r"\b1 metres\b", "1 metre", text)
     return re.sub(r"\bP(\d)", r"P \1", text)
+
+
+def talk_seconds(text):
+    """Roughly how long it takes to say something, with a moment to spare."""
+    return min(40, 1.5 + len(text) / 14.0)
 
 
 def you(title):
@@ -491,7 +496,7 @@ class Engine:
 
     # ------------------------------------------------------------ talking
 
-    def tell(self, text, say=None, kind="info", urgent=False, key=None, wait=0, force=False, heard=""):
+    def tell(self, text, say=None, kind="info", urgent=False, key=None, wait=0, force=False, heard="", radio=False):
         """Queue one radio call. key and wait stop the same subject coming up too often."""
         now = self.now()
         if key and not force:
@@ -500,7 +505,7 @@ class Engine:
             self.cool[key] = now
         if self.level == "quiet" and not urgent and not force:
             return
-        self.queue.append({"text": text, "say": spoken(text if say is None else say), "heard": heard, "kind": kind, "urgent": urgent or force, "born": now})
+        self.queue.append({"text": text, "say": spoken(text if say is None else say), "heard": heard, "radio": radio, "kind": kind, "urgent": urgent or force, "born": now})
         if force or urgent:
             self.flush()
 
@@ -513,7 +518,7 @@ class Engine:
             quiet = now - self.cool.get("_spoke", -99) > 3.5
             if m["urgent"] or (straight and quiet) or (age > 10 and quiet):
                 self.msgId += 1
-                self.messages.append({"id": self.msgId, "text": m["text"], "say": m["say"], "heard": m["heard"], "kind": m["kind"],
+                self.messages.append({"id": self.msgId, "text": m["text"], "say": m["say"], "heard": m["heard"], "radio": m["radio"], "kind": m["kind"],
                                       "urgent": m["urgent"], "lap": car["lap"], "at": now})
                 self.cool["_spoke"] = now
             elif age < 30:
@@ -951,13 +956,13 @@ class Engine:
 
     # ------------------------------------------------------------ questions
 
-    def talk(self, words, aloud=True):
-        """Answer a question in plain words. Returns the reply; aloud=False when Siri will speak it."""
+    def talk(self, words, radio=False):
+        """Answer a question in plain words and return the reply. radio=True means it came through Siri."""
         with self.lock:
             heard = " ".join(words.split())[:160]
             text = self.answer(heard)
             self.lastSaid = text
-            self.tell(text, None if aloud else "", kind="answer", force=True, heard=heard)
+            self.tell(text, kind="answer", force=True, heard=heard, radio=radio)
             return text
 
     def corner_rows(self):
@@ -1768,7 +1773,7 @@ nav{display:flex;background:var(--p);border-radius:4px 18px 4px 4px;overflow:hid
 
 <div id="setup" hidden><section class="p"><h2>In the game: Telemetry Settings</h2><div class="set" style="margin-top:12px"><div class="dim">UDP IP Address<b id="ip" style="color:#fff">&#8211;</b></div><div class="dim">UDP Port<b style="color:#fff" id="port"></b></div><div class="dim">UDP Telemetry<b style="color:#fff">On</b></div><div class="dim">Broadcast Mode<b style="color:#fff">Off</b></div><div class="dim">UDP Format<b style="color:#fff">2026</b></div><div class="dim">Send Rate<b style="color:#fff">60 Hz</b></div></div><p class="dim" style="margin-top:12px">60 Hz gives the sharpest braking points. If the picture stutters, use 30 Hz.</p></section>
 <section class="p"><h2>Your engineer</h2><div class="tools" style="margin-top:12px"><div class="seg" id="levels" role="group" aria-label="How much the engineer talks"></div><div class="seg" id="modes" role="group" aria-label="Compare with"></div></div><p class="dim" id="lh" style="margin-top:10px"></p><div class="tools" style="margin-top:12px"><button id="mute" aria-pressed="false">Mute voice</button><button id="test">Radio check</button><button id="nat" class="y">Find natural voices</button><span class="dim" id="vs"></span></div><p class="dim" id="vn" style="margin-top:10px"></p><div class="chips" id="vl" style="margin-top:8px"></div><p class="dim" style="margin-top:8px">For the most human voice, first download one marked Premium or Enhanced in the iPad's Settings, Accessibility, Read &amp; Speak (or Spoken Content), Voices, English. Then tap Find natural voices.</p></section>
-<section class="p"><h2>Talk to your engineer, hands free</h2><div class="two" style="margin-top:10px"><div><h3>With Siri</h3><ol><li>Open the <b>Shortcuts</b> app, tap <b>+</b> and name it <b>Race Engineer</b>.</li><li>Add <b>Dictate Text</b>.</li><li>Add <b>URL Encode</b>. It should use the dictated text.</li><li>Add <b>Get Contents of URL</b>. Clear the field, type this address as plain text, then add the <b>URL Encoded Text</b> variable right after the = sign:<br><b class="grn" style="-webkit-user-select:text;user-select:text">http://127.0.0.1:8080/talk?text=</b></li><li>Add <b>Show Result</b> (or <b>Show Content</b>). It should use the contents of the URL. Siri reads it out.</li></ol><p class="dim" style="margin-top:8px">Then say "Hey Siri, run Race Engineer", wait for the microphone, and ask away. Keep Pit Wall on the screen.</p></div><div><h3>With your wheel or controller</h3><p style="margin:8px 0">In the game's control settings, give a spare button to each UDP Action you want:</p><div class="bars" id="btns" style="grid-template-columns:auto minmax(0,1fr)"></div></div></div></section>
+<section class="p"><h2>Talk to your engineer, hands free</h2><div class="two" style="margin-top:10px"><div><h3>With Siri</h3><ol><li>Open the <b>Shortcuts</b> app, tap <b>+</b> and name it <b>Race Engineer</b>.</li><li>Add <b>Dictate Text</b>.</li><li>Add <b>URL Encode</b>. It should use the dictated text.</li><li>Add <b>Get Contents of URL</b>. Clear the field, type this address as plain text, then add the <b>URL Encoded Text</b> variable right after the = sign:<br><b class="grn" style="-webkit-user-select:text;user-select:text">http://127.0.0.1:8080/talk?text=</b></li><li>Add <b>Run Shortcut</b> and choose <b>Race Engineer</b>, so it listens again after each answer.</li></ol><p class="dim" style="margin-top:8px">Then say "Hey Siri, run Race Engineer", wait for the microphone, and ask away. Your engineer answers, then listens again until you tap the microphone away. Keep Pit Wall on the screen with the radio started.</p></div><div><h3>With your wheel or controller</h3><p style="margin:8px 0">In the game's control settings, give a spare button to each UDP Action you want:</p><div class="bars" id="btns" style="grid-template-columns:auto minmax(0,1fr)"></div></div></div></section>
 <section class="p"><h2>Demo and help</h2><div class="tools" style="margin-top:12px"><button class="y" id="demo">Start demo race</button><button id="rep">Show report</button></div><p class="dim" style="margin-top:10px">The demo is a made-up race with made-up mistakes. Your own laps are kept separately and are not touched.</p><textarea id="rt" readonly hidden aria-label="Report"></textarea></section></div></div>
 
 <div id="start"><svg aria-hidden="true" viewBox="0 0 1180 760" preserveAspectRatio="none"><path d="M720 0H1180V760H400Z" fill="#a8040b"/><path d="M700 0h26L406 760h-26Z" fill="#ffe100"/></svg><h1>Pit Wall</h1><p>Your race engineer is ready. Tap once to turn on the radio.</p><button class="y" id="go">Start the radio</button></div>
@@ -1783,8 +1788,8 @@ const likes=['premium','enhanced','siri','jamie','daniel','arthur','oliver','ser
 const webVoices=()=>!sy?[]:sy.getVoices().filter(v=>/^en/i.test(v.lang)&&!ROBOT.test(v.name)).sort((a,b)=>rank(a)-rank(b));
 const choose=()=>{const v=webVoices(),want=S&&S.voice||'';voice=v.find(x=>'web:'+x.voiceURI===want)||v[0]||(sy?sy.getVoices().find(x=>/^en/i.test(x.lang)):null)||null};
 if(sy){choose();sy.onvoiceschanged=choose}
-let ac=null;const click=()=>{if(!ac)return;try{const n=ac.sampleRate*.07|0,b=ac.createBuffer(1,n,ac.sampleRate),d=b.getChannelData(0);for(let i=0;i<n;i++)d[i]=(Math.random()*2-1)*.14*(1-i/n);const s=ac.createBufferSource(),f=ac.createBiquadFilter();f.type='bandpass';f.frequency.value=1700;s.buffer=b;s.connect(f);f.connect(ac.destination);s.start()}catch(e){}};
-const webSpeak=(t,urgent)=>{if(!sy)return;if(urgent)sy.cancel();else if(sy.pending||sy.speaking)return;const u=new SpeechSynthesisUtterance(t);if(voice){u.voice=voice;u.lang=voice.lang}else u.lang='en-GB';u.rate=1.02;u.onstart=()=>{$('radio').classList.add('talk');put('vs','Voice is working')};u.onend=u.onerror=e=>{$('radio').classList.remove('talk');if(e.type==='error'&&!/interrupted|canceled/.test(e.error||''))put('vs','Voice is not available here. Messages show on screen.')};talking=u;sy.speak(u)};
+let ac=null;const click=()=>{if(!ac)return;try{ac.resume();clearTimeout(click.t);click.t=setTimeout(()=>ac.suspend(),600);const n=ac.sampleRate*.07|0,b=ac.createBuffer(1,n,ac.sampleRate),d=b.getChannelData(0);for(let i=0;i<n;i++)d[i]=(Math.random()*2-1)*.14*(1-i/n);const s=ac.createBufferSource(),f=ac.createBiquadFilter();f.type='bandpass';f.frequency.value=1700;s.buffer=b;s.connect(f);f.connect(ac.destination);s.start()}catch(e){}};
+const webSpeak=(t,urgent)=>{if(!sy)return;if(sy.paused)sy.resume();if(urgent)sy.cancel();else if(sy.pending||sy.speaking)return;const u=new SpeechSynthesisUtterance(t);if(voice){u.voice=voice;u.lang=voice.lang}else u.lang='en-GB';u.rate=1.02;u.onstart=()=>{$('radio').classList.add('talk');put('vs','Voice is working')};u.onend=u.onerror=e=>{$('radio').classList.remove('talk');if(e.type==='error'&&!/interrupted|canceled/.test(e.error||''))put('vs','Voice is not available here. Messages show on screen.')};talking=u;sy.speak(u)};
 const speak=(t,urgent)=>{if(!t||!armed||muted)return;click();if(S&&S.voice.startsWith('apple:')){$('radio').classList.add('talk');setTimeout(()=>$('radio').classList.remove('talk'),900+t.length*62);fetch('/say?urgent='+(urgent?1:0)+'&text='+encodeURIComponent(t),{method:'POST'}).then(r=>r.text()).then(x=>{if(x!=='ok')webSpeak(t,urgent)}).catch(()=>{})}else webSpeak(t,urgent)};
 $('go').onclick=()=>{armed=true;$('start').hidden=true;try{ac=new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch(e){}if(sy&&S&&S.voice.startsWith('apple:')){const u=new SpeechSynthesisUtterance(' ');u.volume=0;sy.speak(u)}speak('Radio check. Loud and clear. Forza!',true);if(!sy)put('vs','Voice is not available here. Messages show on screen.');try{navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{})}catch(e){}};
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&armed)try{navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{})}catch(e){}});
@@ -1814,7 +1819,7 @@ function draw(d){const c=d.car,ov=S&&S.voice;S=d;if(ov!==d.voice)choose();
  if(d.live){if(c.safety===1||c.safety===2){cls='orange';t=c.safety===1?'Safety car':'Virtual safety car';s='No overtaking'}else if(c.flag===3){cls='yellow';t='Yellow flag';s='Slow down, no overtaking'}else if(c.flag===2){cls='blue';t='Blue flag';s='Let the faster car through'}else if(c.pit){cls='purple';t='In the pits';s=''}else if(!d.sizes&&!d.netError)s=(c.weather>=3?'Wet':'Dry')+', '+c.airTemp+'\u00b0C air, '+c.trackTemp+'\u00b0C track'}
  $('bar').className=cls;put('st',t);put('sd',s);
  const m=d.messages[d.messages.length-1];
- if(m){if(lastMsg===null)lastMsg=m.age<4?m.id-1:m.id;put('msg',m.text);put('who',m.heard?'You: '+m.heard:'Your engineer');for(const x of d.messages)if(x.id>lastMsg){lastMsg=x.id;if(x.age<8)speak(x.say,x.urgent)}}
+ if(m){if(lastMsg===null)lastMsg=m.age<4?m.id-1:m.id;put('msg',m.text);put('who',m.heard?'You: '+m.heard:'Your engineer');for(const x of d.messages)if(x.id>lastMsg){lastMsg=x.id;if(x.age<8){if(x.radio)setTimeout(()=>speak(x.say,true),450);else speak(x.say,x.urgent)}}}
  if(d.rev!==rev){rev=d.rev;if(view==='debrief')load()}
  if(view==='setup'){const ap=d.voice.startsWith('apple:');put('vn',d.voiceNote||(ap?'Using the iPad\'s own voice. Tap another to hear it.':'Using the page\'s voice. Tap another to hear it.'));html('vl',(ap?d.voices.slice(0,14).map(v=>['apple:'+v[0],v[1].replace(/ ?\((premium|enhanced)\)/i,''),v[2]+', '+(v[3]===3?'Premium':v[3]===2?'Enhanced':'basic')]):webVoices().slice(0,10).map(v=>['web:'+v.voiceURI,v.name,v.lang])).map(([i,n,l])=>`<button data-v="${esc(i)}" aria-pressed="${ap?i===d.voice:!!voice&&i==='web:'+voice.voiceURI}">${esc(n)}<small>${esc(l)}</small></button>`).join(''));html('btns',d.buttons.map((b,i)=>`<b>UDP Action ${i+1}</b><span>${b}</span>`).join(''));put('ip',d.ip||'Join Wi-Fi');put('port',d.port);put('demo',d.demo?'Stop demo race':'Start demo race');
   html('levels',Object.keys(LV).map(k=>`<button data-l="${k}" aria-pressed="${d.level===k}">${LV[k][0]}</button>`).join(''));put('lh',LV[d.level][1]);html('modes',[['best','Chase my best'],['rival','Chase the fastest rival']].map(([k,n])=>`<button data-l="${k}" aria-pressed="${d.ref===k}">${n}</button>`).join(''))}
@@ -1896,9 +1901,12 @@ def make_handler(app):
                 self.reply("ok")
             elif url.path == "/report":
                 self.reply(app.engine.report() + ("\nNetwork: " + app.netError if app.netError else ""))
-            elif url.path == "/talk":                   # used by the Siri shortcut, which reads the reply aloud
+            elif url.path == "/talk":                   # used by the Siri shortcut
                 words = q.get("text", "").strip()
-                self.reply(spoken(app.engine.talk(words, aloud=False)) if words else "I didn't hear anything.")
+                text = spoken(app.engine.talk(words, radio=True)) if words else ""
+                if text:                                # the page is speaking: don't let Siri listen to it
+                    time.sleep(talk_seconds(text))
+                self.reply(text)
             elif url.path == "/debrief":
                 self.reply(json.dumps(app.engine.debrief(q.get("lap"), q.get("ref"))), "application/json")
             elif url.path == "/events":

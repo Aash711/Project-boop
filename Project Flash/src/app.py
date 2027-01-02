@@ -21,7 +21,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.1"
+VERSION = "1.2"
 UDP_PORT = 20777
 WEB_PORT = 8080
 STEP = 5                       # metres between points on a stored lap
@@ -99,6 +99,11 @@ def spoken(text):
     text = re.sub(r"(\d) m\b", r"\1 metres", text)
     text = re.sub(r"\b1 metres\b", "1 metre", text)
     return re.sub(r"\bP(\d)", r"P \1", text)
+
+
+def talk_seconds(text):
+    """Roughly how long it takes to say something, with a moment to spare."""
+    return min(40, 1.5 + len(text) / 14.0)
 
 
 def you(title):
@@ -491,7 +496,7 @@ class Engine:
 
     # ------------------------------------------------------------ talking
 
-    def tell(self, text, say=None, kind="info", urgent=False, key=None, wait=0, force=False, heard=""):
+    def tell(self, text, say=None, kind="info", urgent=False, key=None, wait=0, force=False, heard="", radio=False):
         """Queue one radio call. key and wait stop the same subject coming up too often."""
         now = self.now()
         if key and not force:
@@ -500,7 +505,7 @@ class Engine:
             self.cool[key] = now
         if self.level == "quiet" and not urgent and not force:
             return
-        self.queue.append({"text": text, "say": spoken(text if say is None else say), "heard": heard, "kind": kind, "urgent": urgent or force, "born": now})
+        self.queue.append({"text": text, "say": spoken(text if say is None else say), "heard": heard, "radio": radio, "kind": kind, "urgent": urgent or force, "born": now})
         if force or urgent:
             self.flush()
 
@@ -513,7 +518,7 @@ class Engine:
             quiet = now - self.cool.get("_spoke", -99) > 3.5
             if m["urgent"] or (straight and quiet) or (age > 10 and quiet):
                 self.msgId += 1
-                self.messages.append({"id": self.msgId, "text": m["text"], "say": m["say"], "heard": m["heard"], "kind": m["kind"],
+                self.messages.append({"id": self.msgId, "text": m["text"], "say": m["say"], "heard": m["heard"], "radio": m["radio"], "kind": m["kind"],
                                       "urgent": m["urgent"], "lap": car["lap"], "at": now})
                 self.cool["_spoke"] = now
             elif age < 30:
@@ -951,13 +956,13 @@ class Engine:
 
     # ------------------------------------------------------------ questions
 
-    def talk(self, words, aloud=True):
-        """Answer a question in plain words. Returns the reply; aloud=False when Siri will speak it."""
+    def talk(self, words, radio=False):
+        """Answer a question in plain words and return the reply. radio=True means it came through Siri."""
         with self.lock:
             heard = " ".join(words.split())[:160]
             text = self.answer(heard)
             self.lastSaid = text
-            self.tell(text, None if aloud else "", kind="answer", force=True, heard=heard)
+            self.tell(text, kind="answer", force=True, heard=heard, radio=radio)
             return text
 
     def corner_rows(self):
@@ -1714,9 +1719,12 @@ def make_handler(app):
                 self.reply("ok")
             elif url.path == "/report":
                 self.reply(app.engine.report() + ("\nNetwork: " + app.netError if app.netError else ""))
-            elif url.path == "/talk":                   # used by the Siri shortcut, which reads the reply aloud
+            elif url.path == "/talk":                   # used by the Siri shortcut
                 words = q.get("text", "").strip()
-                self.reply(spoken(app.engine.talk(words, aloud=False)) if words else "I didn't hear anything.")
+                text = spoken(app.engine.talk(words, radio=True)) if words else ""
+                if text:                                # the page is speaking: don't let Siri listen to it
+                    time.sleep(talk_seconds(text))
+                self.reply(text)
             elif url.path == "/debrief":
                 self.reply(json.dumps(app.engine.debrief(q.get("lap"), q.get("ref"))), "application/json")
             elif url.path == "/events":
