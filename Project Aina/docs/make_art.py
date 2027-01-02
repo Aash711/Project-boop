@@ -36,11 +36,11 @@ def pictures():
         "package": (s["package"], .5), "memory": (s["memory"], .2), "match": (s["match"], .3), "cricket": (s["cricket"], .5), "f1": (s["race"], .5),
         "tennis": (s["tennis-score"], .3), "trains": (s["trains"], .3), "house": (s["house"], .5), "sky": (s["sky"], .5), "flight": (s["flight"], .5),
         "fun": (s["dog-fetch"], .5), "cities": (s["cities"], .5), "game": (s["game"], .5), "message": (s["message"], .5), "trippy": (s["trippy"], .5),
-        "facts": (s["worst-goose"], 0), "photos": (lambda: B.scene_picture(M.holiday()), 0), "guests": (s["drawing"], .5), "clock": (lambda: B.scene_clock(False), .5),
+        "facts": (s["worst-goose"], 0), "gifs": (s["cactus"], .5), "photos": (lambda: B.scene_picture(M.holiday()), 0), "guests": (s["drawing"], .5), "clock": (lambda: B.scene_clock(False), .5),
         "scan": (lambda: B.scene_scan("http://192.168.1.50:8080/g"), 0), "morning": (s["sunrise"], .6), "note": (lambda: B.scene_note("Dinner is on me", "Leo"), .7),
         "recap": (s["new-year"], .4),
         # and the tools
-        "vote": (s["poll"], .5), "wheel": (s["wheel"], .9), "door": (s["emoji"], .5), "leave": (s["leave"], .3), "focus": (s["focus"], .5), "finds": (s["cactus"], .5),
+        "vote": (s["poll"], .5), "wheel": (s["wheel"], .9), "door": (s["emoji"], .5), "leave": (s["leave"], .3), "focus": (s["focus"], .5), "finds": (s["toaster"], .5),
         "times": (s["goodnight"], .5), "people": (s["house-party"], .5), "follow": (s["goal"], .5), "about": (s["fact"], .5),
         "google": (lambda: icon((93, 214, 240), SPEAKER, {"w": white, "b": (66, 133, 244), "r": (234, 67, 53), "y": (251, 188, 5), "g": (52, 168, 83), "k": B.PLUM}), 0),
         "backup": (lambda: icon((255, 130, 190), BOX, {"s": B.SUN, "w": white, "k": B.PLUM}), 0),

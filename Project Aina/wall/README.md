@@ -30,14 +30,14 @@ The host page has five tabs. The player at the top always shows what's on the wa
 | **Wall** | Your shortcuts and every scene. **Show one now** puts a scene up. **Edit the mix** picks which ones take turns. |
 | **Party** | QR codes, votes, the wheel, messages, love notes and guests |
 | **Plans** | Leaving, focus, countdowns, trash, packages, trains and flights |
-| **Photos** | Your pictures and the daily GIF finds. Tap a picture to show, name or remove it. |
+| **Photos** | Your pictures and the GIF collection. Tap a picture to show, name or remove it. |
 | **Setup** | Bedtime, people, Google Home, teams, backup and Pixoo health |
 
 Tap a tile to open it. **Pin** adds it to the shortcuts on your phone.
 
 | ![Host page, plans](../docs/images/page-plans.png) | ![Host page, photos](../docs/images/page-photos.png) | ![Host page, setup](../docs/images/page-setup.png) | ![The guests' mini game](../docs/images/page-guest-game.png) |
 |:---:|:---:|:---:|:---:|
-| Plans: leaving, focus, packages | Photos and daily GIFs | Setup: people, times, backup | Guests: beat the high score |
+| Plans: leaving, focus, packages | Photos and the GIF collection | Setup: people, times, backup | Guests: beat the high score |
 
 ## Add your names, birthdays and anniversaries
 
@@ -73,12 +73,6 @@ def fun_sunrise(w):
 ```
 
 Then add it to the `FUN` list with a number for how often it should come up, such as `fun_sunrise: lambda w: 1,`.
-
-**Or add one piece to the scene maker.** It mixes heroes, acts and places into new scenes. Add a line to `HEROES`, `ACTS` or `PLACES` in `board.py`, and your piece shows up in combination with all the others. This one is a red panda:
-
-```python
-"RED PANDA": ((200, 90, 50), (255, 240, 226), "round", (70, 40, 50), ""),
-```
 
 ## Tests
 

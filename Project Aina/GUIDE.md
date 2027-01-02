@@ -132,7 +132,7 @@ Setup asks for these. All are optional:
 | It asks for | You get | Where to get it |
 |---|---|---|
 | Spotify Client ID | Album art | [developer.spotify.com](https://developer.spotify.com/dashboard). Set the redirect address to `http://127.0.0.1:8080/callback`. |
-| GIPHY key | New GIFs each day, which you approve | [developers.giphy.com](https://developers.giphy.com/) |
+| GIPHY key | A collection of 150 GIFs that fills itself, with 20 new ones each night | [developers.giphy.com](https://developers.giphy.com/) |
 | 511 key | Caltrain times | [511.org](https://511.org/open-data/token) |
 | Wi-Fi name and password | A QR code that joins your Wi-Fi | Your router. A guest network is safer, if its guests can still open the Pi's page. |
 | Latitude and longitude | Local weather and planes overhead | Any map app |

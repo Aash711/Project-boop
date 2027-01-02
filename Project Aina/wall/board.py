@@ -27,10 +27,9 @@ WHERE TO FIND THINGS (search for the line of dashes)
   the board                                         class Board: what is up, and why
   commands                                          setup, service and run
 
-THE SCENE MAKER invents scenes out of HEROES, ACTS and PLACES. Add one entry to any of them, and it mixes with all the rest.
 TO ADD A SCENE: write fun_something(w), where w is the weather, and add it to FUN with how well it suits the moment.
 """
-import base64, calendar, copy, csv, datetime, functools, getpass, gzip, hashlib, hmac, io, ipaddress, itertools, json, math, os, random, re, secrets, shutil, signal, socket, sys, tempfile, threading, time, types, unicodedata, zipfile, zoneinfo
+import base64, calendar, copy, csv, datetime, functools, getpass, gzip, hashlib, hmac, io, ipaddress, itertools, json, math, os, random, re, secrets, shutil, signal, socket, sys, tempfile, threading, time, unicodedata, zipfile, zoneinfo
 import http.client, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageStat
@@ -38,7 +37,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageSt
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "config.json")
 MEDIA = os.path.join(HERE, "photos")
-FINDS = os.path.join(HERE, "finds")  # waiting for the host to pick
+FINDS = os.path.join(HERE, "finds")  # the GIF collection, which fills itself
 ROLL = 300
 
 
@@ -69,18 +68,21 @@ OURS = read_personal(os.path.join(HERE, "personal.json"))
 PICTURES = threading.Lock()  # one at a time, to spare the Pi's memory
 PORT = 8080
 REDIRECT = "http://127.0.0.1:8080/callback"
+OLD_TOPICS = ["funny animals", "cute dog", "pixel art", "cozy", "football goal", "formula 1"]  # what every wall looked for before the collection
+TOPICS = ("pixel art", "pixel art landscape", "cozy pixel art", "retro video game", "cute dog", "funny cat", "funny animals", "formula 1", "football goal",
+          "space", "ocean", "night city", "satisfying loop", "trippy art", "delicious food")
 SETTINGS = {"mode": "auto", "flight": "", "lat": None, "lon": None,
             "client_id": "", "refresh_token": "", "pixoo": "", "animate": True, "moves": False, "clock24": False, "celsius": False,
             "message": "", "off": [], "house_facts": [], "family": [], "phones": {}, "birthdays": [], "countdowns": [], "tennis": [],
             "trash_day": None, "bins": {}, "trash_done": "", "trash_late": "", "packages": [], "leaving": [], "taken": {}, "called": {}, "voice": ["bed", "mix-fun", "mix-sports", "mix-travel", "mix-guests"], "cricket": ["India", "India Women"], "notes": [], "years": {},
             "wheels": ["Dinner: Biryani, Tacos, Pizza, Sushi, Pasta, Dosa", f"Dishes: {', '.join(OURS['names'])}", f"Movie pick: {', '.join(OURS['names'])}"],
             "wake": "07:00", "wake_weekend": "08:30", "sleep": "23:30", "routine": True, "bright": 80, "giphy_key": "",
-            "topics": ["funny animals", "cute dog", "pixel art", "cozy", "football goal", "formula 1"], "every": 15, "guests": True, "approve": True,
+            "topics": list(TOPICS), "every": 15, "guests": True, "approve": True,
             "scores": [], "pin": "",
             "wifi_name": "", "wifi_password": "", "transit_key": "", "station": OURS["station"], "trains": "both", "backed_up": "", "dark": False, "lively": False}
 CODES = {"host": "hostcode", "wifi": "wifi"}  # codes that show for a minute. The host one still asks for the PIN.
 # A few scenes that take turns under one name, so that one switch is enough for all of them.
-MIXES = {"mix-fun": ("fun", "house", "trippy", "facts", "game"), "mix-sports": ("match", "cricket", "f1", "tennis"),
+MIXES = {"mix-fun": ("fun", "gifs", "house", "trippy", "facts", "game"), "mix-sports": ("match", "cricket", "f1", "tennis"),
          "mix-travel": ("sky", "trains", "flight", "cities"), "mix-photos": ("photos", "memory", "guests"), "mix-guests": ("scan", "wifi")}
 EMPTY = {"mix-sports": "No sports right now", "mix-photos": "No photos yet"}  # what to say when there is nothing to show
 # The switches that Google Home can have, next to Party wall itself and the named photos. The host ticks the ones to keep.
@@ -3590,6 +3592,25 @@ def dog(d, x, y, i, wag=1, run=False, ball=False):
         d.rectangle((x + 10, y - 17, x + 11, y - 15 + i // 4 % 2), fill=(255, 120, 140))
 
 
+def put_on(d, hat, x, y, colour):
+    """Something for the dog to wear. (x, y) is the top of its head."""
+    dark = (36, 24, 60)
+    if hat == "shades":
+        d.rectangle((x - 8, y + 6, x + 8, y + 7), fill=dark)
+        for s in (-7, 1):
+            d.rounded_rectangle((x + s, y + 6, x + s + 6, y + 10), 1, fill=dark)
+            d.line((x + s + 1, y + 8, x + s + 2, y + 7), fill=WHITE)
+    elif hat == "flower":
+        for a in range(5):
+            px, py = x + 6 + 2.6 * math.cos(TURN * a / 5), y + 2 + 2.6 * math.sin(TURN * a / 5)
+            d.ellipse((px - 1.5, py - 1.5, px + 1.5, py + 1.5), fill=colour)
+        d.rectangle((x + 5, y + 1, x + 7, y + 3), fill=SUN)
+    elif hat == "bow":
+        d.polygon([(x, y + 1), (x - 7, y - 4), (x - 7, y + 5)], fill=colour)
+        d.polygon([(x, y + 1), (x + 7, y - 4), (x + 7, y + 5)], fill=colour)
+        d.rectangle((x - 1, y - 1, x + 1, y + 2), fill=mix(colour, PLUM, .35))
+
+
 def fun_dog(w):
     """A portrait, with the famous head tilt."""
     pick = look(w)
@@ -3630,7 +3651,7 @@ def fun_dog(w):
         h.arc((26, 31, 32, 37), 20, 150, fill=PLUM)
         h.arc((32, 31, 38, 37), 30, 160, fill=PLUM)
         h.rounded_rectangle((30, 36, 34, 41 + (i // 4) % 2), 2, fill=(255, 120, 140))
-        put_hat(h, hat, 32, 15 if hat == "shades" else 5, scarf, i)
+        put_on(h, hat, 32, 15 if hat == "shades" else 5, scarf)
         # it tilts to one side, stays there a moment, and then tries the other
         tilt = 12 * max(-1, min(1, 1.8 * math.sin(turn)))
         head = head.rotate(tilt, Image.NEAREST, center=(32, 46))
@@ -6656,1064 +6677,6 @@ class Weather:
         return w
 
 
-# ---------- the scene maker ----------
-# Invents scenes: a hero, something to do and a place, plus a hat, a friend and the weather. invent() picks the parts,
-# scene_made() draws them. To add a hero, an act or a place, add one entry to HEROES, ACTS or PLACES, and it mixes with all the rest.
-ROAD = 51  # where feet touch the ground. The caption starts just below.
-INKY = (36, 24, 60)
-
-
-# The heroes: all the same size, seen from the front, so that every hat and every act fits every one of them.
-# name: (fur, face, ears, colour inside the ears, something of its own)
-HEROES = {
-    "CAT": ((255, 160, 70), (255, 226, 190), "cat", (255, 150, 160), "stripes"), "BLACK CAT": ((70, 62, 96), (110, 100, 140), "cat", (255, 150, 170), ""),
-    "FOX": ((240, 110, 50), (255, 246, 232), "cat", (70, 40, 50), ""), "BEAR": ((160, 104, 66), (224, 180, 130), "round", (224, 180, 130), ""),
-    "PANDA": ((250, 250, 250), (250, 250, 250), "round", (50, 46, 66), "panda"), "BUNNY": ((246, 236, 246), (255, 255, 255), "long", (255, 170, 190), ""),
-    "PENGUIN": ((52, 60, 104), (255, 255, 255), "", None, "beak"), "FROG": ((110, 206, 90), (196, 240, 150), "frog", None, ""),
-    "RACCOON": ((150, 150, 172), (236, 236, 244), "cat", (70, 66, 90), "mask"), "KOALA": ((156, 166, 186), (206, 212, 226), "big", (255, 200, 210), "nose"),
-    "DOG": ((255, 252, 244), (255, 252, 244), "flop", (168, 104, 60), "patch"), "CORGI": ((236, 156, 80), (255, 250, 240), "cat", (255, 190, 180), "blaze"),
-    "PIG": ((255, 170, 190), (255, 196, 210), "cat", (236, 120, 150), "snout"), "TIGER": ((255, 150, 40), (255, 240, 220), "round", (60, 40, 50), "stripes"),
-    "MONKEY": ((140, 90, 60), (250, 208, 160), "big", (250, 208, 160), ""), "LION": ((246, 190, 90), (255, 230, 170), "mane", (190, 100, 40), ""),
-    "UNICORN": ((252, 246, 255), (255, 232, 246), "cat", (255, 170, 210), "horn"), "ROBOT": ((150, 190, 214), (40, 50, 90), "robot", (255, 92, 77), "screen"),
-    "ALIEN": ((140, 230, 120), (140, 230, 120), "alien", (255, 130, 190), "alien"), "GHOST": ((244, 246, 255), (244, 246, 255), "", None, "ghost"),
-    "DINO": ((80, 190, 130), (200, 244, 190), "spikes", (255, 200, 70), ""), "AXOLOTL": ((255, 176, 200), (255, 206, 220), "gills", (236, 84, 130), ""),
-    "DUCK": ((255, 222, 80), (255, 236, 140), "tuft", (255, 222, 80), "beak"), "COW": ((252, 250, 250), (255, 200, 210), "cat", (60, 50, 70), "cow"),
-    "AVOCADO": ((94, 150, 60), (224, 236, 140), "food", None, "stone"), "DONUT": ((222, 160, 96), (255, 130, 190), "food", None, "sprinkles"), "CACTUS": ((70, 176, 110), (70, 176, 110), "food", None, "spines"),
-}
-HATS = ("", "", "party", "beanie", "crown", "top hat", "cap", "shades", "headphones", "flower", "bow", "wizard", "cowboy", "chef", "propeller", "scarf")
-
-
-def put_hat(d, hat, x, y, colour, i=0):
-    """Something to wear. (x, y) is the top of the head."""
-    dark = mix(colour, PLUM, .35)
-    if hat == "party":
-        d.polygon([(x - 4, y + 2), (x + 4, y + 2), (x, y - 8)], fill=colour)
-        d.line((x - 2, y - 2, x + 3, y), fill=WHITE)
-        d.ellipse((x - 1, y - 10, x + 1, y - 8), fill=SUN)
-    elif hat == "beanie":
-        d.pieslice((x - 8, y - 4, x + 8, y + 10), 180, 360, fill=colour)
-        d.rectangle((x - 8, y + 2, x + 8, y + 4), fill=dark)
-        d.ellipse((x - 2, y - 7, x + 2, y - 3), fill=WHITE)
-    elif hat == "crown":
-        d.polygon([(x - 6, y + 2), (x - 6, y - 5), (x - 3, y - 1), (x, y - 6), (x + 3, y - 1), (x + 6, y - 5), (x + 6, y + 2)], fill=SUN)
-        for k in (-4, 0, 4):
-            d.point((x + k, y + 1), fill=CORAL)
-    elif hat == "top hat":
-        d.rectangle((x - 5, y - 9, x + 5, y + 1), fill=INKY)
-        d.rectangle((x - 5, y - 2, x + 5, y - 1), fill=colour)
-        d.rectangle((x - 9, y + 1, x + 9, y + 2), fill=INKY)
-    elif hat == "cap":
-        d.pieslice((x - 8, y - 4, x + 8, y + 10), 180, 360, fill=colour)
-        d.rectangle((x + 2, y + 3, x + 13, y + 4), fill=dark)
-    elif hat == "shades":
-        d.rectangle((x - 8, y + 6, x + 8, y + 7), fill=INKY)
-        for s in (-7, 1):
-            d.rounded_rectangle((x + s, y + 6, x + s + 6, y + 10), 1, fill=INKY)
-            d.line((x + s + 1, y + 8, x + s + 2, y + 7), fill=WHITE)
-    elif hat == "headphones":
-        d.arc((x - 11, y - 3, x + 11, y + 19), 180, 360, fill=colour, width=2)
-        for s in (-12, 9):
-            d.rounded_rectangle((x + s, y + 5, x + s + 3, y + 12), 1, fill=dark)
-    elif hat == "flower":
-        for a in range(5):
-            px, py = x + 6 + 2.6 * math.cos(TURN * a / 5), y + 2 + 2.6 * math.sin(TURN * a / 5)
-            d.ellipse((px - 1.5, py - 1.5, px + 1.5, py + 1.5), fill=colour)
-        d.rectangle((x + 5, y + 1, x + 7, y + 3), fill=SUN)
-    elif hat == "bow":
-        d.polygon([(x, y + 1), (x - 7, y - 4), (x - 7, y + 5)], fill=colour)
-        d.polygon([(x, y + 1), (x + 7, y - 4), (x + 7, y + 5)], fill=colour)
-        d.rectangle((x - 1, y - 1, x + 1, y + 2), fill=dark)
-    elif hat == "wizard":
-        d.polygon([(x - 7, y + 2), (x + 7, y + 2), (x + 3, y - 12)], fill=(104, 70, 190))
-        d.rectangle((x - 10, y + 2, x + 10, y + 3), fill=(80, 50, 150))
-        for px, py in ((-2, 0), (2, -4), (4, 0)):
-            d.point((x + px, y + py), fill=SUN)
-    elif hat == "cowboy":
-        d.rounded_rectangle((x - 5, y - 6, x + 5, y + 2), 2, fill=(170, 104, 60))
-        d.line((x - 5, y, x + 5, y), fill=colour)
-        d.rounded_rectangle((x - 12, y + 1, x + 12, y + 3), 1, fill=(140, 84, 50))
-    elif hat == "chef":
-        for k in (-4, 0, 4):
-            d.ellipse((x + k - 4, y - 9, x + k + 4, y - 1), fill=WHITE)
-        d.rectangle((x - 5, y - 4, x + 5, y + 2), fill=(232, 232, 244))
-    elif hat == "propeller":
-        d.pieslice((x - 7, y - 3, x + 7, y + 9), 180, 270, fill=CORAL)
-        d.pieslice((x - 7, y - 3, x + 7, y + 9), 270, 360, fill=AQUA)
-        d.line((x, y - 7, x, y - 3), fill=PLUM)
-        wide = (6, 2)[i // 2 % 2]
-        d.line((x - wide, y - 7, x + wide, y - 7), fill=SUN, width=2)
-    elif hat == "scarf":
-        d.rounded_rectangle((x - 7, y + 14, x + 7, y + 17), 1, fill=colour)
-        d.rectangle((x + 3, y + 16, x + 6, y + 23 + i // 3 % 2), fill=dark)
-
-
-def critter(d, name, x, y, i=0, arms="down", hat="", colour=CORAL, asleep=False, stride=0):
-    """A hero, 31 pixels high with ears. (x, y) is the ground between the feet. `arms` is down, up, out, left or right."""
-    fur, face, ears, inner, own = HEROES[name]
-    shade, top = mix(fur, PLUM, .22), y - 26
-    # the legs, which step if stride is set, and the arms
-    step = round(stride * 2 * math.sin(TURN * i / 7.5))
-    if own == "ghost":
-        for k in range(-5, 6):
-            d.line((x + k, y - 8, x + k, y - 3 + (k + i // 4) % 3), fill=shade if abs(k) > 3 else fur)
-    else:
-        for s in (-1, 1):
-            lift = max(0, s * step)
-            d.rectangle((x + s * 3 - 1, y - 4, x + s * 3 + 1, y - lift), fill=shade)
-            d.point((x + s * 3 + 2, y - lift), fill=shade)
-    wave = round(1.5 * math.sin(TURN * i / 10))
-    for s in (-1, 1):
-        high = arms == "up" or arms == ("left" if s < 0 else "right")
-        hand = (x + s * 11, y - 14 + s * wave) if high else (x + s * 11, y - 9 + s * wave) if arms == "out" else (x + s * 8, y - 5)
-        d.line((x + s * 4, y - 9, *hand), fill=shade if own != "ghost" else fur, width=3)
-    if ears == "food":  # one big shape with a face on it
-        if name == "AVOCADO":
-            d.ellipse((x - 10, y - 18, x + 10, y - 2), fill=fur)
-            d.ellipse((x - 7, top - 2, x + 7, y - 9), fill=fur)
-            d.ellipse((x - 8, y - 17, x + 8, y - 4), fill=face)
-            d.ellipse((x - 5, top, x + 5, y - 9), fill=face)
-            d.ellipse((x - 4, y - 11, x + 4, y - 4), fill=(150, 90, 50))
-            d.point((x - 2, y - 9), fill=(220, 170, 120))
-        elif name == "DONUT":
-            d.ellipse((x - 12, top, x + 12, y - 3), fill=fur)
-            d.ellipse((x - 11, top, x + 11, y - 5), fill=face)
-            for k in range(12):
-                a = TURN * k / 12 + .2
-                d.line((x + 9 * math.cos(a), y - 15 + 7.5 * math.sin(a), x + 9 * math.cos(a) + k % 2, y - 15 + 7.5 * math.sin(a) + 1), fill=(SUN, AQUA, WHITE, MINT)[k % 4])
-        else:
-            d.rounded_rectangle((x - 7, top, x + 7, y - 2), 6, fill=fur)
-            for k in (-4, 0, 4):
-                d.line((x + k, top + 3, x + k, y - 4), fill=mix(fur, PLUM, .15))
-            for px, py in ((-6, -8), (5, -6), (-2, -6), (6, -20), (-6, -22)):
-                d.point((x + px, y + py), fill=CREAM)
-            d.ellipse((x - 2, top - 3, x + 3, top + 1), fill=BUBBLE)
-    else:
-        # the ears go behind the head
-        if ears == "cat":
-            for s in (-1, 1):
-                d.polygon([(x + s * 9, top + 7), (x + s * 8, top - 4), (x + s * 2, top + 1)], fill=fur)
-                d.polygon([(x + s * 7, top + 4), (x + s * 7, top - 1), (x + s * 4, top + 1)], fill=inner)
-        elif ears in ("round", "big"):
-            r = 4 if ears == "round" else 6
-            for s in (-1, 1):
-                ex, ey = x + s * (7 if r == 4 else 10), top + (1 if r == 4 else 5)
-                d.ellipse((ex - r, ey - r, ex + r, ey + r), fill=inner if own == "panda" else fur)
-                d.ellipse((ex - r + 2, ey - r + 2, ex + r - 2, ey + r - 2), fill=inner)
-        elif ears == "long":
-            for s in (-1, 1):
-                d.rounded_rectangle((x + s * 4 - 2, top - 9 + (s > 0) * (i // 8 % 2), x + s * 4 + 2, top + 5), 2, fill=fur)
-                d.line((x + s * 4, top - 6, x + s * 4, top + 2), fill=inner)
-        elif ears == "mane":
-            for k in range(12):
-                a = TURN * k / 12
-                d.ellipse((x + 10 * math.cos(a) - 4, top + 8 + 9 * math.sin(a) - 4, x + 10 * math.cos(a) + 4, top + 8 + 9 * math.sin(a) + 4), fill=inner)
-        elif ears == "spikes":
-            for k in (-6, 0, 6):
-                d.polygon([(x + k - 3, top + 3), (x + k + 3, top + 3), (x + k, top - 4 + abs(k) // 3)], fill=inner)
-        elif ears == "gills":
-            for s in (-1, 1):
-                for k in (-3, 1, 5):
-                    d.line((x + s * 7, top + 7 + k // 2, x + s * 13, top + 5 + k + wave), fill=inner, width=2)
-        elif ears in ("alien", "robot"):
-            for s in (-1, 1) if ears == "alien" else (0,):
-                d.line((x + s * 3, top + 1, x + s * 6, top - 4), fill=shade)
-                d.ellipse((x + s * 6 - 1, top - 6, x + s * 6 + 1, top - 4), fill=inner if i // 4 % 2 else SUN)
-        # the body, with a lighter tummy
-        if own == "ghost":
-            d.rectangle((x - 6, y - 13, x + 6, y - 6), fill=fur)
-        else:
-            d.rounded_rectangle((x - 5, y - 13, x + 5, y - 3), 3, fill=fur)
-            d.ellipse((x - 3, y - 11, x + 3, y - 4), fill=face if own != "screen" else shade)
-        # the head
-        if ears == "robot":
-            d.rounded_rectangle((x - 9, top, x + 9, top + 14), 3, fill=fur)
-            d.rounded_rectangle((x - 7, top + 3, x + 7, top + 12), 2, fill=face)
-        else:
-            d.ellipse((x - 9, top, x + 9, top + 15), fill=fur)
-        if ears == "frog":
-            for s in (-1, 1):
-                d.ellipse((x + s * 5 - 4, top - 4, x + s * 5 + 4, top + 4), fill=fur)
-        elif ears == "flop":
-            for s in (-1, 1):
-                d.ellipse((x + s * 9 - 3, top + 2, x + s * 9 + 3, top + 13 + wave), fill=inner)
-        elif ears == "tuft":
-            d.line((x, top, x + 2, top - 4), fill=fur, width=2)
-        if name in ("CAT", "FOX", "TIGER", "RACCOON", "PENGUIN", "CORGI", "MONKEY", "LION", "DINO", "BEAR", "AXOLOTL"):
-            d.ellipse((x - 6, top + 7, x + 6, top + 14), fill=face)
-        if name in ("PENGUIN", "MONKEY", "RACCOON"):
-            for s in (-1, 1):
-                d.ellipse((x + s * 4 - 3, top + 4, x + s * 4 + 3, top + 11), fill=face)
-    # what makes each of them special
-    eye = top + 8
-    if own == "stripes":
-        for k in (-3, 0, 3):
-            d.line((x + k, top + 1, x + k, top + 3), fill=mix(fur, PLUM, .55))
-    elif own in ("panda", "mask"):
-        for s in (-1, 1):
-            d.ellipse((x + s * 4 - 3, eye - 2, x + s * 4 + 3, eye + 4), fill=(60, 54, 78))
-    elif own == "patch":
-        d.ellipse((x + 1, top + 3, x + 8, top + 11), fill=inner)
-    elif own == "blaze":
-        d.polygon([(x - 1, top + 1), (x + 1, top + 1), (x + 3, eye + 3), (x - 3, eye + 3)], fill=face)
-    elif own == "cow":
-        d.ellipse((x - 8, top + 2, x - 2, top + 8), fill=inner)
-        d.ellipse((x - 5, top + 9, x + 5, top + 15), fill=face)
-    elif own == "horn":
-        d.polygon([(x - 2, top + 2), (x + 2, top + 2), (x, top - 8)], fill=SUN)
-        for k, c in enumerate((BUBBLE, AQUA, SUN)):
-            d.ellipse((x + 6 + k, top + k * 4, x + 11 + k, top + 5 + k * 4), fill=c)
-    # the face: eyes that blink, cheeks and a mouth
-    if own == "stone":
-        eye = top + 5
-    big = own == "alien"
-    for s in (-1, 1):
-        ex = x + s * (4 if ears != "frog" else 5) - 1
-        ey = eye if ears != "frog" else top - 1
-        if asleep or i in (12, 13):
-            d.line((ex, ey + 1, ex + 1, ey + 1), fill=WHITE if own in ("panda", "mask", "screen") else PLUM)
-        elif own == "screen":
-            d.rectangle((ex, ey - 1, ex + 1, ey + 1), fill=AQUA)
-        else:
-            if ears == "frog":
-                d.rectangle((ex - 1, ey - 1, ex + 2, ey + 2), fill=WHITE)
-            d.rectangle((ex - big, ey - big, ex + 1 + big, ey + 2 + big), fill=SUN if name == "BLACK CAT" else INKY)
-            d.point((ex if s < 0 else ex + 1, ey), fill=WHITE)  # a twinkle on the outside looks kind, on the inside cross
-    if own != "screen":
-        for s in (-1, 1):
-            d.point((x + s * 7 - (own == "stone") * s * 3, eye + 4), fill=(255, 130, 140))
-    if own == "beak":
-        d.polygon([(x - 3, eye + 2), (x + 3, eye + 2), (x, eye + 5)], fill=(255, 150, 40))
-    elif own == "snout":
-        d.ellipse((x - 3, eye + 2, x + 3, eye + 6), fill=inner)
-        d.point((x - 1, eye + 4), fill=PLUM)
-        d.point((x + 1, eye + 4), fill=PLUM)
-    elif own == "nose":
-        d.ellipse((x - 2, eye, x + 2, eye + 5), fill=(70, 66, 90))
-    elif own == "screen":
-        d.line((x - 2, eye + 3, x + 2, eye + 3), fill=AQUA)
-    elif own in ("ghost", "alien", "stone", "sprinkles", "spines") or ears == "frog":
-        d.arc((x - 2, eye, x + 2, eye + 4), 10, 170, fill=PLUM)
-    else:
-        d.rectangle((x - 1, eye + 2, x, eye + 3), fill=PLUM)
-        d.point([(x - 2, eye + 4), (x - 1, eye + 5), (x, eye + 5), (x + 1, eye + 4)], fill=mix(PLUM, face, .3))
-    put_hat(d, hat, x, top + (0 if hat != "shades" or own != "stone" else -3), colour, i)
-
-
-# The acts. Each gets a brush `d` and `p`: x, y, i, turn, c (a colour), and draws what is behind the hero (front is False)
-# and then what is in front (front is True).
-def board_of(d, p, colour, wheels=True):
-    d.rounded_rectangle((p.x - 13, p.y + 1, p.x + 13, p.y + 3), 1, fill=colour)
-    if wheels:
-        for k in (-8, 7):
-            d.rectangle((p.x + k, p.y + 4, p.x + k + 1, p.y + 5), fill=INKY)
-
-
-def act_skate(d, p, front):
-    if front:
-        board_of(d, p, p.c)
-
-
-def act_scooter(d, p, front):
-    if front:
-        d.line((p.x + 11, p.y + 1, p.x + 9, p.y - 14), fill=p.c, width=2)
-        d.line((p.x + 5, p.y - 14, p.x + 12, p.y - 14), fill=INKY)
-        d.rectangle((p.x - 9, p.y + 1, p.x + 11, p.y + 2), fill=p.c)
-        for k in (-10, 11):
-            d.ellipse((p.x + k - 2, p.y + 1, p.x + k + 2, p.y + 5), fill=INKY)
-
-
-def act_bike(d, p, front):
-    if front:
-        d.line([(p.x - 11, p.y + 1), (p.x - 4, p.y - 6), (p.x + 8, p.y - 6), (p.x + 12, p.y + 1)], fill=p.c, width=2)
-        d.line([(p.x - 4, p.y - 6), (p.x, p.y + 1), (p.x + 8, p.y - 6), (p.x + 7, p.y - 10), (p.x + 11, p.y - 10)], fill=p.c)
-        for k in (-11, 12):
-            d.ellipse((p.x + k - 5, p.y - 4, p.x + k + 5, p.y + 6), outline=INKY, width=2)
-            a = p.turn * 2
-            d.line((p.x + k - 3 * math.cos(a), p.y + 1 - 3 * math.sin(a), p.x + k + 3 * math.cos(a), p.y + 1 + 3 * math.sin(a)), fill=(220, 220, 236))
-
-
-def act_unicycle(d, p, front):
-    if not front:
-        d.ellipse((p.x - 6, p.y - 1, p.x + 6, p.y + 11), outline=INKY, width=2)
-        a = p.turn * 2
-        d.line((p.x - 4 * math.cos(a), p.y + 5 - 4 * math.sin(a), p.x + 4 * math.cos(a), p.y + 5 + 4 * math.sin(a)), fill=WHITE)
-        d.line((p.x, p.y - 2, p.x, p.y + 5), fill=p.c, width=2)
-
-
-def act_rocket(d, p, front):
-    if front:
-        flame = 5 + p.i % 3 * 2
-        d.polygon([(p.x - 15, p.y - 5), (p.x - 15, p.y + 3), (p.x - 17 - flame, p.y - 1)], fill=SUN)
-        d.polygon([(p.x - 15, p.y - 3), (p.x - 15, p.y + 1), (p.x - 15 - flame // 2, p.y - 1)], fill=CORAL)
-        d.polygon([(p.x - 15, p.y - 1), (p.x - 20, p.y + 6), (p.x - 8, p.y + 3)], fill=mix(p.c, PLUM, .35))
-        d.rounded_rectangle((p.x - 15, p.y - 6, p.x + 13, p.y + 4), 4, fill=WHITE)
-        d.pieslice((p.x + 4, p.y - 6, p.x + 21, p.y + 4), 270, 90, fill=p.c)
-        d.rectangle((p.x - 11, p.y - 6, p.x - 9, p.y + 4), fill=p.c)
-        d.ellipse((p.x + 5, p.y - 3, p.x + 9, p.y + 1), fill=AQUA)
-
-
-def act_balloons(d, p, front):
-    if not front:
-        for k, (bx, by) in enumerate(((-15, -27), (15, -28), (-20, -17), (20, -18))):
-            sway = round(math.sin(p.turn + k))
-            d.line((p.x + (11 if bx > 0 else -11), p.y - 14, p.x + bx + sway, p.y + by), fill=(230, 226, 240))
-            d.ellipse((p.x + bx + sway - 5, p.y + by - 12, p.x + bx + sway + 5, p.y + by), fill=POP[(k + p.n) % 5])
-            d.point((p.x + bx + sway - 2, p.y + by - 9), fill=WHITE)
-
-
-def act_umbrella(d, p, front):
-    if not front:
-        x, y = p.x + 11, p.y - 14
-        d.line((x, y + 2, x, y - 18), fill=INKY)
-        d.pieslice((x - 15, y - 28, x + 15, y - 6), 180, 360, fill=p.c)
-        d.pieslice((x - 5, y - 28, x + 5, y - 6), 180, 360, fill=mix(p.c, WHITE, .45))
-
-
-def act_carpet(d, p, front):
-    if front:
-        xs = range(p.x - 18, p.x + 19)
-        for k, c in ((0, SUN), (1, p.c), (2, p.c), (3, mix(p.c, PLUM, .35)), (4, SUN)):
-            d.point([(x, p.y + k + round(1.6 * math.sin(x * .35 + p.turn * 2))) for x in xs], fill=c)
-        for e in (-19, 19):
-            d.line((p.x + e, p.y, p.x + e + (2 if e > 0 else -2), p.y + 4), fill=SUN)
-
-
-def act_cloud(d, p, front):
-    if front:
-        for k, r in ((-12, 5), (-5, 6), (4, 7), (12, 5)):
-            d.ellipse((p.x + k - r, p.y + 1 - r // 2, p.x + k + r, p.y + 1 + r), fill=WHITE)
-        d.line((p.x - 12, p.y + 7, p.x + 12, p.y + 7), fill=(206, 214, 240))
-
-
-def act_jetpack(d, p, front):
-    if not front:
-        for s in (-1, 1):
-            d.rounded_rectangle((p.x + s * 8 - 2, p.y - 15, p.x + s * 8 + 2, p.y - 4), 2, fill=(170, 176, 204))
-            fire = 4 + (p.i + s) % 3 * 2
-            d.polygon([(p.x + s * 8 - 2, p.y - 3), (p.x + s * 8 + 2, p.y - 3), (p.x + s * 8, p.y + fire)], fill=(SUN, CORAL)[p.i // 2 % 2])
-
-
-def act_saucer(d, p, front):
-    if front:
-        d.ellipse((p.x - 20, p.y - 9, p.x + 20, p.y + 3), fill=(160, 170, 206))
-        d.ellipse((p.x - 14, p.y - 9, p.x + 14, p.y - 2), fill=(200, 210, 236))
-        for k in range(5):
-            d.rectangle((p.x - 14 + k * 7, p.y - 2, p.x - 13 + k * 7, p.y - 1), fill=SUN if (k + p.i // 3) % 3 else p.c)
-
-
-def waves(d, p, top, colour=(40, 150, 220)):
-    for k, c in ((0, mix(colour, WHITE, .25)), (4, colour)):
-        line = [(x, top + k + round(1.6 * math.sin(x / 64 * TURN * 3 + p.turn * 2 + k))) for x in range(64)]
-        d.polygon(line + [(63, 54), (0, 54)], fill=c)
-        d.point(line, fill=WHITE)
-
-
-def act_surf(d, p, front):
-    if front:
-        board_of(d, p, p.c, False)
-        waves(d, p, 48)
-        for k in range(5):
-            q = (p.i / 10 + k / 5) % 1
-            d.point((p.x - 14 - q * 10, p.y + 2 - 8 * math.sin(q * math.pi)), fill=WHITE)
-
-
-def act_boat(d, p, front):
-    if front:
-        d.polygon([(p.x - 19, p.y - 7), (p.x + 19, p.y - 7), (p.x + 12, p.y + 3), (p.x - 12, p.y + 3)], fill=WHITE)
-        d.polygon([(p.x - 19, p.y - 7), (p.x, p.y - 7), (p.x - 4, p.y + 3), (p.x - 12, p.y + 3)], fill=(220, 226, 244))
-        d.line((p.x - 18, p.y - 6, p.x + 18, p.y - 6), fill=p.c)
-        waves(d, p, 47)
-
-
-def act_floatie(d, p, front):
-    if front:
-        d.ellipse((p.x - 15, p.y - 10, p.x + 15, p.y + 2), fill=SUN)
-        d.ellipse((p.x + 9, p.y - 20, p.x + 18, p.y - 11), fill=SUN)
-        d.polygon([(p.x + 17, p.y - 16), (p.x + 21, p.y - 15), (p.x + 17, p.y - 13)], fill=(255, 140, 40))
-        d.point((p.x + 15, p.y - 17), fill=INKY)
-        waves(d, p, 47)
-
-
-def act_sled(d, p, front):
-    if front:
-        d.rectangle((p.x - 13, p.y - 2, p.x + 11, p.y), fill=(190, 120, 70))
-        for k in (-8, 6):
-            d.line((p.x + k, p.y, p.x + k, p.y + 3), fill=(140, 84, 50))
-        d.line([(p.x - 14, p.y + 4), (p.x + 12, p.y + 4), (p.x + 16, p.y), (p.x + 14, p.y - 3)], fill=p.c, width=2)
-
-
-def act_snail(d, p, front):
-    if front:
-        d.rounded_rectangle((p.x - 20, p.y + 1, p.x + 20, p.y + 6), 3, fill=(240, 200, 150))
-        d.ellipse((p.x - 13, p.y - 8, p.x + 9, p.y + 5), fill=p.c)
-        for r in (5, 2):
-            d.arc((p.x - 2 - r * 1.5, p.y - 2 - r, p.x - 2 + r * 1.5, p.y - 2 + r), 20, 330, fill=mix(p.c, PLUM, .4))
-        d.rounded_rectangle((p.x + 14, p.y - 6, p.x + 20, p.y + 5), 3, fill=(240, 200, 150))
-        for k in (15, 19):
-            d.line((p.x + k, p.y - 6, p.x + k + 1, p.y - 11), fill=(240, 200, 150))
-            d.point((p.x + k + 1, p.y - 11), fill=INKY)
-
-
-def act_big_duck(d, p, front):
-    if front:
-        d.ellipse((p.x - 17, p.y - 7, p.x + 12, p.y + 6), fill=WHITE)
-        d.polygon([(p.x - 15, p.y - 2), (p.x - 21, p.y - 8), (p.x - 9, p.y - 5)], fill=WHITE)
-        d.ellipse((p.x + 7, p.y - 17, p.x + 18, p.y - 6), fill=WHITE)
-        d.rectangle((p.x + 9, p.y - 8, p.x + 13, p.y), fill=WHITE)
-        d.polygon([(p.x + 17, p.y - 13), (p.x + 23, p.y - 11), (p.x + 17, p.y - 9)], fill=(255, 150, 40))
-        d.rectangle((p.x + 13, p.y - 14, p.x + 14, p.y - 12), fill=INKY)
-        d.arc((p.x - 11, p.y - 5, p.x + 3, p.y + 3), 20, 160, fill=(200, 206, 226))
-
-
-def act_trampoline(d, p, front):
-    if not front:
-        d.ellipse((p.x - 18, ROAD - 7, p.x + 18, ROAD - 1), fill=p.c)
-        d.ellipse((p.x - 14, ROAD - 6, p.x + 14, ROAD - 2), fill=INKY)
-        for k in (-15, 15):
-            d.line((p.x + k, ROAD - 3, p.x + k, ROAD + 2), fill=(200, 200, 220), width=2)
-
-
-def act_hoop(d, p, front):
-    box = (p.x - 15, p.y - 10 + p.i // 3 % 2, p.x + 15, p.y - 4 + p.i // 3 % 2)
-    d.arc(box, 0 if front else 180, 180 if front else 360, fill=p.c, width=2)
-
-
-def act_juggle(d, p, front):
-    if front:
-        for k in range(4):
-            a = p.turn + TURN * k / 4
-            bx, by = p.x + 16 * math.cos(a), p.y - 24 + 13 * math.sin(a)
-            d.ellipse((bx - 2, by - 2, bx + 2, by + 2), fill=POP[(k + p.n) % 5])
-
-
-def notes(d, p, x, y):
-    for k in range(3):
-        q = (p.i / FRAMES + k / 3) % 1
-        nx, ny = x + 6 * math.sin(q * 6 + k), y - q * 24
-        d.ellipse((nx - 1, ny, nx + 1, ny + 2), fill=POP[(k + p.n) % 5])
-        d.line((nx + 1, ny - 4, nx + 1, ny + 1), fill=POP[(k + p.n) % 5])
-
-
-def act_guitar(d, p, front):
-    if front:
-        d.line((p.x + 2, p.y - 7, p.x + 16, p.y - 13), fill=(120, 70, 50), width=2)
-        d.rectangle((p.x + 15, p.y - 15, p.x + 18, p.y - 12), fill=INKY)
-        d.ellipse((p.x - 9, p.y - 11, p.x + 1, p.y - 2), fill=p.c)
-        d.ellipse((p.x - 2, p.y - 10, p.x + 5, p.y - 4), fill=p.c)
-        d.ellipse((p.x - 3, p.y - 8, p.x, p.y - 5), fill=INKY)
-        notes(d, p, p.x + 20, p.y - 16)
-
-
-def act_dj(d, p, front):
-    if front:
-        d.rectangle((p.x - 19, p.y - 9, p.x + 19, p.y + 1), fill=INKY)
-        d.line((p.x - 19, p.y - 9, p.x + 19, p.y - 9), fill=p.c)
-        for s in (-1, 1):
-            d.ellipse((p.x + s * 11 - 5, p.y - 12, p.x + s * 11 + 5, p.y - 6), fill=(70, 60, 110))
-            a = p.turn * 2
-            d.line((p.x + s * 11, p.y - 9, p.x + s * 11 + 4 * math.cos(a), p.y - 9 + 2 * math.sin(a)), fill=WHITE)
-        for k in range(9):
-            high = 1 + (k * 5 + p.i // 2 * 3) % 5
-            d.line((p.x - 16 + k * 4, p.y, p.x - 16 + k * 4, p.y - high), fill=POP[k % 5], width=2)
-        notes(d, p, p.x - 22, p.y - 14)
-
-
-def act_drums(d, p, front):
-    if front:
-        for k, r, c in ((-13, 6, p.c), (13, 6, p.c), (0, 8, WHITE)):
-            d.rounded_rectangle((p.x + k - r, p.y - 7 - (r == 6) * 2, p.x + k + r, p.y + 1), 2, fill=mix(c, PLUM, .15))
-            d.ellipse((p.x + k - r, p.y - 9 - (r == 6) * 2, p.x + k + r, p.y - 5 - (r == 6) * 2), fill=CREAM)
-        for s in (-1, 1):
-            hit = 5 if (p.i // 4 + (s > 0)) % 2 else 0
-            d.line((p.x + s * 10, p.y - 14, p.x + s * 15, p.y - 18 + hit), fill=(190, 120, 70))
-            if hit:
-                d.point([(p.x + s * 13 + a, p.y - 15 - abs(a)) for a in (-4, 4)], fill=SUN)
-
-
-def act_paint(d, p, front):
-    if front:
-        x = p.x + 15
-        d.line((x - 5, p.y + 1, x, p.y - 20), fill=(150, 96, 60))
-        d.line((x + 9, p.y + 1, x + 4, p.y - 20), fill=(150, 96, 60))
-        d.rectangle((x - 5, p.y - 21, x + 10, p.y - 6), fill=WHITE)
-        for k in range(min(5, p.i // 5 + 1)):
-            d.line((x - 3, p.y - 19 + k * 3, x + 8, p.y - 18 + k * 3), fill=POP[(k + p.n) % 5], width=2)
-
-
-def act_fish(d, p, front):
-    if front:
-        tug = round(2 * math.sin(p.turn * 2))
-        d.line((p.x + 10, p.y - 13, p.x + 22, p.y - 27 + tug), fill=(190, 120, 70))
-        d.line((p.x + 22, p.y - 27 + tug, p.x + 22, p.y - 11 + tug), fill=(240, 240, 250))
-        y = p.y - 8 + tug
-        d.ellipse((p.x + 19, y - 4, p.x + 25, y + 5), fill=p.c)
-        d.polygon([(p.x + 22, y + 4), (p.x + 18, y + 9), (p.x + 26, y + 9)], fill=p.c)
-        d.point((p.x + 21, y - 2), fill=INKY)
-
-
-def act_bubbles(d, p, front):
-    if front:
-        d.line((p.x + 10, p.y - 13, p.x + 13, p.y - 17), fill=p.c)
-        for k in range(6):
-            q = (p.i / FRAMES + k / 6) % 1
-            r, x, y = 1 + k % 3 * 1.5, p.x + 14 + 8 * math.sin(k * 2 + q * 4), p.y - 18 - q * 28
-            d.ellipse((x - r, y - r, x + r, y + r), outline=(190, 240, 255))
-            d.point((x - r / 2, y - r / 2), fill=WHITE)
-
-
-def act_pizza(d, p, front):
-    if front:
-        q = abs(math.sin(p.turn))
-        y, r = p.y - 31 - q * 9, 4 + 2 * abs(math.cos(p.turn * 2))
-        d.ellipse((p.x - 13, y - r, p.x + 13, y + r), fill=(236, 180, 100))
-        d.ellipse((p.x - 11, y - r + 1, p.x + 11, y + r - 1), fill=(255, 210, 90))
-        for k in (-6, 0, 6):
-            d.rectangle((p.x + k - 1, y - 1, p.x + k, y), fill=CORAL)
-
-
-def act_boba(d, p, front):
-    if front:
-        x = p.x + 16
-        d.line((x + 1, p.y - 23, x - 1, p.y - 8), fill=p.c, width=2)
-        d.polygon([(x - 6, p.y - 17), (x + 6, p.y - 17), (x + 4, p.y + 1), (x - 4, p.y + 1)], fill=(226, 180, 140))
-        d.rectangle((x - 7, p.y - 18, x + 7, p.y - 17), fill=WHITE)
-        for k in range(7):
-            d.rectangle((x - 3 + k % 3 * 3, p.y - 1 - k // 3 * 3 - (p.i // 5 + k) % 2, x - 2 + k % 3 * 3, p.y - k // 3 * 3 - (p.i // 5 + k) % 2), fill=INKY)
-
-
-def act_read(d, p, front):
-    if front:
-        flap = (0, 2, 4, 2)[p.i // 4 % 4]
-        d.polygon([(p.x, p.y - 4), (p.x - 11, p.y - 7), (p.x - 11, p.y + 1), (p.x, p.y + 3)], fill=CREAM)
-        d.polygon([(p.x, p.y - 4), (p.x + 11, p.y - 7), (p.x + 11, p.y + 1), (p.x, p.y + 3)], fill=WHITE)
-        d.polygon([(p.x, p.y - 4), (p.x + 8 - flap * 2, p.y - 8 - flap // 2), (p.x + 8 - flap * 2, p.y), (p.x, p.y + 3)], fill=(230, 220, 210))
-        d.line([(p.x - 11, p.y + 2), (p.x, p.y + 4), (p.x + 11, p.y + 2)], fill=p.c)
-
-
-def act_yoga(d, p, front):
-    if front:
-        d.ellipse((p.x - 10, p.y - 4, p.x + 10, p.y + 1), fill=mix(HEROES[p.hero][0], PLUM, .22))
-    else:
-        r = 20 + 2 * math.sin(p.turn)
-        for k in range(12):
-            a = TURN * k / 12 + p.turn / 12
-            d.ellipse((p.x + r * math.cos(a) - 1, p.y - 15 + r * math.sin(a) - 1, p.x + r * math.cos(a) + 1, p.y - 14 + r * math.sin(a)), fill=(SUN, WHITE)[k % 2])
-        d.ellipse((p.x - 12, ROAD - 1, p.x + 12, ROAD + 1), fill=INKY)
-
-
-def act_nap(d, p, front):
-    if front:
-        d.rounded_rectangle((p.x - 15, p.y - 9, p.x + 15, p.y + 2), 3, fill=p.c)
-        for k in range(-12, 15, 8):
-            d.rectangle((p.x + k, p.y - 6, p.x + k + 2, p.y - 4), fill=mix(p.c, WHITE, .5))
-        d.rounded_rectangle((p.x - 16, p.y - 10, p.x + 16, p.y - 8), 1, fill=WHITE)
-        for k in range(3):
-            q = (p.i / FRAMES + k / 3) % 1
-            write(d, "Z", round(p.x + 11 + q * 9), round(p.y - 22 - q * 18), WHITE)
-    else:
-        d.rounded_rectangle((p.x - 14, p.y - 23, p.x + 14, p.y - 8), 4, fill=CREAM)
-
-
-def act_garden(d, p, front):
-    if front:
-        d.rounded_rectangle((p.x + 9, p.y - 15, p.x + 16, p.y - 9), 1, fill=p.c)
-        d.line((p.x + 16, p.y - 11, p.x + 20, p.y - 15), fill=p.c, width=2)
-        for k in range(3):
-            d.point((p.x + 21 + k % 2, p.y - 13 + (p.i + k * 4) % 9), fill=(170, 230, 255))
-        high = 3 + p.i // 3
-        d.line((p.x + 23, p.y, p.x + 23, p.y - high), fill=(70, 190, 90), width=2)
-        if high > 7:
-            for a in range(5):
-                fx, fy = p.x + 23 + 3 * math.cos(TURN * a / 5), p.y - high - 2 + 3 * math.sin(TURN * a / 5)
-                d.ellipse((fx - 1, fy - 1, fx + 1, fy + 1), fill=BUBBLE)
-            d.rectangle((p.x + 22, p.y - high - 3, p.x + 24, p.y - high - 1), fill=SUN)
-
-
-def act_basket(d, p, front):
-    if front:
-        q = p.i / FRAMES
-        x, y = p.x + 10 + 12 * q, p.y - 14 - 50 * q * (1 - q) * 1.6 - 8 * q
-        d.rectangle((p.x + 24, p.y - 34, p.x + 26, p.y - 20), fill=WHITE)
-        d.line((p.x + 17, p.y - 23, p.x + 24, p.y - 23), fill=CORAL, width=2)
-        for k in (18, 21):
-            d.line((p.x + k, p.y - 21, p.x + k + 1, p.y - 16), fill=(230, 230, 240))
-        d.ellipse((x - 3, y - 3, x + 3, y + 3), fill=(255, 140, 50))
-        d.line((x - 3, y, x + 3, y), fill=INKY)
-
-
-def act_football(d, p, front):
-    if front:
-        y = p.y - 31 - 11 * abs(math.sin(p.turn))
-        d.ellipse((p.x - 4, y - 4, p.x + 4, y + 4), fill=WHITE)
-        for a in range(3):
-            d.rectangle((p.x + 2.6 * math.cos(p.turn + a * 2.1) - .5, y + 2.6 * math.sin(p.turn + a * 2.1) - .5, p.x + 2.6 * math.cos(p.turn + a * 2.1) + .5, y + 2.6 * math.sin(p.turn + a * 2.1) + .5), fill=INKY)
-
-
-def act_magic(d, p, front):
-    if front:
-        d.line((p.x + 10, p.y - 13, p.x + 17, p.y - 20), fill=INKY, width=2)
-        d.point((p.x + 18, p.y - 21), fill=WHITE)
-        for k in range(10):
-            q = (p.i / 15 + k / 10) % 1
-            a = k * 2.4
-            x, y = p.x + 18 + q * 15 * math.cos(a), p.y - 21 + q * 15 * math.sin(a)
-            d.rectangle((x, y, x + (q < .5), y + (q < .5)), fill=POP[(k + p.n) % 5])
-
-
-def act_kite(d, p, front):
-    if front:
-        x, y = p.x + 19 + 3 * math.sin(p.turn), p.y - 37 + 3 * math.cos(p.turn)
-        d.line((p.x + 10, p.y - 13, x, y + 6), fill=WHITE)
-        d.polygon([(x, y - 7), (x + 5, y), (x, y + 7), (x - 5, y)], fill=p.c)
-        d.polygon([(x, y - 7), (x + 5, y), (x, y)], fill=mix(p.c, WHITE, .5))
-        for k in range(3):
-            d.point((x - 2 - k * 2 + math.sin(p.turn * 2 + k), y + 9 + k * 2), fill=SUN)
-
-
-def act_pancakes(d, p, front):
-    if front:
-        q = p.i / FRAMES
-        d.rectangle((p.x + 10, p.y - 13, p.x + 14, p.y - 12), fill=INKY)
-        d.rounded_rectangle((p.x + 13, p.y - 14, p.x + 25, p.y - 11), 1, fill=(70, 66, 90))
-        r, y = 1 + 2 * abs(math.cos(TURN * q)), p.y - 16 - 90 * q * (1 - q)
-        d.ellipse((p.x + 14, y - r, p.x + 24, y + r), fill=(240, 180, 90))
-        d.line((p.x + 16, y, p.x + 22, y), fill=(255, 226, 150))
-
-
-def act_sing(d, p, front):
-    if front:
-        d.line((p.x + 12, p.y + 1, p.x + 8, p.y - 11), fill=INKY)
-        d.ellipse((p.x + 5, p.y - 15, p.x + 9, p.y - 11), fill=(200, 200, 220))
-        notes(d, p, p.x + 20, p.y - 12)
-        notes(d, p, p.x - 20, p.y - 18)
-    else:
-        d.polygon([(p.x - 4, 0), (p.x + 4, 0), (p.x + 20, ROAD), (p.x - 20, ROAD)], fill=p.glow)
-
-
-def act_lift(d, p, front):
-    if front:
-        y = p.y - 15 - round(8 * max(0, math.sin(p.turn)))
-        d.line((p.x - 22, y, p.x + 22, y), fill=(210, 214, 230), width=2)
-        for s in (-1, 1):
-            d.ellipse((p.x + s * 21 - 4, y - 7, p.x + s * 21 + 4, y + 7), fill=(222, 160, 96))
-            d.ellipse((p.x + s * 21 - 3, y - 6, p.x + s * 21 + 3, y + 5), fill=p.c)
-            d.ellipse((p.x + s * 21 - 1, y - 2, p.x + s * 21 + 1, y + 1), fill=INKY)
-
-
-def act_treasure(d, p, front):
-    if front:
-        x = p.x + 17
-        for k in range(7):
-            q = (p.i / 12 + k / 7) % 1
-            d.point((x - 6 + k * 2, p.y - 11 - q * 16), fill=mix(SUN, WHITE, q))
-        d.pieslice((x - 8, p.y - 19, x + 8, p.y - 7), 180, 360, fill=(150, 90, 50))
-        d.ellipse((x - 7, p.y - 11, x + 7, p.y - 5), fill=SUN)
-        d.rectangle((x - 8, p.y - 7, x + 8, p.y + 1), fill=(176, 110, 60))
-        d.rectangle((x - 1, p.y - 7, x + 1, p.y - 4), fill=SUN)
-
-
-def act_walk_snail(d, p, front):
-    if front:
-        x = p.x + 21
-        d.line((p.x + 9, p.y - 6, x + 4, p.y - 2), fill=CREAM)
-        d.rectangle((x - 5, p.y - 1, x + 5, p.y), fill=(240, 200, 150))
-        d.ellipse((x - 5, p.y - 8, x + 2, p.y - 1), fill=p.c)
-        d.point((x - 2, p.y - 5), fill=WHITE)
-        d.line((x + 5, p.y - 1, x + 5, p.y - 5), fill=(240, 200, 150))
-
-
-def act_dance(d, p, front):
-    if not front:
-        for k in range(4):
-            a = p.turn + k * TURN / 4
-            d.line((p.x, 0, p.x + 44 * math.cos(a / 2 + k), ROAD), fill=mix(POP[(k + p.n) % 5], p.glow, .45), width=3)
-        d.line((p.x, 0, p.x, 3), fill=WHITE)
-        d.ellipse((p.x - 5, 2, p.x + 5, 12), fill=(200, 206, 230))
-        for k in range(6):
-            d.point((p.x - 3 + k % 3 * 3, 5 + k // 3 * 4), fill=WHITE if (k + p.i // 3) % 2 else (130, 130, 170))
-
-
-# name: (what the caption says, how to draw it, how the hero moves, arms, is the ground rolling by, how high the feet are)
-ACTS = {
-    "skate": ("SKATES", act_skate, "hop", "out", 1, 5), "scooter": ("SCOOTS", act_scooter, "bump", "down", 1, 5), "bike": ("CYCLES", act_bike, "bump", "down", 1, 6),
-    "unicycle": ("UNICYCLES", act_unicycle, "sway", "out", 1, 10), "rocket": ("BLASTS OFF", act_rocket, "fly", "up", 1, 12), "balloons": ("FLOATS", act_balloons, "fly", "up", 0, 4),
-    "umbrella": ("DRIFTS", act_umbrella, "fly", "right", 1, 7), "carpet": ("FLIES A CARPET", act_carpet, "fly", "out", 1, 10), "cloud": ("CLOUD SURFS", act_cloud, "fly", "out", 1, 12),
-    "jetpack": ("ZOOMS", act_jetpack, "fly", "out", 1, 11), "saucer": ("VISITS", act_saucer, "fly", "up", 1, 9), "surf": ("SURFS", act_surf, "sway", "out", 1, 6),
-    "boat": ("SETS SAIL", act_boat, "sway", "up", 1, 3), "floatie": ("SPLASHES", act_floatie, "sway", "up", 0, 3), "sled": ("SLEDS", act_sled, "bump", "up", 1, 4),
-    "snail": ("RIDES A SNAIL", act_snail, "sway", "up", 1, 7), "big duck": ("RIDES A DUCK", act_big_duck, "bump", "up", 1, 6), "trampoline": ("BOUNCES", act_trampoline, "bounce", "up", 0, 4),
-    "hoop": ("HULA HOOPS", act_hoop, "sway", "up", 0, 0), "juggle": ("JUGGLES", act_juggle, "", "up", 0, 0), "guitar": ("ROCKS OUT", act_guitar, "dance", "down", 0, 0),
-    "dj": ("DROPS BEATS", act_dj, "dance", "up", 0, 1), "drums": ("DRUMS", act_drums, "dance", "up", 0, 1), "paint": ("PAINTS", act_paint, "", "right", 0, 0),
-    "fish": ("FISHES", act_fish, "", "right", 0, 0), "bubbles": ("BLOWS BUBBLES", act_bubbles, "", "right", 0, 0), "pizza": ("MAKES PIZZA", act_pizza, "", "up", 0, 0),
-    "boba": ("SIPS BOBA", act_boba, "", "right", 0, 0), "read": ("READS", act_read, "", "down", 0, 0), "yoga": ("FINDS PEACE", act_yoga, "fly", "down", 0, 5),
-    "nap": ("NAPS", act_nap, "", "down", 0, -1), "garden": ("GARDENS", act_garden, "", "right", 0, 0), "basket": ("SHOOTS HOOPS", act_basket, "", "right", 0, 0),
-    "football": ("SHOWS OFF", act_football, "dance", "out", 0, 0), "magic": ("DOES MAGIC", act_magic, "", "right", 0, 0), "kite": ("FLIES A KITE", act_kite, "", "right", 0, 0),
-    "pancakes": ("FLIPS PANCAKES", act_pancakes, "", "right", 0, 0), "sing": ("SINGS", act_sing, "dance", "down", 0, 0), "lift": ("LIFTS DONUTS", act_lift, "", "up", 0, 0),
-    "treasure": ("GETS RICH", act_treasure, "bounce", "up", 0, 0), "walk snail": ("WALKS A SNAIL", act_walk_snail, "walk", "down", 0, 0), "dance": ("DANCES", act_dance, "dance", "up", 0, 0),
-}
-
-
-# The places. `far` is the brush for what stands still, `near` for what rolls by; r is the dice. Nothing in `near` may cross the left or right edge.
-def tree(d, x, y, size, leaf, trunk=(130, 84, 60)):
-    d.rectangle((x - 1, y - size, x + 1, y), fill=trunk)
-    d.ellipse((x - size * .55, y - size * 1.7, x + size * .55, y - size * .6), fill=leaf)
-    d.ellipse((x - size * .4, y - size * 1.6, x, y - size * 1.1), fill=mix(leaf, WHITE, .25))
-
-
-def hills(d, r, y, colour, count=3):
-    for k in range(count):
-        x, size = k * 64 // count + r.randrange(-4, 14), r.randrange(12, 20)
-        d.ellipse((x - size, y - size * .6, x + size, y + size), fill=mix(colour, WHITE, k % 2 * .12))
-
-
-def floor(near, colour, line=None, y=46):
-    near.rectangle((0, y, 63, 54), fill=colour)
-    near.line((0, y, 63, y), fill=line or mix(colour, WHITE, .3))
-
-
-def place_park(far, near, r, c):
-    hills(far, r, 46, (130, 220, 130))
-    floor(near, (90, 200, 110))
-    for x in (r.randrange(7, 16), r.randrange(46, 56)):
-        tree(near, x, 47, r.randrange(11, 17), r.choice(((60, 180, 110), (90, 190, 90), (40, 160, 120))))
-    for _ in range(7):
-        near.point((r.randrange(64), r.randrange(48, 54)), fill=r.choice((WHITE, SUN, BUBBLE)))
-
-
-def place_beach(far, near, r, c):
-    far.rectangle((0, 32, 63, 46), fill=(40, 170, 214))
-    for _ in range(7):
-        x, y = r.randrange(58), r.randrange(34, 44)
-        far.line((x, y, x + 5, y), fill=(150, 226, 240))
-    x = r.randrange(8, 50)
-    far.polygon([(x, 24), (x, 33), (x + 8, 33)], fill=WHITE)
-    far.rectangle((x - 2, 34, x + 9, 35), fill=CORAL)
-    floor(near, (250, 216, 146), y=44)
-    x = r.choice((9, 54))
-    near.line((x, 46, x + 2, 20), fill=(160, 106, 70), width=2)
-    for px, py in ((-8, 23), (-5, 15), (7, 15), (8, 23)):
-        near.line((x + 2, 20, x + px, py), fill=(50, 170, 100), width=2)
-    near.ellipse((30, 47, 36, 53), fill=c)
-
-
-def place_moon(far, near, r, c):
-    x = r.randrange(8, 44)
-    far.ellipse((x, 5, x + 14, 19), fill=(70, 150, 240))
-    far.ellipse((x + 2, 8, x + 8, 13), fill=(100, 210, 130))
-    far.ellipse((x + 8, 13, x + 12, 17), fill=(100, 210, 130))
-    hills(far, r, 47, (150, 150, 176))
-    floor(near, (196, 196, 214))
-    for _ in range(5):
-        x, y = r.randrange(4, 52), r.randrange(48, 52)
-        near.ellipse((x, y, x + r.randrange(4, 9), y + 2), fill=(150, 150, 176))
-    near.line((8, 46, 8, 30), fill=WHITE)
-    near.rectangle((9, 30, 17, 35), fill=c)
-
-
-def place_mars(far, near, r, c):
-    far.ellipse((46, 6, 52, 12), fill=(255, 220, 190))
-    far.ellipse((12, 13, 15, 16), fill=(255, 220, 190))
-    for k in range(4):
-        x, h = k * 17 + r.randrange(6), r.randrange(8, 22)
-        far.polygon([(x - 9, 47), (x - 3, 47 - h), (x + 4, 47 - h), (x + 10, 47)], fill=mix((190, 84, 60), (120, 50, 70), k % 2 * .5))
-    floor(near, (220, 110, 70))
-    near.ellipse((4, 34, 18, 52), fill=(210, 230, 244))
-    near.rectangle((4, 46, 18, 52), fill=(220, 110, 70))
-    near.rectangle((9, 41, 13, 46), fill=AQUA)
-    near.ellipse((46, 49, 56, 52), fill=(180, 80, 60))
-
-
-def place_city(far, near, r, c):
-    for k in range(7):
-        x, h = k * 9, r.randrange(14, 38)
-        shade = mix((70, 60, 130), r.choice((CORAL, AQUA, BUBBLE, (90, 90, 200))), .25)
-        far.rectangle((x, 46 - h, x + 8, 46), fill=shade)
-        for wy in range(49 - h, 45, 4):
-            for wx in (x + 2, x + 5):
-                if r.random() < .6:
-                    far.rectangle((wx, wy, wx + 1, wy + 1), fill=r.choice((SUN, CREAM, AQUA)))
-    floor(near, (84, 78, 120), (150, 146, 190))
-    for x in range(4, 64, 16):
-        near.line((x, 51, x + 7, 51), fill=CREAM)
-    near.line((6, 46, 6, 30), fill=(200, 200, 220))
-    near.ellipse((4, 27, 8, 31), fill=SUN)
-
-
-def place_desert(far, near, r, c):
-    for x, h in ((r.randrange(10, 24), 22), (r.randrange(38, 54), 15)):
-        far.polygon([(x - h, 46), (x, 46 - h), (x + h, 46)], fill=(240, 190, 100))
-        far.polygon([(x, 46 - h), (x + h, 46), (x + h * .2, 46)], fill=(206, 150, 80))
-    floor(near, (250, 206, 120))
-    for x in (r.randrange(5, 14), r.randrange(50, 58)):
-        h = r.randrange(9, 17)
-        near.rounded_rectangle((x - 2, 48 - h, x + 2, 48), 2, fill=(70, 170, 110))
-        near.line([(x + 2, 44), (x + 5, 44), (x + 5, 40)], fill=(70, 170, 110), width=2)
-        near.point((x, 47 - h), fill=BUBBLE)
-
-
-def place_snow(far, near, r, c):
-    for x, h in ((12, r.randrange(22, 34)), (34, r.randrange(16, 30)), (54, r.randrange(22, 36))):
-        far.polygon([(x - h * .8, 46), (x, 46 - h), (x + h * .8, 46)], fill=(120, 140, 200))
-        far.polygon([(x - h * .24, 46 - h * .7), (x, 46 - h), (x + h * .24, 46 - h * .7), (x, 46 - h * .62)], fill=WHITE)
-    floor(near, (236, 244, 255), WHITE)
-    for x in (8, 55):
-        for k in range(3):
-            near.polygon([(x - 7 + k * 2, 46 - k * 6), (x + 7 - k * 2, 46 - k * 6), (x, 36 - k * 6)], fill=(50, 130, 110))
-            near.line((x - 4 + k, 45 - k * 6, x + 1, 45 - k * 6), fill=WHITE)
-
-
-def place_sea(far, near, r, c):
-    for k in range(4):
-        x = k * 18 + r.randrange(8)
-        far.polygon([(x, 0), (x + 6, 0), (x - 8, 46), (x - 18, 46)], fill=(64, 176, 226))
-    for _ in range(3):
-        x, y, fish = r.randrange(6, 54), r.randrange(8, 32), r.choice(POP)
-        far.ellipse((x, y, x + 7, y + 4), fill=fish)
-        far.polygon([(x, y + 2), (x - 3, y), (x - 3, y + 4)], fill=fish)
-        far.point((x + 5, y + 1), fill=INKY)
-    floor(near, (240, 214, 150))
-    for x in (5, 11, 52, 58):
-        h = r.randrange(9, 20)
-        near.line([(x + k % 2 * 2, 48 - k) for k in range(h)], fill=r.choice(((60, 190, 120), (40, 160, 120))), width=2)
-    for px in (-3, 0, 3):
-        near.line((46, 49, 46 + px, 39 + abs(px)), fill=CORAL, width=2)
-
-
-def place_candy(far, near, r, c):
-    hills(far, r, 46, (255, 190, 220))
-    floor(near, (255, 236, 246), BUBBLE)
-    for x in (9, 54):
-        h, colour = r.randrange(18, 28), r.choice(POP)
-        near.line((x, 47, x, 47 - h), fill=WHITE, width=2)
-        near.ellipse((x - 7, 40 - h, x + 7, 54 - h), fill=colour)
-        near.arc((x - 4, 43 - h, x + 4, 51 - h), 0, 270, fill=WHITE)
-    for k in range(6):
-        near.rectangle((k * 11 + 3, 50, k * 11 + 5, 52), fill=POP[k % 5])
-
-
-def place_jungle(far, near, r, c):
-    for _ in range(9):
-        x, y = r.randrange(64), r.randrange(4, 40)
-        far.ellipse((x - 12, y - 7, x + 12, y + 7), fill=mix((30, 120, 90), (80, 190, 100), r.random()))
-    for x in (r.randrange(8, 20), r.randrange(42, 56)):
-        far.line([(x + 2 * math.sin(y / 4), y) for y in range(r.randrange(18, 32))], fill=(150, 220, 90))
-    floor(near, (60, 150, 90))
-    for x in (6, 57):
-        for a in (-2.7, -2.1, -1.57, -1, -.4):
-            near.line((x, 49, x + 6 * math.cos(a), 49 + 16 * math.sin(a)), fill=(110, 220, 110), width=2)
-    near.ellipse((46, 43, 50, 47), fill=CORAL)
-
-
-def place_volcano(far, near, r, c):
-    far.polygon([(4, 46), (24, 14), (40, 14), (60, 46)], fill=(96, 60, 100))
-    far.polygon([(24, 14), (40, 14), (36, 20), (34, 34), (31, 22), (28, 27)], fill=CORAL)
-    for k in range(3):
-        far.ellipse((24 + k * 5, 2 + k % 2 * 3, 33 + k * 5, 11 + k % 2 * 3), fill=(150, 120, 150))
-    floor(near, (80, 56, 90))
-    for x in (4, 26, 48):
-        near.rounded_rectangle((x, 50, x + 11, 52), 1, fill=(255, 150, 50))
-        near.line((x + 2, 51, x + 8, 51), fill=SUN)
-
-
-def place_blossom(far, near, r, c):
-    far.polygon([(4, 46), (26, 14), (36, 14), (60, 46)], fill=(110, 130, 200))
-    far.polygon([(22, 20), (26, 14), (36, 14), (40, 20), (35, 23), (31, 20), (27, 23)], fill=WHITE)
-    floor(near, (150, 214, 130))
-    for x, s in ((8, 1), (55, -1)):
-        near.line((x, 48, x + s * 2, 28), fill=(110, 70, 70), width=3)
-        for _ in range(6):
-            px, py = x + r.randrange(-3, 4), r.randrange(17, 32)
-            near.ellipse((px - 5, py - 4, px + 5, py + 4), fill=r.choice(((255, 180, 210), (255, 206, 226), (255, 150, 190))))
-    for _ in range(8):
-        near.point((r.randrange(64), r.randrange(47, 54)), fill=(255, 190, 216))
-
-
-def place_paris(far, near, r, c):
-    x = r.choice((14, 32, 50))
-    grey = (110, 90, 120)
-    far.polygon([(x - 11, 46), (x - 3, 26), (x - 1, 6), (x + 1, 6), (x + 3, 26), (x + 11, 46), (x + 6, 46), (x, 36), (x - 6, 46)], fill=grey)
-    far.line((x - 4, 26, x + 4, 26), fill=CREAM)
-    far.line((x - 7, 37, x + 7, 37), fill=CREAM)
-    for k in range(0, 64, 11):
-        if abs(k + 5 - x) > 11:
-            h = r.randrange(8, 14)
-            far.rectangle((k, 46 - h, k + 10, 46), fill=CREAM)
-            far.rectangle((k, 43 - h, k + 10, 46 - h), fill=(120, 130, 170))
-            far.rectangle((k + 2, 49 - h, k + 3, 51 - h), fill=(120, 130, 170))
-            far.rectangle((k + 7, 49 - h, k + 8, 51 - h), fill=(120, 130, 170))
-    floor(near, (186, 180, 200))
-    near.line((7, 47, 7, 32), fill=INKY)
-    near.ellipse((5, 28, 9, 32), fill=SUN)
-
-
-def place_bridge(far, near, r, c):
-    hills(far, r, 40, (120, 170, 130), 2)
-    far.rectangle((0, 38, 63, 46), fill=(60, 150, 200))
-    red = (226, 84, 60)
-    for x in (12, 48):
-        far.rectangle((x, 8, x + 3, 42), fill=red)
-        far.line((x - 1, 18, x + 4, 18), fill=red)
-    line = [(x, 10 + 18 * (1 - ((x - 31.5) / 18) ** 2) if 13 <= x <= 50 else 10 + (13 - x if x < 13 else x - 50) * 1.6) for x in range(64)]
-    far.line(line, fill=red)
-    for x, y in line[::4]:
-        far.line((x, y, x, 34), fill=(240, 140, 110))
-    far.rectangle((0, 34, 63, 35), fill=red)
-    floor(near, (150, 200, 120))
-    near.ellipse((3, 42, 13, 50), fill=(90, 170, 100))
-    near.ellipse((50, 43, 60, 50), fill=(90, 170, 100))
-
-
-def place_farm(far, near, r, c):
-    hills(far, r, 46, (170, 214, 110))
-    x = r.choice((6, 40))
-    far.rectangle((x, 28, x + 18, 46), fill=(206, 70, 60))
-    far.polygon([(x - 2, 28), (x + 3, 19), (x + 15, 19), (x + 20, 28)], fill=(140, 50, 60))
-    far.rectangle((x + 6, 35, x + 12, 46), fill=CREAM)
-    far.line((x + 6, 35, x + 12, 46), fill=CORAL)
-    floor(near, (150, 200, 90))
-    for k in range(0, 64, 8):
-        near.rectangle((k + 2, 39, k + 3, 48), fill=WHITE)
-    near.line((0, 41, 63, 41), fill=WHITE)
-    near.line((0, 45, 63, 45), fill=WHITE)
-
-
-def place_castle(far, near, r, c):
-    wall = r.choice(((190, 180, 214), (230, 200, 220), (176, 196, 224)))
-    far.rectangle((16, 28, 48, 46), fill=wall)
-    for x, top in ((12, 20), (28, 14), (44, 20)):
-        far.rectangle((x, top, x + 8, 46), fill=mix(wall, WHITE, .25))
-        far.polygon([(x - 2, top), (x + 10, top), (x + 4, top - 11)], fill=c)
-        far.rectangle((x + 3, top + 5, x + 5, top + 8), fill=SUN)
-    far.pieslice((27, 34, 37, 54), 180, 360, fill=(110, 74, 70))
-    floor(near, (120, 204, 130))
-    for x in (6, 57):
-        near.ellipse((x - 5, 38, x + 5, 48), fill=(70, 170, 110))
-
-
-def place_library(far, near, r, c):
-    far.rectangle((0, 0, 63, 46), fill=(120, 76, 70))
-    for y in (1, 13, 25, 37):
-        x = 1
-        while x < 62:
-            wide, high = r.randrange(2, 5), r.randrange(6, 10)
-            far.rectangle((x, y + 10 - high, min(62, x + wide - 1), y + 10), fill=mix(r.choice(POP + ((90, 110, 200),)), PLUM, .3))
-            x += wide + (r.random() < .2)
-        far.rectangle((0, y + 11, 63, y + 11), fill=(80, 48, 56))
-    floor(near, (176, 100, 90), (210, 140, 110))
-    near.line((8, 47, 8, 24), fill=INKY)
-    near.polygon([(3, 26), (13, 26), (10, 17), (6, 17)], fill=SUN)
-
-
-def place_arcade(far, near, r, c):
-    far.rectangle((0, 0, 63, 46), fill=(50, 30, 96))
-    for k in range(4):
-        x, colour = 1 + k * 16, POP[(k + r.randrange(5)) % 5]
-        far.rounded_rectangle((x, 12, x + 13, 46), 2, fill=mix(colour, PLUM, .3))
-        far.rectangle((x + 2, 18, x + 11, 28), fill=INKY)
-        for _ in range(6):
-            far.point((r.randrange(x + 3, x + 11), r.randrange(19, 28)), fill=r.choice(POP))
-        far.rectangle((x + 2, 13, x + 11, 15), fill=SUN)
-        far.point((x + 4, 32), fill=CORAL)
-    floor(near, (90, 50, 140), BUBBLE)
-    for k in range(0, 64, 8):
-        near.rectangle((k, 50, k + 3, 53), fill=(120, 76, 180))
-
-
-def place_stadium(far, near, r, c):
-    far.rectangle((0, 12, 63, 40), fill=(70, 70, 130))
-    for y in range(14, 40, 4):
-        for x in range(y // 4 % 2, 64, 3):
-            far.rectangle((x, y, x + 1, y + 1), fill=r.choice(POP + (CREAM,)))
-    for x in (7, 56):
-        far.line((x, 14, x, 4), fill=(200, 200, 220))
-        far.rectangle((x - 5, 1, x + 5, 5), fill=(255, 255, 220))
-    far.rectangle((0, 40, 63, 46), fill=INKY)
-    far.line((0, 40, 63, 40), fill=c)
-    floor(near, (80, 190, 100), WHITE)
-    for k in range(0, 64, 16):
-        near.rectangle((k, 47, k + 7, 54), fill=(96, 206, 112))
-
-
-def place_autumn(far, near, r, c):
-    hills(far, r, 46, (230, 160, 80))
-    floor(near, (200, 130, 70))
-    for x in (8, 54):
-        tree(near, x, 47, r.randrange(13, 19), r.choice(((240, 130, 50), (226, 84, 60), (250, 190, 60))))
-    for _ in range(10):
-        near.point((r.randrange(64), r.randrange(47, 54)), fill=r.choice((SUN, CORAL, (255, 150, 50))))
-
-
-def place_mushrooms(far, near, r, c):
-    for _ in range(4):
-        x, h = r.randrange(6, 58), r.randrange(14, 26)
-        far.rectangle((x - 2, 46 - h, x + 2, 46), fill=(150, 130, 180))
-        far.pieslice((x - 9, 38 - h, x + 9, 54 - h), 180, 360, fill=(110, 90, 170))
-    floor(near, (70, 170, 130))
-    for x in (9, 54):
-        h, colour = r.randrange(10, 20), r.choice((CORAL, BUBBLE, (255, 160, 60)))
-        near.rectangle((x - 3, 48 - h, x + 3, 48), fill=CREAM)
-        near.pieslice((x - 9, 39 - h, x + 9, 57 - h), 180, 360, fill=colour)
-        for px, py in ((-5, -3), (0, -6), (4, -2)):
-            near.rectangle((x + px, 48 - h + py, x + px + 1, 49 - h + py), fill=WHITE)
-
-
-def place_clouds(far, near, r, c):
-    for k, colour in enumerate((CORAL, (255, 160, 60), SUN, MINT, AQUA, (150, 130, 240))):
-        far.arc((2 + k * 2, 10 + k * 2, 61 - k * 2, 69 - k * 2), 180, 360, fill=colour, width=2)
-    near.rectangle((0, 49, 63, 54), fill=WHITE)
-    for k in range(6):
-        near.ellipse((k * 11 - 1, 43 + k % 2 * 2, k * 11 + 10, 53), fill=WHITE)
-        near.arc((k * 11 + 1, 48, k * 11 + 8, 54), 20, 160, fill=(206, 216, 244))
-
-
-def place_game(far, near, r, c):
-    for x, y in ((r.randrange(4, 14), 20), (r.randrange(42, 52), 16)):
-        for k in range(2):
-            far.rectangle((x + k * 7, y, x + k * 7 + 5, y + 5), fill=(240, 170, 60), outline=(170, 100, 40))
-        far.ellipse((x + 4, y - 7, x + 8, y - 2), fill=SUN)
-    near.rectangle((0, 46, 63, 54), fill=(206, 120, 70))
-    near.rectangle((0, 46, 63, 48), fill=(90, 210, 90))
-    for k in range(0, 64, 8):
-        near.line((k, 49, k, 54), fill=(160, 84, 50))
-    near.rectangle((50, 36, 60, 46), fill=(60, 180, 90))
-    near.rectangle((48, 33, 62, 37), fill=(90, 214, 110))
-
-
-def place_supermarket(far, near, r, c):
-    far.rectangle((0, 0, 63, 46), fill=(214, 236, 240))
-    far.rectangle((0, 3, 63, 5), fill=c)
-    for y in (8, 21, 34):
-        for x in range(1, 62, 5):
-            colour = r.choice(POP)
-            far.rectangle((x, y + r.randrange(3), x + 3, y + 9), fill=colour)
-            far.line((x, y + 6, x + 3, y + 6), fill=WHITE)
-        far.rectangle((0, y + 10, 63, y + 11), fill=(150, 160, 190))
-    floor(near, (236, 236, 246), WHITE)
-    for k in range(0, 64, 16):
-        near.rectangle((k, 48, k + 7, 54), fill=(206, 214, 232))
-
-
-# name: (the caption, how to draw it, the sky by day, the sky by night, is there weather)
-DAY, DUSK = ((84, 190, 250), (200, 240, 255)), ((18, 16, 58), (84, 60, 140))
-SPACE = ((10, 8, 36), (44, 26, 84))
-PLACES = {
-    "park": ("IN THE PARK", place_park, DAY, DUSK, True), "beach": ("AT THE BEACH", place_beach, DAY, ((40, 24, 90), (240, 120, 130)), True),
-    "moon": ("ON THE MOON", place_moon, SPACE, SPACE, False), "mars": ("ON MARS", place_mars, ((150, 70, 90), (255, 170, 120)), ((50, 24, 60), (170, 80, 90)), False),
-    "city": ("IN THE CITY", place_city, ((255, 150, 130), (255, 220, 160)), ((20, 14, 60), (130, 50, 130)), True), "desert": ("IN THE DESERT", place_desert, ((90, 190, 240), (255, 236, 190)), DUSK, False),
-    "snow": ("IN THE ALPS", place_snow, ((110, 180, 240), (226, 240, 255)), DUSK, True), "sea": ("UNDER THE SEA", place_sea, ((50, 160, 220), (30, 110, 190)), ((20, 70, 140), (14, 40, 100)), False),
-    "candy": ("IN CANDYLAND", place_candy, ((170, 210, 255), (255, 220, 240)), ((70, 40, 120), (200, 100, 170)), False), "jungle": ("IN THE JUNGLE", place_jungle, ((60, 160, 120), (150, 226, 140)), ((10, 40, 60), (30, 90, 90)), True),
-    "volcano": ("BY A VOLCANO", place_volcano, ((90, 50, 110), (255, 140, 90)), ((30, 16, 50), (150, 50, 70)), False), "blossom": ("IN JAPAN", place_blossom, ((130, 200, 250), (255, 226, 236)), DUSK, True),
-    "paris": ("IN PARIS", place_paris, ((140, 190, 250), (255, 220, 210)), DUSK, True), "bridge": ("BY THE BRIDGE", place_bridge, DAY, ((40, 30, 90), (255, 130, 110)), True),
-    "farm": ("ON THE FARM", place_farm, DAY, DUSK, True), "castle": ("AT THE CASTLE", place_castle, ((120, 180, 250), (250, 220, 240)), DUSK, True),
-    "library": ("IN THE LIBRARY", place_library, DAY, DUSK, False), "arcade": ("AT THE ARCADE", place_arcade, SPACE, SPACE, False),
-    "stadium": ("ON MATCH DAY", place_stadium, DAY, DUSK, True), "autumn": ("IN AUTUMN", place_autumn, ((120, 190, 240), (255, 230, 190)), DUSK, True),
-    "mushrooms": ("IN WONDERLAND", place_mushrooms, ((130, 110, 220), (255, 190, 220)), ((30, 20, 80), (110, 70, 160)), False), "clouds": ("ON CLOUD NINE", place_clouds, ((110, 190, 255), (220, 240, 255)), DUSK, False),
-    "game": ("IN A GAME", place_game, ((90, 150, 255), (170, 210, 255)), ((30, 24, 90), (90, 70, 170)), False), "shop": ("AT THE STORE", place_supermarket, DAY, DAY, False),
-}
-DARK_ROOMS = ("library", "arcade", "shop")  # no stars and no birds in here
-FRIENDS = ("", "", "cat", "dog", "duckling", "snail")
-PASSING = ("", "birds", "butterfly", "plane", "star", "saucer", "balloon")
-
-
 def read_seen():
     """What was on the wall before, so that a restart does not bring the same scenes back."""
     try:
@@ -7734,139 +6697,6 @@ def write_seen(seen):
         LOG.say("scene", f"could not remember what was on: {e}")
 
 
-def rarest(dice, options, used):
-    """One of the options that we have not seen for the longest time. `used` lists them, newest last."""
-    options = sorted(set(options))
-    dice.shuffle(options)
-    options.sort(key=lambda k: used.index(k) if k in used else -1)
-    return dice.choice(options[:max(1, len(options) // 3)])
-
-
-def invent(dice, used):
-    """The parts of a new scene. `used` remembers what was on before, and learns what is on now."""
-    for _ in range(20):  # the same three together have to wait for a thousand scenes
-        made = {part: rarest(dice, options, used.setdefault(part, [])) for part, options in (("hero", HEROES), ("act", ACTS), ("place", PLACES))}
-        if "+".join(made.values()) not in used.setdefault("scene", []):
-            break
-    for part, name in (*made.items(), ("scene", "+".join(made.values()))):
-        used[part] = ([k for k in used[part] if k != name] + [name])[-1000:]
-    return {**made, "hat": dice.choice(HATS), "friend": dice.choice(FRIENDS), "passing": dice.choice(PASSING), "seed": dice.randrange(1 << 30)}
-
-
-def made_title(made):
-    """What is going on, in two short lines."""
-    hero = made["hero"]
-    first, second = f"{hero} {ACTS[made['act']][0]}", PLACES[made["place"]][0]
-    return (first, second) if len(first) <= 15 else (hero, ACTS[made["act"]][0])
-
-
-def passes_by(d, kind, i, sea):
-    """Something small in the distance."""
-    x = i * 84 // FRAMES - 10
-    if kind == "birds" and not sea:
-        for k in range(3):
-            up = (i // 3 + k) % 2
-            d.line([(x - k * 7 - 2, 8 + k * 2 - up), (x - k * 7, 9 + k * 2), (x - k * 7 + 2, 8 + k * 2 - up)], fill=INKY)
-    elif kind == "butterfly":
-        y, wide = 20 + round(5 * math.sin(TURN * i / 15)), 1 + i // 3 % 2
-        d.rectangle((x - wide, y - 1, x + wide, y + 1), fill=BUBBLE)
-        d.line((x, y - 1, x, y + 1), fill=INKY)
-    elif kind == "plane" and not sea:
-        d.line((x - 9, 7, x - 4, 7), fill=WHITE)
-        d.line((x - 3, 6, x + 3, 6), fill=CORAL, width=2)
-        d.point((x - 3, 5), fill=CORAL)
-    elif kind == "star" and i < 14:
-        d.line((60 - i * 4, 2 + i, 67 - i * 4, i), fill=CREAM)
-    elif kind == "saucer":
-        y = 9 + round(2 * math.sin(TURN * i / 10))
-        d.ellipse((x - 3, y - 3, x + 3, y + 1), fill=AQUA)
-        d.ellipse((x - 6, y - 1, x + 6, y + 2), fill=(190, 196, 224))
-    elif kind == "balloon":
-        y = 50 - i * 70 // FRAMES
-        d.line((6, y + 4, 6, y + 9), fill=WHITE)
-        d.ellipse((3, y - 3, 9, y + 4), fill=CORAL)
-
-
-def scene_made(made, w):
-    """Draw an invented scene."""
-    r = random.Random(made["seed"])
-    _, draw_act, moves, arms, rolling, high = ACTS[made["act"]]
-    _, draw_place, day, night, weather = PLACES[made["place"]]
-    dark, room, sea = w["night"], made["place"] in DARK_ROOMS, made["place"] == "sea"
-    sky = night if dark else day
-    tint = r.choice(POP)
-    back = gradient(*(mix(c, tint, .12) for c in sky))
-    colour = r.choice(POP + ((120, 110, 240), (255, 150, 60)))
-    near = Image.new("RGBA", (64, 64))
-    draw_place(ImageDraw.Draw(back), ImageDraw.Draw(near), r, colour)
-    if dark and not room and sky is not SPACE:  # the lights are low, but the hero stays bright
-        back = Image.blend(back, Image.new("RGB", (64, 64), (24, 18, 70)), .3)
-        near = Image.merge("RGBA", (*Image.blend(near.convert("RGB"), Image.new("RGB", (64, 64), (24, 18, 70)), .3).split(), near.getchannel("A")))
-    starry = (dark or sky is SPACE) and not room and not sea
-    lines = made_title(made)
-    left = draw_act in (act_paint, act_fish, act_bubbles, act_boba, act_garden, act_basket, act_magic, act_kite, act_pancakes, act_treasure, act_walk_snail)  # these need room on the right
-    p = types.SimpleNamespace(hero=made["hero"], n=r.randrange(5), c=colour if colour != HEROES[made["hero"]][0] else AQUA, glow=mix(sky[1], WHITE, .25))
-
-    def paint(im, d, i, turn):
-        if starry:
-            sky_only = back.getpixel((0, 0))
-            for x, y in STARS[i // 8 % 2::2] + STARS[:14]:
-                if y < 24 and sum(abs(a - b) for a, b in zip(im.getpixel((x, y)), sky_only)) < 90:
-                    d.point((x, y), fill=(255, 250, 225))
-        elif weather is False and sea:
-            for k in range(6):
-                d.ellipse((k * 11 + 3, (50 - i * 54 // FRAMES + k * 23) % 54, k * 11 + 5, (50 - i * 54 // FRAMES + k * 23) % 54 + 2), outline=(190, 236, 255))
-        if not room:
-            passes_by(d, made["passing"], i, sea)
-        ground = ImageChops.offset(near, -i * 64 // FRAMES, 0) if rolling else near
-        im.paste(ground, (0, 0), ground)
-        # where the hero is
-        x, y, stride = 24 if left else 32, ROAD - high, 0
-        if moves == "hop":
-            y -= round(11 * math.sin(math.pi * (i - 8) / 14)) if 8 < i < 22 else 0
-        elif moves == "bump":
-            y -= i // 3 % 2
-        elif moves == "sway":
-            x, y = x + round(2 * math.sin(turn)), y - round(1.4 * math.sin(turn * 2))
-        elif moves == "fly":
-            x, y = x + round(2 * math.sin(turn)), y - 2 - round(3 * math.cos(turn))
-        elif moves == "bounce":
-            y -= round(11 * abs(math.sin(turn)))
-        elif moves == "dance":
-            x, y, stride = x + round(3 * math.sin(turn * 2)), y - round(2 * abs(math.sin(turn * 2))), 1
-        elif moves == "walk":
-            stride = 1
-        p.x, p.y, p.i, p.turn = x, y, i, turn
-        if high < 4 and moves != "bounce":
-            d.ellipse((x - 9, ROAD - 1, x + 9, ROAD + 1), fill=mix(im.getpixel((x, 53)), INKY, .35))
-        friend = made["friend"]
-        if friend and not rolling:
-            fx = 54 if not left else 7
-            if friend == "cat":
-                small_cat(d, fx, ROAD + 1, i, flip=not left)
-            elif friend == "dog":
-                small_dog(d, fx, ROAD + 1, i, flip=not left)
-            elif friend == "duckling":
-                hop = i // 4 % 2
-                d.ellipse((fx - 4, ROAD - 5 - hop, fx + 3, ROAD - hop), fill=SUN)
-                d.ellipse((fx - 5, ROAD - 9 - hop, fx - 1, ROAD - 4 - hop), fill=SUN)
-                d.point((fx - 6, ROAD - 6 - hop), fill=(255, 130, 40))
-                d.point((fx - 4, ROAD - 7 - hop), fill=INKY)
-            else:
-                d.rectangle((fx - 5, ROAD - 1, fx + 5, ROAD), fill=(240, 200, 150))
-                d.ellipse((fx - 3, ROAD - 8, fx + 4, ROAD - 1), fill=MINT)
-                d.line((fx - 5, ROAD - 1, fx - 5 - i // 8 % 2, ROAD - 5), fill=(240, 200, 150))
-        draw_act(d, p, False)
-        critter(d, made["hero"], x, y, i, arms, made["hat"], colour, made["act"] in ("nap", "yoga"), stride)
-        draw_act(d, p, True)
-        if weather:
-            fall(d, i, w, (0, 0, 63, 53))
-        d.rectangle((0, 55, 63, 63), fill=PLUM)
-        centre(d, lines[i >= FRAMES // 2], 57, SUN)
-    return animate(back, paint)
-
-
-# How well each scene suits the moment: 0 never, 1 any time, more when it fits.
 # ---------- the scenes drawn by hand ----------
 # How well each one suits the moment, where w is the weather: 0 is never, 1 is normal, and 5 or more is made for right now.
 FUN = {
@@ -8322,9 +7152,9 @@ def voice_id(label):
     return "photo-" + hashlib.sha256(label.lower().encode()).hexdigest()[:10]
 
 
-def load_photo(name):
+def load_photo(name, folder=None):
     """A stored picture or GIF as a loop."""
-    with Image.open(os.path.join(MEDIA, name)) as im:
+    with Image.open(os.path.join(folder or MEDIA, name)) as im:
         out = Loop([], round(im.info.get("duration") or STEP_MS))
         for n in range(getattr(im, "n_frames", 1)):
             im.seek(n)
@@ -8412,7 +7242,7 @@ class Pixoo:
     HOLD, PAUSE = 300, 60
     HOURGLASS = 8  # seconds that a scene takes to arrive
     LIGHT = 0.45  # the brightest it was tested with
-    MOVING = ("house", "trippy", "fun", "dates", "countdown", "photos", "picture", "art", "sky", "flight", "game", "newyear")
+    MOVING = ("house", "trippy", "fun", "dates", "countdown", "photos", "gifs", "picture", "art", "sky", "flight", "game", "newyear")
     BREATH, LISTEN = 2, 10  # seconds between two commands in a row, and between two hellos
     # Two signs of a restart that nothing else shows. A command gets through, but only after much longer than the usual second
     # or two. Or the number in its answers, which goes up by one or two each time, suddenly jumps.
@@ -8746,18 +7576,20 @@ class Phones:
 
 
 class Finds:
-    """A few new GIFs from GIPHY each night. Nothing goes up until the host picks it."""
+    """The GIF collection. It fills itself from GIPHY, and every night a few new ones take the place of the oldest."""
     API = "https://api.giphy.com/v1/gifs/search?"
-    A_DAY, WAITING = 6, 18
+    SIZE, A_DAY = 150, 20
+    BATCH, EACH = 10, 5  # so many at a time, and from one search: GIPHY allows 100 searches an hour, and a Pi needs its breaks
 
     def __init__(self, cfg):
         self.cfg, self.error, self.busy = cfg, "", threading.Lock()
         self.path = os.path.join(FINDS, "list.json")
+        self.book = {"day": "", "seen": [], "titles": {}, "turn": 0, "today": 0}
         try:
             with open(self.path) as f:
-                self.book = json.load(f)
+                self.book.update(json.load(f))
         except (FileNotFoundError, ValueError):
-            self.book = {"day": "", "seen": [], "titles": {}}
+            pass
 
     def write(self):
         """Save the list, in one go."""
@@ -8767,14 +7599,18 @@ class Finds:
         os.replace(self.path + ".tmp", self.path)
 
     def due(self):
-        """True once a day, from four in the morning."""
+        """True while the collection has room, and every day from four in the morning until the new ones are in."""
+        if not (self.cfg["giphy_key"] and self.cfg["topics"]):
+            return False
         t = time.localtime()
-        return bool(self.cfg["giphy_key"] and self.cfg["topics"]) and t.tm_hour >= 4 and self.book["day"] != time.strftime("%Y-%m-%d", t)
+        if self.book["day"] == time.strftime("%Y-%m-%d", t):  # done for today
+            return False
+        return len(photos(FINDS)) < self.SIZE or t.tm_hour >= 4
 
     def search(self, topic, offset):
         """Ask GIPHY for a few GIFs about a topic."""
         code, body, _ = fetch(self.API + urllib.parse.urlencode({
-            "api_key": self.cfg["giphy_key"], "q": topic[:50], "limit": 12, "offset": offset, "rating": "g"}))
+            "api_key": self.cfg["giphy_key"], "q": topic[:50], "limit": 50, "offset": offset, "rating": "g"}))
         if code in (401, 403):
             raise RuntimeError("GIPHY did not accept the key. Run setup again to change it.")
         if code == 429:
@@ -8784,28 +7620,24 @@ class Finds:
         return json.loads(body).get("data") or []
 
     def look(self):
-        """Fetch today's finds. Returns how many were added."""
+        """Fetch the next batch. Returns how many were added."""
         if not self.busy.acquire(blocking=False):
             return 0
         try:
-            dice, added = random.Random(), 0
-            topics = list(self.cfg["topics"])
-            # The topics take turns until there are enough, or until it has tried twice for each.
-            dice.shuffle(topics)
-            for turn in range(self.A_DAY * 2):
-                if added >= self.A_DAY or not topics:
+            dice, added, topics = random.Random(), 0, list(self.cfg["topics"])
+            filling = len(photos(FINDS)) < self.SIZE
+            # The topics take turns, and the next batch goes on where this one stops.
+            for _ in range(self.BATCH // self.EACH + 1):
+                if added >= self.BATCH or not topics:
                     break
-                topic = topics[turn % len(topics)]
-                choices = [g for g in self.search(topic, dice.randrange(0, 60)) if g.get("id") and g["id"] not in self.book["seen"]]
-                dice.shuffle(choices)
-                # the first one that can be used; what was tried never comes back
-                for g in choices[:3]:
-                    self.book["seen"] = (self.book["seen"] + [g["id"]])[-1500:]
-                    if self.take(g, topic):
-                        added += 1
-                        break
-            self.book["day"] = time.strftime("%Y-%m-%d", time.localtime())
-            for old in photos(FINDS)[:-self.WAITING]:  # the ones nobody picked
+                topic, self.book["turn"] = topics[self.book["turn"] % len(topics)], self.book["turn"] + 1
+                added += self.gather(topic, dice, min(self.EACH, self.BATCH - added))
+            self.book["today"] += added
+            if not added or not filling and self.book["today"] >= self.A_DAY:  # enough for today, or there is nothing more to find
+                self.book["day"], self.book["today"] = time.strftime("%Y-%m-%d", time.localtime()), 0
+            elif filling and len(photos(FINDS)) >= self.SIZE:  # full: the first new ones come tomorrow
+                self.book["day"], self.book["today"] = time.strftime("%Y-%m-%d", time.localtime()), 0
+            for old in photos(FINDS)[:-self.SIZE]:
                 self.drop(old)
             self.error = ""
             self.write()
@@ -8813,10 +7645,24 @@ class Finds:
         finally:
             self.busy.release()
 
+    def gather(self, topic, dice, most):
+        """A few GIFs about one topic. What was tried once never comes back."""
+        found, tried = 0, set(self.book["seen"])
+        choices = [g for g in self.search(topic, dice.randrange(0, 100)) if g.get("id") and g["id"] not in tried]
+        dice.shuffle(choices)
+        for g in choices[:most * 2]:
+            self.book["seen"] = (self.book["seen"] + [g["id"]])[-5000:]
+            found += self.take(g, topic)
+            if found >= most:
+                break
+        return found
+
     def take(self, g, topic):
-        """Store one GIF for the host to look at. False if it cannot be used."""
+        """Store one GIF. False if it cannot be used."""
         try:
             sizes = g["images"]
+            if not 4 <= int(sizes["original"].get("frames") or 9) <= 200:  # it has to move, and a long one keeps a small Pi busy for too long
+                return False
             wide = int(sizes["original"]["width"]) >= int(sizes["original"]["height"])
             url = sizes["fixed_height_small" if wide else "fixed_width_small"]["url"]
             where = urllib.parse.urlparse(url)
@@ -8834,7 +7680,7 @@ class Finds:
             return False
 
     def drop(self, name):
-        """Throw a find away."""
+        """Throw a GIF away."""
         self.book["titles"].pop(name, None)
         try:
             os.remove(os.path.join(FINDS, name))
@@ -8842,7 +7688,7 @@ class Finds:
             pass
 
     def decide(self, name, keep):
-        """The host keeps a find for the camera roll, or not."""
+        """The host keeps a GIF with the photos, where it is never replaced, or removes it for good."""
         if name not in photos(FINDS):
             return
         if keep:
@@ -8863,7 +7709,7 @@ class Board:
         self.misses = 0  # how many times in a row the Pixoo did not answer
         self.spotify, self.flights, self.pixoo = Spotify(cfg, self.lock), Flights(cfg), Pixoo(cfg)
         self.weather, self.lately, self.fun = Weather(cfg), [], None
-        self.seen, self.seen_at, self.made, self.look = read_seen(), time.time(), None, 0  # what was on before, and the invented scene that is on now
+        self.seen, self.seen_at, self.look, self.gif = read_seen(), time.time(), 0, ""  # what was on before, how the random scene looks, and the GIF that is on
         self.football, self.racing = Football(), Racing()
         self.tennis, self.finds, self.trash = Tennis(cfg), Finds(cfg), Trash(cfg)
         self.focus, self.skipped = None, False
@@ -8890,7 +7736,7 @@ class Board:
         near = self.flights.near and time.time() - self.flights.near_at < 120
         flying = self.cfg["flight"] and self.flights.plane and time.time() - self.flights.seen < 900
         have = {"art": self.spotify.playing(), "match": bool(self.football.phase()), "f1": bool(self.racing.show), "tennis": bool(self.tennis.shows), "sky": near, "flight": flying, "message": bool(self.cfg["message"]),
-                "photos": bool(photos()), "guests": bool(self.guests),
+                "photos": bool(photos()), "gifs": bool(photos(FINDS)), "guests": bool(self.guests),
                 "morning": self.cfg["mode"] == "morning",
                 "scan": bool(self.address) and self.cfg["guests"], "dates": bool(dates_today()), "countdown": bool(self.counting()),
                 "trash": bool(self.trash.due()), "package": bool(self.parcels()), "memory": bool(self.memories()), "cricket": bool(self.cricket.phase()), "note": bool(self.lately_noted()), "recap": recap_day(), "trains": self.train_time() and bool(self.trains.next())}
@@ -8908,7 +7754,8 @@ class Board:
         extra += ("tennis", "tennis") if self.tennis.shows else ()
         extra += ("countdown",) if any(left <= 7 for _, left in self.counting()) else ()
         extra += ("memory",) if any(exact for *_, exact in self.memories()) else ()
-        extra += ("guests", "photos", "house")  # people like seeing themselves
+        extra += ("guests", "house") + ("photos",) * (len(photos()) >= 8)  # people like seeing themselves, but a few photos come round too often
+        extra += ("gifs",) * (4 if len(photos(FINDS)) >= 40 else 1)  # the biggest collection gets the most turns
         self.bag = ready + [k for k in extra if k in ready]
         self.dice.shuffle(self.bag)
         for n in range(1, len(self.bag)):  # never the same thing twice in a row
@@ -8928,6 +7775,9 @@ class Board:
             self.recap += 1
         if kind == "fun":
             self.start_fun()
+        if kind == "gifs":
+            self.start_gif()
+        self.remember()
         if kind == "house":
             dark = self.weather.now()["night"]
             self.caper = self.dice.choices(CAPERS, (4, 0 if dark else 3, 2 if dark else .4, 1, 2, 3))[0]
@@ -8935,17 +7785,26 @@ class Board:
         # The rest that the Pixoo needs and the hourglass must not eat into the time a goal or a guest is up.
         self.until = time.time() + self.pixoo.delay() + (seconds or max(self.cfg["every"], self.pixoo.stay()))
 
-    INVENTED = .6  # how many of the random scenes are made up on the spot
-
     def start_fun(self):
-        """A random scene: an invented one, or one that was drawn by hand, in a new look where it has some."""
-        self.look, self.made = self.dice.randrange(1 << 30), None
-        if self.dice.random() < self.INVENTED:
-            self.made = invent(self.dice, self.seen)
-        else:
-            self.lately = [f for name in self.seen.get("fun", []) for f in FUN if f.__name__ == name]
-            self.fun = choose_fun(self.weather.now(), self.dice, self.lately, self.cfg["mode"] == "fun")
-            self.seen["fun"] = [f.__name__ for f in self.lately if f != self.fun] + [self.fun.__name__]
+        """A random scene, in a new look where it has some. It waits until the others have had a turn."""
+        self.look = self.dice.randrange(1 << 30)
+        self.lately = [f for name in self.seen.get("fun", []) for f in FUN if f.__name__ == name]
+        self.fun = choose_fun(self.weather.now(), self.dice, self.lately, self.cfg["mode"] == "fun")
+        self.seen["fun"] = [f.__name__ for f in self.lately if f != self.fun] + [self.fun.__name__]
+
+    def start_gif(self):
+        """The next GIF: one that has not been on since the last time all of them were, and about something else than the two before."""
+        names, about = photos(FINDS), self.finds.book["titles"]
+        used = [n for n in self.seen.get("gifs", []) if n in names]
+        if len(used) >= len(names):  # all seen, so shuffle again, but not starting with the newest ones
+            used = used[len(used) - len(used) // 3:]
+        fresh = [n for n in names if n not in used]
+        other = [n for n in fresh if about.get(n) not in [about.get(u) for u in used[-2:]]]
+        self.gif = self.dice.choice(other or fresh) if fresh else ""
+        self.seen["gifs"] = used + [self.gif] * bool(self.gif)
+
+    def remember(self):
+        """Keep what was on for after a restart."""
         if time.time() - self.seen_at > 600:  # not every time, to spare the memory card
             self.seen_at = time.time()
             write_seen(self.seen)
@@ -9392,6 +8251,12 @@ class Board:
         names = photos()
         return names and scene_picture(load_photo(self.pick(names)))
 
+    def draw_gif(self):
+        """One of the GIF collection. If the host has just removed it, the next one."""
+        if self.gif not in photos(FINDS):
+            self.start_gif()
+        return self.gif and scene_picture(load_photo(self.gif, FINDS))
+
     def draw_guest(self):
         """What a guest sent: the one that just came in, or an earlier one."""
         g = self.extra if self.kind == "guest" else self.guests and self.pick(self.guests)
@@ -9415,7 +8280,7 @@ class Board:
         "moment": lambda b: scene_moment(*b.extra),
         "goal": lambda b: scene_goal(b.extra),
         "message": lambda b: scene_message(b.cfg["message"] or "Hello!", seed=b.seed),
-        "fun": lambda b: scene_made(b.made, b.weather.now()) if b.made else (b.fun or fun_window_cat)({**b.weather.now(), "look": b.look}),
+        "fun": lambda b: (b.fun or fun_window_cat)({**b.weather.now(), "look": b.look}),
         "cities": lambda b: scene_cities(b.weather.cities(), b.cfg["clock24"]),
         "trippy": lambda b: scene_trippy(b.pick(range(20))),
         "game": lambda b: scene_game(b.cfg["scores"]),
@@ -9424,7 +8289,7 @@ class Board:
         "dates": draw_dates, "countdown": draw_countdown, "leave": draw_leave, "focus": draw_focus, "party": draw_party,
         "note": draw_note, "hostcode": draw_hostcode, "wifi": draw_wifi, "trains": draw_trains, "cricket": draw_cricket,
         "memory": draw_memory, "trash": draw_trash, "package": draw_package, "morning": draw_morning, "match": draw_match,
-        "tennis": draw_tennis, "house": draw_house, "sky": draw_sky, "facts": draw_facts, "photos": draw_photos,
+        "tennis": draw_tennis, "house": draw_house, "sky": draw_sky, "facts": draw_facts, "photos": draw_photos, "gifs": draw_gif,
         "guest": draw_guest, "guests": draw_guest,
         "empty": lambda b: scene_message(EMPTY.get(b.cfg["mode"], "Nothing to show")),
         "picture": lambda b: b.framed and scene_picture(load_photo(b.framed)),
@@ -10186,7 +9051,7 @@ class Board:
             return {
                 **{k: c[k] for k in self.PLAINLY},
                 # now
-                "view": self.kind, "title": " ".join(made_title(self.made)).capitalize() if self.kind == "fun" and self.made else "", "shot": hashlib.sha256(f"{self.scene()} {self.cached_at}".encode()).hexdigest()[:12], "scenes": SCENES, "ready": self.ready(), "today": today().isoformat(), "address": self.address,
+                "view": self.kind, "gif": self.gif if self.kind == "gifs" else "", "shot": hashlib.sha256(f"{self.scene()} {self.cached_at}".encode()).hexdigest()[:12], "scenes": SCENES, "ready": self.ready(), "today": today().isoformat(), "address": self.address,
                 "song": f"{track['title']} by {track['artist']}" if track and track["artist"] else track["title"] if track else "",
                 "slow": self.pixoo.slow, "motion": self.pixoo.motion(self.scene()), "health": self.pixoo.health(), "errors": [s.error for s in services if s.error],
                 # plans
@@ -10329,7 +9194,7 @@ class Board:
         self.keep_asking("football", self.football, look, 120)
 
     def find_now(self):
-        """Look for today's GIFs. False if that failed."""
+        """Fetch a batch of GIFs. False if that failed."""
         try:
             self.finds.look()
         except Exception as e:
@@ -10339,7 +9204,7 @@ class Board:
         return True
 
     def finds_loop(self):
-        """New GIFs once a day."""
+        """Fill the GIF collection, a batch every two minutes, and refresh it once a day."""
         while True:
             time.sleep(120 if not self.finds.due() or self.find_now() else 3600)
 
@@ -10404,9 +9269,9 @@ class Board:
                     break  # the host wants something else
 
 
-SCENES = ("art", "dates", "recap", "countdown", "trash", "package", "note", "memory", "match", "cricket", "f1", "tennis", "trains", "house", "sky", "flight", "fun", "cities", "game", "message", "trippy", "facts", "photos", "guests", "clock", "scan", "morning")
+SCENES = ("art", "dates", "recap", "countdown", "trash", "package", "note", "memory", "match", "cricket", "f1", "tennis", "trains", "house", "sky", "flight", "fun", "cities", "game", "message", "trippy", "facts", "gifs", "photos", "guests", "clock", "scan", "morning")
 PLAIN = ("scan", "clock", "cities", "game")  # useful, but no fun to look at: out of the auto mix until the host adds them
-VARIED = ("dates", "countdown", "package", "note", "memory", "recap", "tennis", "house", "fun", "trippy", "facts", "photos", "guests", "morning")  # these bring something new each time
+VARIED = ("dates", "countdown", "package", "note", "memory", "recap", "tennis", "house", "fun", "trippy", "facts", "gifs", "photos", "guests", "morning")  # these bring something new each time
 START = secrets.token_hex(4)
 
 STYLE = """* {
@@ -10627,171 +9492,177 @@ a.file {
 }"""
 
 # The little pictures on the host page: the wall's own scenes, eight in a row. Made by docs/make_art.py.
-ART_NAMES = """art dates countdown trash package memory match cricket f1 tennis trains house sky flight fun cities game message trippy facts photos guests clock scan
-morning note recap vote wheel door leave focus finds times people follow about google backup health""".split()
-ART = base64.b64decode("""iVBORw0KGgoAAAANSUhEUgAAAgAAAAFACAMAAAD9FjQ5AAADAFBMVEUAAAD/////PDwrbP945nj/zQC6XMEQYG77wYZ8IziC0PomyMRXLquWgm7c/0Y8qlrOvtIuEktgf6j/gr7/l0cURrRaWm4UjKpZn+Ox8bH/
-8LSASNmggvC+Mjy6Poi+0mgYTDLeY2CWpL7CnU6SWUK05vr/1kBHIniIOWzCh4v6YJZINS7/jHj/rtVaa9Vhvol4yMQLCy0cMG0kdNKXQ7HIvv//+Ij/eCiPjpnd6uw8WoxyQ5LmtGRayPD/3NlgTEbW6cRycIZ4
-5qD/pq3/3mc6o8udvdvgKCwaf4ZHyrDN0YsnbjoSN5EeqpbgqY80vnjaZrMWLEP/XE1ulv8wGycojFqSU4+gvf9ChfRKd2Lw1qD//9y+oPC+0bWdxbg2MlKqSlSIzonh03C0FEbCanAyPIKW4OZsLGKOdNl1tuw/
-rPDOTFFpQyn+el7/lh7Ohjy4z+VaZJaxr697ZVPOkmhfLIt5Oa5GSlz/wlpQRpZayG5McLx0S15GGF2ErNP/qjKwjW6hVMs7htmjS29Az8vseJbrw0MgTpbe1tb8qXmoaDyMjLQrnaqMdY/H5N7/wLKWIjR4UDwe
-ZL4ojMhIcIXioHSo0HXU01r+18Br2+94hJwcHlioT6NToMsbSGefnqOyvM5nzJxMR37/rpYUExjFU4b/6p2aPEouMDzqQzXOqm6M7KrgxIz6jKqe4v//s0cxJ21kV9nubasRFkSKEj7qhXtJhbUhAEr3j1yC1tKs
-3qfC09Hw8Pqj0PQhsKzr59ROgNFu1oIyeObYd2P/lYt4WtIeEDR2xIzp1U1PuPfwWlu2UZT/63iqHjJKvmYooL7/9Mj/zZb/xG7/3e3/ekr/ljIooFoVcHpwoO6E4u4sPmj6036LSr+n7e1s0P90zOeC4IxujKrG
-hlyZwu2+W2a34uc2THqmz+L7vAXEwbtGKKpZOH80IlxAOHhMlN9GZJbWjFre8Pz/sVoeHCjIzuCqPEb28dv2tnH/1Fp+fo6O2/m21/Q8tG7ksnSMZNirSrJLzjChAABJGUlEQVR42u2dDYBeVXnncxTZNm9XnA5B
-zLgGCL3QoVFD+Wi6ostYhmIRwmVYV1g70mnrZE1trHUxo6OINs1Cq6GupO2kpTEBXGtJ0mBXtiIJOjZ8rlFpq0lpFqjddi+2xmwcQtbueZ7z9Zyv+5778U6GMM+de+8555535p33/zvPec659713weqGtozaoLJA
-Wagat//U0KYa2kUN7amGVjS0nQ1tQasAcGn7XblnE4BnfYGffZ4BkMGaZQUuWSYLZTrrCQCfT7IbpLUAwGDvPMCzDT0AY7Cyi2BRBZiW5Vih5wAUqHWm9c4KXegD8P73x7TNMrEFM3t1RK7JACzYKsxlAIRlfMEf
-tmyQscFBNshQaYZlTJQxhvWgzqCog1i0CMD27dsTFL+/FICCy80/Vr4vMH+RSCMGUM7zswiAdgBZEVS/GwCFBqDQe3VErukAjIxcAYYMUAA4AfgRgbgFl1WsBQJQAAH4EQ7KPaZx4anBwaGhBxuaEvKr24U19ADw
-/kRrF0LLtCq/iF10TDxAFtM/DoCSG7sOSBVyXxcA6QEEAhSAwWX4EeG6jK+DBde3kB6g4MKDB4D9MvNRMqwD3qMlAL6qAXi2MQC8kWsAsOWrpQgQ0DoApL9XMUCs/9cAMC4qf8si4QOwkwrfFACBgHEC4MfJRwQN
-HQoGiQcYlB5gmamHhVhHyMjfPV/NXpU9yJTQIo3H1B5NyK71r2whDyBElyGA6A5gD+V83xCAN4GtaW8UgACAruBiKQGF3QXQToF7A1XuA/D9fRfsu+CCffu+H+wCDAJBAFBvAwB6BNklKAB4y5cALDMAPCg6CLNX
-ZZoAhmm5fVDXeVDq3xIAXF6+FLgV+UKU4Q+UFw09wJvwc/8FTUDTKJ4CsBM+2FgMQEtIuQPAl74P2oPx/ee/5HsAyYAhAEP5Yplali0rsEBE/dwj8LXgWUjAD08VcBg2NgDQqgu9V2X8P9IAYCfzYKE6ksYAHIbN
-Ew2tlv6EgBnf4mIz36be//6pKVZM4QY+FtO7cXnFtlCpqaKQW24iJuAAfInY96X8wj5PjpAuADYjigBnkJfrUZ496HOGgENDqoQAIDwANPwHXQCwzYtORqdsADQB91ON7+9KwewC8LYscwiYWbRobGxsEdmWAXA1
-2IvRMHm1BICDAOsUmwoBQFJqq2vYANj6WwSQLgC3IzYAgwaAkORkDiDLcF0WAqDAGKAwZQ9qb/Cglr0LABVNKwnNqdcAGP01AQoAVgUA5gAArRnXKSoumNqnAeDqTwlYQAYB0P4VAXpGR/whX3M3w/8orKrEdL6k
-/zVlOqOOq35aHdiuCfhqIwCUS+0lAGsyar8QB4BhSG87/1IAAqaErwCAr/++fX4XoAiQnQCXNM8NAIXn9U0a2n4UgLq2nRDw1doAkE7Vkrd/tgBgi1wACgeAwgDAXpwAwJQYJZj91BTdqjoUAF/+fRd83+4CUPwR
-6gLMpK6YuNJCKwCEyxepomcA1OoFblcAWGEV1b+//5gAAJM21AcoIEIANLR0ALaS7p+4ADKtr2RFoTMDgBCcQ1AIGCDdOgDJdlfAA7AgAf3C2gPgbVEAmB8EUh9gA8Be3BsAQj2A6QMWkB5AE6AAUJ2AaP8odKZc
-gAGgGCRpqX9/mszMOwlTF4C77rIJWIgGn7BKLZTWr2xhmfUIAN7+i0IO+8AjxAF4yUvCyuIYUe5xgMBUCaR1DQPA00EALvjS0xIAnA2w2j8CQE7uKQAK6ey7AYAdQ1KkVRKe/Z9KdpcwUhJVtp9YSwBYfcCbyDCQ
-LfIBKPS4v7BjAPbiZAAKDUCh9+KYOgIxwNNoJQDg8QWff/3rNQEkCiCDe5DXBwBiA5gRCnqAwcFk/SMM1NGfEmCkzKP6lxHwVE0C3rSmBADR/kUsIM75VwdgCuMIFLsQAIi9AoAfg9+94JxznpYWA+BpCsDnHRdw
-Dgn1UXYfAOMZpPg4WujIV1WQP0hAHfkpAkb/PI/JX4ZARQDe5uiPALAxD4DCmwNUALCrfQDMRBBzvEDhrbQcYoB0AKQRF2AAWKYBGDQADHYBYDAOAFRR+qs2E0agpv6aACN/bhDo7y8jIKMArKlob5P6KwsAYPfX
-Vj8eAWCKt25YmTXGwzYeAECVixjAABAaBezb93QaAFJoA8AyGwAeFkJoKE8OwHBR9hvhdoWMyKhMAVCIt+zUrKu/IsDSXxOwzDPrvTUAYM3bwEx2asaZCp4h/bYNQCEIoABwKCQA6lyA0/6nggCQ2IAA8HRwGEgA
-WFAKAPT2hZwPWFa4ACwjw0TrsrCuACxsBYC7QqYByIl1AUC+mfoAODY1NWMBMGNN4riTOkiAAQDkdgAo7PYf6gZ0eeEA4PUBF5geoLsHsIJBmbMBwPbvXhZYAQAcrS2sBcBdd8UIcPUXBEQB0EFcbwGImgfAuS95
-ybnnnsuKc/lnw/c8IU0lGR6zV1LOATg76gJuNA5AB4FlAChhpdAKAOkPBoNXhYbFpwAsNNfKZH7tBvIjAq78AoEYAHQc3xYAQIAGYKbbxA0jAIADEACcy0XlHxFsDABMMoGunuwLchwAmPzI0x9BjT9iE3DBjf/9
-Rnmk6yjARWAZDPEzBQDPgWMIXRScAkDAK1QC4K4yO5IH7AhezcLYMrM/AmZN5GRY1AIAHAEJgC//D/+wj4AEQHT3EgDffOGjALzjI8ooARdcMdk3qY98ZMHnyUyQmQc4x28rqOu7MAXbwWXvwrJ3heSfFQC4/VTY
-+JEjR77s2ZEwAJlnbQEwJS8FmUoBYIrRQUIUgHOF3wzt6XEAYPJsQoCOAy74QN9k3zscANyZwHPOcb7zoTT2AFj2Ll9/O7quB8C/TbIIAPxIOgBZFiKgHQDq27kNDQEwMn/k6SvgajCwK/rADADyXMCIdS5AAOAx
-MDjYwZIMAejHbmDIkV9WPeKb7O8LUoQfNgDrVW4VgOm48T/1iGcteQA5Ve9O48SmeOHCH1hZawAQAnjqxu9zu+Ij70AA3mEDMDJinw3UALgQdDArAcD00LJgzSNBCwFQBGseFwBINaWmXQCwK7cDgO4EkIWzuUn9
-+/rUkQVXXHEFyk+vBzjHAoAq28GMCAP7cTuk6/QvOwYAgF5EepFVAICbP+YeIBUAxwNcB1ZHevFCCcA7UOezJ7U3OLuvzyKgT18RNLKVOoBzBj0TAGC/LwJ/FHxwSB+b8wD8P27XXnst7OoCsGLFbHmAdgAQsr9j
-UnuDSQ0AuATuDyQAIyPkmsBzggCgzh0UXQMAFwIP+gOGoRQA4v3/7AMAFR8x+zYBqBQDqJM/7QEAsgv9RbKvjxLAs6ILGCGBAOofAoBFzdE/4wDcHTQEIJD2rRcA/DM3DgDsNAA/EJYIwOc+/vHPzdIoIAzAWrQq
-ALzjbKU/J+Bson/f5NmAg/legPIBLQCwbLYBkJcB1QfgB20DcFpDi6hrA3Dppd2CQMf6fNNdgK1/YCJoGZw8hU/I3wdomS0AhGkASkcBYQB+jFsiAJ/LP/7x/HPHEIDHHvt1bo8pu/RSvmkKgOkCsA+Q+vcAADrR
-Esrb9u+TLAIAP1INACCgXQCuvvq00xgsDLannSY2CQYv5KunvDQDwOses8wFYOScJP1pFwDyK/1jAIStMgBFIH9MAeAE2KOAPwjYj+cAQP7jf5BgCAAX/zTxcxpLJOBquQa0twB43escABwKFoyMJOmvAUAnoOWv
-BUBOAfgbzyzBA3nbpMLPPvss0fuv//qvSe4v/uIvEgCAcUYSAD/gFQ0AnwjYLwoAfvETCVYbAP7Cq7UH8BR+Pxjq/1jMqgIgugCUn+gvALCiu8E4AGI2WALAWgLgWWqgvTHQ3lgrAPxYdwB++3QBwOm/nQrAaXU8
-gFhC6msASuRXDAQA6Cv1ADdY8o+M4B2CdHyPmpYCIGvBjYNYGIC/ofc/COV7DkDINABIQCkA3AEgAPnpFQDAGEB6gkoeICwt6P+6bvoDAhyAkQVJJu8SZqQXtkzc/Yme6esKgLx1VMQDVLO3vvWtNxjjuQeM8dxJ
-xgJdAK9w992pABjTAPAYJOwAJAAJLqDpKOCxEgAeS7AFI9rOSbURauABuG8WcuZJJjoN+aK/a2hzDwDQXwCQ4gJaBuAwLrILmCCWAEAaAiOOcS0HxTXb1QGAF80pALK49QqAt7zlNM/9s4Ru4C2w8BeHAOB6ewDE
-KLAAGKks/8gI9OXaAxzmBv94+V50AXAzAd51UDEZgw38MJmBHRaYCiwAAGM3iA0CwNgDYoMAMHaS2EQBYA4A3+MWAgDK+Q6+BF0CwI9SAH40CQA3AEwJBN8iFxeACVhiAAQYWODoWU19AEDGc0OVADCRowVAwVB8
-vAPI3xWFLMRSTP6dSdsAbL9BbAQA2x8QGwHA9pPEJgzAxdTQ2X8Pze8CRDkAQF8SdgASgAQXoAFgBIAUD/CWAAATE10BcBlY4EtaQX0EQIzoNADdTQWCuP0YMXUPwY+xj8GqCrFcHtdpZeke4K1BU0IyBcD3vhck
-4AeqnPuAMgD+zAbgz+p5gBTzAABxufyfPfxZbowvUXMBYAw2Ys8F4KsQncmNKWeyjnqRBOAaeRI4DQB5WcA1YQAKVBxyIQCKAABAwA24oqRc/AdwxRwX/yRc31oOwMUEAMbCAGB5FwBknCMByPN0D0BigFQAaAwg
-WncaAJ+dcACwlhG5Be3NMflj1bMBWIYACD/f6cA2y2Db3w/boaHD6qi8MCQAAG/5CgBIKwA+ptPSO3gA8ObPbtAA8ObPHtAA8OYPDMxRANoaBUj3DvIfRv0/W0aA6Qe0B6CtWzZuITgjAKhV0UAAQDWTAYD6PgAf
-K7i2xcdwg2lRKFdTIQCAHgSQYYACQFgKAGDK1SeWOx1A7gKQ/9msADBRDQBDwAIttG79I7p90xbvegBFgABAduupXQDOFgUASLa/1CmY/tMA4GSgBgBzGoBnw3ZxhIDU8mtt8wH4oWtLTZwLUF0Aq3A2UJwQtPXX
-AncDQBPgA8CMg1dp4wFIV2F5gOoAqBfVBAAMOWgKwAppSlCeBJ1pXh1H/d36lpo/9Cs+AL/yQ90BqHMu4GpBQVj/7qZGAwtGGhrx5t/9bhoA3/0u6TfiIuew5qUI/GUvPEA1swHIfQDy3gCgzgdTAD772UoEGAC2
-bNkyggvfi7woG3HKR6AIF1kJAJDx3HcrmoocSwCIEwDS34r6IwCf/vSnufp8i5L+5m/+JlefbzH3cz/3c1x9vp0FAIwDoACUu4AmAFwtY4CJmpbnygNQYUdEWv7otCpX9bboqeBGAAzayjLyIz8/lkdCgFsRBAmA
-3iIAeosA6G3PAchDAORJAFSNAdTZwPYAgNa+xQVAtn4KwBblAWwAllVhgEwe3B839QEGDsFHd+utfPOXzza0VruA/6Ltd3/XpEu7gDZGAXUBMDFA1ANs8T0AAIBXBoht0wce3F9qUfUVANdub2jFMbamADT9+zYA
-KgbQLd8GgO+57HzZAuvW3gMQ0v9aS/95AFoBIMm2Bi32i9VTb6wnnwXsf1a0ax0Asmz79oxvYC82sIefDMsxi5XEYZHO9HH1LrPMeV6f87yejPxH6iFe6rFOwdfJvDomH/8ny8wn0wYA5vdm1idO359SwLyvSgBs
-jVocgKyw//VWAPD60Gx7ZgTfrvSXOVNglWWyDv7Qd0qe1pUV9gepRXYW68Mmz3aivyeLlLYGQOBvZQQACwbyf8YBeP3rX58ifhcAMvsjagMAP4gSLX+7JXh3ADLiFTKvVVuP6XMByMyHa57sSVpZRp/+VVitnYJS
-tOkBnPdlvaeINyAABB4RxgG4IcliAITaSBSAX+YWU9w5dm2pB1CKJwHQxQMUTusJLpnvAQqrW3BaZeH//l55APpejgEA9GMzz77slQfIdJ9OBM9sAOyWHwaAPq/Pil6ywgHE/hAtL+H1tfan4PbV7XkA5+9TN2Yl
-7ffUpQvY2tWaRqHd2rxzzANgfhTQs1HA1iRrHYCKPmAegIYAXNrQfqehNf1+/E2Jdp80t/yBhnZTQ2v62LqtDe14B2Bdnlv6ewQ4emaZ2Iq9mzflcwaAFVszumRcU75mmIB0ZufBGGNbceH7MABMbhiTeaYKuwLA
-GP+RK19EGRbLch8AfdKkfQDWreMArFtH5PcI8AAopNBFIG/K55AH4O9pEhexRxC2ZpOTqP/WyUmaFwBMqoUXRgFgclElLAkApjYguASA6cWUEQDIN0bqAzBWCsB998UJcNt/AW1cDKqJ4IXI670NAGNiK/Zu3pTP
-AgBccdhzwaUHEMd1XnqASbFuLfEAvIYRPdkDUACMA2DSA8QAYIz/MAEAeeyFuh1S5LGIU7AIAMbGFkX0RwBcAu6LA1A4q2nxtk9wABiVQo/e5OdNeX0A4k+07OuT8qsF83wjv9Tr5rlB2+8THqCvr4sHICXNANBF
-AQBYLtbcPM9K3Aqv5L5pKH8mAViEj94MAYCOxQBw5plnugQ4AAjJsa8vuNCFkR3zek8A4O17FNo4l1nupeCjIq/39QGgz0rJyNNUDADaC/QpbyDkl3kbAN76JQYxAJjTATBRlh4DUAB+R2VpXGB7AHQC2gNo1f2H
-4NgeAAEYu2lRDADdtxAAzkwFoAi2+0AMAHLbq2nxtk+oCwB5ZJL+qpoBoG8SlslJuTd5vMOXzPfRb/3DwRWiuO/YjwLEVT/KA5DG79AQ9AEAwFgEAOsLqUJyAOCm8i6gkO6/UHG/0+79GEBoI4Tnrf0m8AdKdszr
-fT0A6G3WyJcVDQCNbC4AAK3fdAH6FohTrNQDTFEAbvIA8L6TrAEoMS63td5kbU0dyygAo8F23ygGcO605xKAHp2b5eGZ2mMKNqyPzV0Amo0CAACIA1hQfgwuNQLpAGTZTYXY85S1h3IHgNFR6f5HVdzvtPsmMQCL
-EWADAE7dADDZZ8qht5f9fgiApi5kZ0Pbvl0LVGsqV48AWKj1Mz4EMATkVQAQLV+k6L5wX+TGADdZ25saxwAyAIy4ABB6clJJrrp4bPSqnGcm5zIAL1dWDwA1B8ACzh/0dwmIiQ9PccTWLVbRzsV8ub2PAyDavNDp
-JmsfjwEWVrDMjgKwDIXuUwBMai8wacphuCdj/jAA8nklo5VNADDawDgAL395IwKMDoG+3wOAI1CiPzJQ2dzon8YE7qhA2J1gdQCwTQOgnH6fDP2hyVsA9HUFoJAAiO4M94kENNKfEwAAMAYbAcAW/rNFaLuFJ7ao
-DLGMXtNhA+AEfgEA5LkBx76A9qIX1SIAI39cR9X4f1TlabmlvyKgVQBI+6eeYVKOFfv63iPW97znPSopACgkAIws3ODjSgBARD/ydbCPIYQHbuHL6OjP/IwBgGHzFwAIvbeoH75uCTR7c02nBYB/OyLm6x9CQLb+
-F73ogQfqEFDN7ryTEtAGAE4M0NenYoA+t+d/j1BfGGZtD0Bl5DqlAoCOY1SDQxCy9cetAIAjQDzAyy0PsF17gAgA+kJgC4DgDanoKCCOgAQAxvVVfcCpVe1OY5BdWJuAhakxQBUAbA+Q2AWoFi/QMR7BdwDoAW65
-xegvAODiM9oFKBBQ/i0h/bUX2B4d93exQAR4U53ze7MCwFGwOAB2DICjf4wBsHxFCgAF9AH1AUj2AMoH2B5AhQAvd/p99ADBGCBzAchrmC/mHAXgqDKLgIULIzGANw9gAeBYC6OAUdNp0FhgNOYBRr0YoPEoIK9p
-sauDghHiF75wjAA4unv3bp+AhRqAPvcOvyoXuPNvGIBm8wBNRwGN5wHIfGwli3mAaj6g5wCA/oSAhfbDyxdWU8u7+RsCcEjYsZkHeOYZ3SCfqWMagP8YNnZv2MoAqILAqfUJODUFAKE/JcA2epvviwPP/rDLZLvf
-t2+fTE0KAIpCAKAHdBXmARraM8Ql1wFA3he8BgDihbMPwKlU/1O79v82AEdLALj4Yp8Ap0zrrwiYVB6gEACQMI5ah1sPAVBXBIGgTOjK87iGLMtgzZ6BJQqAcPOpAHyhkjUE4FSifzoA/L8pBUDer8CV3y4LAFBg
-67c8gAvALVEA+IsbdwHkiiAUXkDAcImZEB8giAOApQhAfu+6/nvzThgAIUM1AE5t0boOAEB9Hbf4BBhXrxZuECa4ZRIAUF4CAKsEoJAxQMwDxIy/eKpZEDj1DLkiiHoAWFhUf+EBEgFYvXp1/1AZAFTcn/7pbits
-24Og+whwNwlcowCgyhfLvQTALisHoCjsGKASAGzURA5lUYScA8RDPyPHgQiAuiJIASA9wDPPlBDwTLcuoASAiYm5A8CRUsNun1kEODWkq5+cND8Xq6u/aVk5ADVHAYUBwEwExX2IAICRaSABgL4iSPb9JgZ4piQG
-eKY2AHB7nEZdQJsdQXcAWFcALnZWefm3Vx4DoJGFAGARAHASmEkPQLqAXowCTBB4Jg9g4EqQM4n+ExNtAbAqbG9+86o0awpApTtaRQD4Z2E99wCj0gNQHzDVdB7AAMCCQ0F272oOwOp777UcgAsAMPBHjv2+tj8K
-mHpZFIA39wKA9R4Af0js4j/0zS7zAPhDAQBCoPrnyKmckhiAMXIesSyKCHmAhtYdgHs5APd2B+DUtgF4c0sArL/55ptJENgTADgCCIBuuzH9IbxsdxTw7lJ72bu7mQWA8iWlAIRiAN9+n9ipgVsdJgDw5uYAAAE3
-3ywJgIdpuPoDAP+Vm9G4Yk4CID2AiucjANwSAqARAVPlHuBlVTwACSZsAD7AF2r5xEReDYBTjexifxAAOIgAPPXUU6vguyarnuO2ih970YsiJx+6AcCrBAC4+WZFQAyARlbRAwS6gIbWUP9aAHDrAoAR/xRup6Lu
-5igHAC3sASQA/+Qu/xRE4AAYPgUZX2U9FxkOEQDQioIePXBgsqH5McAsA/CpuL3sUwlmACi06EXrALhDvzIAVq2Kn4GMAAAMyBp32/oeOBAGQB098MGG1ngU4H7R4ycd63a8of4pALgWAuDt3Dz5Tz31lFOkB3Cs
-HIBVq6xA0kSOq+IAHLAB0MUSgDMVAC996UvpUQ5ABjryTSZXlUbDQthlRnP+Wz6IC99/sPE8QFMAqp7F119gdQGobOKFeUMAnioz8WtKq4QBcPW/mej/0pcesAGYBI35MilXmRZcTGIJL5g0AMA3R+QNIhAAGU/X
-8wBslu1ShwANwL6wsTeGTQOQuwAI1Y4epYLjlKxLAOzzrvqfckoaAOvFQF/oj2ncJgIw6S8f1J6Bp7NJ6gHQC0zCXgLA+PLuUXJ5Z3oMcEw8wKe5MdYSAIhAAACi+Gte8xqHAAEAf21YVhgRoP5PnRIAAI+6ACAB
-6+92/18KAKejKgDCG9gAfHCSwQoewAMg+aJQeBZ4CgDeTYFcAEzclJbSAFxaDwDZc1kA5KtWAQDyTxx9jdT76FFZ8hpVYrpuAGBVHgMAFH4u6vyfk+YAcGD9+vVGdQXAmSIE6HSkd3D0PyD7d+7rxY0hPjip0jIE
-mPQA4C1/EjoCNmk8ACMAJJwNvCUZgOJQrwD4dE0A1hVDnY4DQJ4bAFB/i4CjpsACAF/4XFxg0875IDJ21FLzAGn1hIBOp8PhWI/DxQOODQ8P866cb+CHL5PDOj2Mx2RaZId1oaqiYoCqHiC1CzhU9AyAS9vzAIIA
-obYFwFFTctQmYJV83XNl+guN5SRS+GhMf0NAp4NDADFYPBAAoKa9AbcOAGy0ZQBKPUDWCIBP1wOgv8jXrfMB4AhIAEgXEAdAv+q550oBeE7rLxlwj3YHQFoUADhIhVV58TJM8HWYufq/4Q0UgNqjAK5pXtMDZIez
-RgBcWguAoaLT3x8CIFcAHDX6H9VIHLUAMC+KdAEqZemvCTBHQwDQLsBwcCBsQuhJB4BJDQBP8d5+2KljA9BwHiA/nNfyAPBc2awJAJ+OAwAhSn9VABCBo7a5JY78eekwkPj/71r9QGgYSABgRH9NQBSAYbwhxLBs
-6iYvvzSKxXiDiBUrbP2RgOYeAJ4GnNfxAAKA2vMAYGvXrk0H4MwzzyyJARQBCQDYd58qN/80olMhCIA1CJRXAsQBQOkn9Vbl1co9wCR4AQ7AihgAehRAvx2cGAOUA4AegA9dZhkAbh1hBIAnn4zMA1gI+A3ezjv1
-KwPw3RIA1gcIkPrfWgIANPFJE97LPAFgWAGgGXjDGyQBah7g3XIUMOqHgEPcagOAHiAMgIgBmt2iau1afZEvcxjwAHjSAUC8EJ5lK5zC4cOrAnpbJSoENC853PRu3faT/CwCSGZ99Nl/w1bLd/2BSE0Or1gxuUIC
-IAj4jDDjAd5tjwIYGfJ3ASAhBogAgKOAJvJnpQCgRBqA6WlOw7QwCgAvPVzA9dUaAF/vVW7+sHpJp9MuAJKA9WgT67VNlAIwbMcAMm8AGF5hGwBw3XWT1133GX8eYLTCIFANA/Mm8wC98wAWANPTT3KpnzQElAAg
-Bafn7JyCtgHYzQwBluISA3ERG5Gd2QCUxwAeACs8AIwHqHxNYNOZwEYxAAfgPh7t8a40CMC6Yp0EYHr6la/kUr9SGBDA2H14K+EgAKtuvdU5a2sXOAA8sRVu2w1Lkm2Ddds22GgP8D+0tIzhGsqFPQCO9kkMoPJ6
-GCgJICAIACapB2gyD9BoJrAZAKecUgrAumoA7NZ26627bbMLfAD01jF8KEMAANhskx7gJFTy3ynFhWG5yZ1ENLfSa9agzGuMqbwEYI1jXH++5QBw+8yaNQuaPnOnqQf419zgnHvd/X33XXNfGIBORwGwjhPwyldi
-lyAAwC4AXnnNfQiAjOiqACBeYjzA1q3i8S3cF/zt3/4tdC4///M//0d/7vlSAgCuRNAsAYDMqc8BWANXdlGJVV5c87UmaLMGgPAARRyAUxpaGQCddcLAB7yS2BsdAJRVAEAaAPBEXQ+AG9qgD0+cpCU/CczkYg5g
-Qkva4U27sybV5CigBQC6eOziUJcKhxraxMQ1wnUGJ4K1/oHrAeCV10yEAehiFgCgexSAYAzA+36xbrUBkJqfpPR3cqUArDhjzZoz1qyYfQCaxgBNPcBEqa2Ta9xaAKDNYaCgwLP4+1f6r0EACAGfKf/5zBv40gYA
-xQvcmgLQ9O9L/3/GGWvE0rGbeNwUAN/jBhc8193PAzAXAOAN/www4wLIUGlWAcjoc7adJ9pmJc+Q1k/ttZ+9rcsy9WRf/ZBsbXy0X4ifdTDwk4XrdF6t0brW28jsB+7Kv2e9lwAAMzNiMxNY1fGZrapMpBUAGX1m
-ufooyP9KP0v6YHiR1QCsOQPCAAPAYr185jP/y/vpFQCZ9cGZR1g7zxIPPWvafth04T6z2wBkPSNbiqrF1mWqXKTVgVDd0EOv6eO3s9DT0D0PICSdsRYsIMdnTK0ZAoDzu82jqcn/6j7+WddXIeAZXH++PfYegBJc
-kJaf6QeqR582bj1n2/weCgAVRANgtXZDgMqvW0cACNXtAoD+n8oAgFY9Y8svvIJ/XKU9D0D+d+9/pQBY9WUMgG1/hUxVAqCJ+LD3P8HMoTjFAxReKwh7AOv3ux6goK3atPKgByjSPUDgnUQ8wEySB5jZ6nQBEQ/g
-fpZlHkCof8YKMwqwuoCotQ6A1Wplizet2PRj4RAgDkBhxRLdY4B1JL9OZJJiALulmb9JPVksBvD6fwKAHQPM+AB43i+zYh87NqH19TwA2SZ5gN4AMD8KmO1RQGx+xDphUmLzABynAJxyylayLQHgIm35G8VFTv/m
-opDFjo5bNq3MKwlVAttm3QN/wLb9+/dv3LhxDzVZZ4eyIw1tYUP7SkP7yYbGP7T6X7TkL24MwHRlACz9x7MwAPuVbVSmERiwCJgHoCEAv6dNS/x7IYsdnfYJ6FDBowDgBVrjNgBS3f3ENhIj+msC5hYA9udbXnrc
-ADBdCsB4zCXIQkt+1He/ZUuWLLEQMP3DPAAEgAWWQV79OZNz67QGwHSoE+DJflIQ7AHGLQCEg9+/3wMATSEw4BAwdwAINbGych8ABguDVV0thVdM2Wl1cJYB+AljPgAhAmIAOPqPO/pv3KiU3yRsiTHQf/9+hwAQ
-MecL/uQm/bwFQO7tEnos4gHML3clp+V2ujUApsMuIACAq/+4pb+Q2KjP7bbbbqMIwEGLAAUAXTQA+L/ODgBVu98gALL1awBIWniHOQvAdNAFlAIwbgGg9d+4hMqPAKAJAoRzoAQgADmRPz9CACiefwDU9wDU/Svh
-aXfg1mkVAEMA/GJP8qj+457+S6j8mx6+7TaKwH6PgKAHQNu2bVsPPIDzzKbGAFhPIYaFwaoehIRPw7LTzsOOZguAqHmK4pWAPC/+KGgu9iLv8WLrj81cSi/sejSJAC92CbBiAKsL6AkAzkPb2gWgjpUAEAIhHQA4
-HpfdHPXaNNzLEISWF4VKAAoJQOH2GL7+t92m1L+D2/XKboNyn4Byebvqf6SW/oSAevIbBI45ACwMgHqXcf3lUS+qA5HlCsbz07gfL7DEjRhc/aGlK/HBNl9vENgUIKApAE9VMTJpoYrmKABKerskCAALAEDeZon8
-eHTaJQAdfYEAaCAMGt6oUQJA9b/+ei0/BwANAXj44QABswmANWt5/ADAPACs91mmPz867RJAYwCM+wqxNwCM2wD4+l+P0p+OtlkZL31YIkAJmAcgMgw0zt+4/9Aw0GgcAYCVAsC1zWwCaAxQjIsgsKAA2OcOBgYk
-AET/6zdL9bldBoYEcCYsAkD+PdnxAQAzgX/4qbZOuck2BuD3Ah6AxHihPsA6ygGwZ3dEwCdjADHyEz5gWgDgzBqCisoBaP03g/QPoV0mDQFwCdhTGQA2ZwG4iih7VQSAq/xsyVSwvzY5FxAzb34P3QKJAURZoQBw
-Z4zw7J+r/+bLQH58N3ibDyCAIyEQ0ATg2cFqALB5AHoCAEVAun49DyCBEF2BP2MoT//KDkDIv5nr/ZC8B4+800vnoYcEAdIH6CtFUgBgaj4g0CEc61HAd77zHanmd9CuAuNZkdMJWg5bzMJLSk4Hm2lgOiFc93Rw
-FwAIAmLQp+cB/FjAqq5O/29aQtr/ZZd1+Bv5Btgl3ACA3BAgzhHJCwRcQeGZ6DYA1r/sAfD3lUzrr0vaBkDpfpWdoOVWYWMAvqmMTPZ+s4JFrwaaFtesjSsgEA1/SlgDsInoD4p/4xsaAG6cB0qAPDnoAbD3yF5u
-fEfPBrUIwN+7+s8VAGjIZ0/92ieHTEfQPgDuiUCZkFl5/dc4rtMUAH3672Gq/yVc/JO57dq1CwD4xjcIAeLEgHABLgDF3r1FDwH4e0f/NgD4Dvr2q4jK3xHuXXh+r1z/hjkHgH0mkAAgms14J8sKni6mIwA8fIfR
-/5JLQP6Tt+0CAxokATg5LM4MBQBAB7B3rx0FlOlfGQDX2gDAbtROqw+6BeM0SBfgiu+fIHYvF2kdAJB5Wrf16WmRVwAUcQCk/nfcAeN+of+uXdvAXs1tFydBEYCzgtoF+AAAPfMA1AGgpnkACHlB6nEEAPt98TUX
-FN8FgDoAmP/R+r96G1wyDhd9vHqbJuCyzZIA1Qe4ggIAR56/AFj+n4wCaDlU1r2GMwy0B3tlJ4rbAsA5twtfZgL5p/keAIC88AUKhOmioOEiAQCnf/nwX+q/Y0e2R1wDlm0TBOQwI+C4gG4AHCnXvyUA6p8OFk+g
-ATXtREm5SMuSOQEAub6rUOs0SWsApkn7l8w4PcDpD8HwD/UfGNiIp4Y37d+DBHwDxoMeAIFbvnTsEkbvvOXZcQRAeCLYHhTaCLQIwLS+yH8cXb1w/hgDQIsXGAwpAEivMWD3AA8hACej/ps24aTwHbctQQIuUQDQ
-PsAD4JfwJ4RA+B47cwAAXeakwbivV6L7deYaANO6z6cAQCwwLkK/Id0VxAHA+Z+Tt23bMbDpYYgHeL+/+XpOwKthONghLqACANvkWnKTpdrWJgBXOeLariBcRweBIRfvXxRSMgxUBqLVB0CcAJLfqFYxwfi4iv3H
-SwAwPQAf/W3LNm46Ped9wcknX9LZfNv+gR2v3nWJ1QfMA9AbAPAXZvUB0GMAGgdgODitogTL9ocByPYsuf4y7gkG9uzYdclDd2wCAHaFgoCJBJvjAJx6lTInTS1WJxAEupNA9LJQOx8AANo/K3wCorMEMQBoEDhN
-XH+RCMDG2zZ3Ltm25PTNm3acnJ++aX8TAMosJiyrCEA1BMyrTm1obQMgPECetwpASHgXADoIwB6AA7Br4PRdJ2/egwAMEAA2twjAn0eM/XmazREAyi4MdS8PKx8GgguAc4KpANhyFqSdm3U6y6Zjpi8F0OcBcBJg
-YD8PAU7es/nkXacP7OJBwEYYB+BUkDkliOz0CICc5S9IAPr7+wUB36wHgGPTzpdF4JRwHIDrCQA7EIAdmzafvmTbJQKAkykAm15oADz33HPdAbBPAPtfC3VrRQEIBHv6aoFvJgIwrb8cMj1uvhGgrwzuBsDApjse
-umTXjj0DvOFfBuPAWQUg5wDkFQFIR4C+Jl3/MAEtAxC3JADMVUAg9bj+Moi4UHQ8BMAeRQAB4BIAYD9EgSefvOuSb/AQYKOYC/QBGHhhAKAfNZoSBJZfClZ3KrgCAPqLIePmyyFiJd8NiAMgXACMAzc/BJeEXXb6
-w3wUiCGAAuBhAwD/Hx599FGceKq1/0TIcgQg/0SCld0gorv8X/nKqgSjD5t1jzUG4JcTTQPglDsAoODT5MpgDATUdYHj8vLQKADKBcA4YM+S2+6A7wVcv2nTAEwDnGwuCbAAaKT/8wEA+3HDzwUBCF8O5k8O2ZeH
-twsAcfAGAPx6qIwBxhUA9OqhPaEgQMwF7tmPXw9fsnFATAM5gwAJQDP9s4j+CEBeGYDuCLj1qwPw3FwEgFwRrC4DNxeETusvizjzAREAcCoICICLRTZu3JPtELNAl3SkAyAx4MCjDe15AMAqqXoZAL6Lt919aKK4
-NQC8S8IJAIW6IHzc/VaAZMB8KUT2AfJ0ECfg1Tt27IA+fts2qT/EA3YP0BMAcg1AXh2AcgT82ikAfFuagGDV3ALAiujUt4FIEKgvCFffGHQI2OO4AHlCGAjYBZeD4XVhWv/LLnN6gBcaAKuiQaD/1TD7BBAdHtKT
-QW0DQL8iroaFFgBFGIAl8luh6pIAvCqE2za8NlR+OQDngS0HMAcBiCMQquuIHAZguIcA/E2iaQCccil9nk+Tu4LAvQCmC3JTCDkljN8NsDsC+sVAcTpAEnAJXhgG14PC+M/oD98T7ykAOQEgnxsApHkA/8Ivd1rY
-vYWcBQCZ7K0BgPleoLoriDwFVIibQsTuJDtuvhqsTwghAbn8Roj8fgjV/3q4UEx9QXguAtDt1nBRAIaTALCycwgAS/Bp9c1g/aWQCAH65gDkukC8MlRcHCwAgO8IXkb0v20JBSCTWsLQLpN5nhZDPVksNo/C8qgs
-F6+L6K8AyGcVAKXxt7/tZ4crARALAv0LQtoCwP12CP1uyLg5jsf6yQvk3QHUZWGaAPWlUKnDQ/IuAfpSgCXyDgGPClFRz+XLhcSZSC9fvhzLl4PocAzKMtyL+lnPAPARiNVLBoB4gGHCw1wBIKg/BYAS0E9egwDo
-e0OKewPJ+0IYAB7i43/S/uWlAAqALNNCZ0Li5VZD54o/muGPTKtyKInorwHIZw+AYar4cAkAiR4gfMNY94KQ7hInAOB/OywKAKRzerNofX/oTcYH3IHfEEYTt4kQN4ux9Rd3jkbhFQB6wfYtGrrYKwCWZ7rPEPWu
-dcwD4NpyK7sVfDfxwb4lrYsHGJ7LAIyX6D9ddrNIvJJ8z8CAT8BmeZcAvC+EsDuo/vKrwXsoAI9m2PJxzXBVQpMYAPCAOjEAcg+AfE4AgGaqDocA8C8MiZW2CkD826Fu8Bd8YgR9PoQmQNwmAk2qL28ZSPTfKJ4f
-wpVcLgR9FPv25VggktIFYJEowLrLVfVHewyAQKC8xreGuaR8tX3+sDUo8AH49twBIKB/Tvv7AADjPgCUgE3y9qCb1a2hpD0c0j9rOgyM6E8AyHsLgK2qLfG3xc0o1USQQOVb1sEut4iJTwb1BAA5KRSMBiMEDAQI
-uM3cHFIDADePdPWPAZCpQaAc+GVqgDjrAHS3JAAcDzBMsnMKAGdIGEu7dwjxCJA3i0FT4sP8r7xnONU/DAA4fDLwwzhQBgrlABhj16ZZCwAMa82Hv21lXB6+Fcg2fmRMiwBo/YfCAHRCBAz4BCwRt4a+Xt4eVKqv
-nx5h6R/xAI/KuD8Tgz0xAJirAJR4AJLlPMh4gRwcPvYANH3u3Q6XAHXDMGkPW3ePl4+OMfrHPIACQHkAGQs+jwFwPMBwWx5gqKE1BsAjYMkSigCVnx9z9Y8AoAd+BoCkGOAYADBsje2szHBaF9DIFnytoflPAc68
-J+3qpwZnIQAcAuRN4xUFVH75FDmqf1hWd+D36PPeAwwHRgGYaRGAokA5MYF7KIOl+BpJw/FSAOhjn7NMQxF+9DICsMN6Vqh+bsAS8vSITeYxgnss/VseBs5BAIZDHmA45gHUs6fVI6hFoXqKd1EOAC5SXyK6yijx
-C4uA4HPAsyIMQBYGgBKgHg+nAHAfI+fof3wAYCaCSCZ5FED116sSQFAh00WCB5B6F1+zRLcAKIpUD0C6gDIPQAmQjw7SFNjyi3uLE/2Pfw9AB/7DXWMA9bz5wgOgyFI9gGzmX6M+QKe6e4CA4PYT70MA7DD677EQ
-2GjLjzWsf6BXAFw7NwAYDnmA4ZIgsAh5AJJOiAEK4gG+9jU3Hii6AFB9FEAJ0E+I9gHQPiI73gAITgQNdxkGRroA1d36AHSPAdoZBdQFYIcU13pWvADAeaa89f63HeceoPfDwC1g+7Rt2UIK3OQWtxq3P2loyxva
-9ob2jw1toLblOWwebGj/qqEt2BIkgGQ8Fiz9980D0OE69g8MnFBZf05APlcAcAkoB4Dof8wBOIsbkwv+MHYWGiNlInWWPgSLzMSlZbAwBokuHiAbEBhUA0Ccb3QFZbAyhgkGC6RlmUyWA8Ar6oSwJADCBNgp/rs8
-/ecUAEpwUWaXq7ypf1Y3ABgr/hG+1FhKwAC0/ccfBx9Q3QOEAChg5X8VxC9gKQp5AHJJABQ2AEUSAFtKAZD6IwH2K5oC0DSIEo2d6VUrK71BEACsmwiA2JcAkA08nmWP14kBogAwbPEov271/ADkeweA4+E9APTv
-s6u/saFVEfujH/XTWlDHA7jt3wNA1vqRqMHH/SP4wzdR40o+nvX3P169Dxgo8wCy9aMHqAAAVZzhNzWrAGARoFNiT08iWpWFjIdrWIsAhLoA2fdrT0BaPY0BygHgtboCIPTHQKA6AQMeAEz0+yg2e7CwYoDKABCH
-EANgXykBau+cRyYdRm39JQFG0q9/3Wwj1vFTZzW0uLQ/UsBS4LYEAPD/j1cfBAgCBjwAHoQ+H1e+4I90AbqsbQBCBLgAbHGvJNh3bACIxAA9AiDJeAD4uBgH1rOWh4HE5yfGAHZYTwiAnZwt2iciAOIJegFA/SAw
-ZCogpK6/JwAkWmy2oPV5gDoAOCM7WWDNGJqgcIul/9wF4KyzSEzA6gEgP8EWAOC9fcY3nSQPID7yWQXAHdzt2+JNGvvzwS0CYDt+pxugsV8FD2C8wFl1PUBrAPBwD2YL8v4KABTNAUgZBXinAYTA4j08Ikx3BK78
-PN8mAP18aQ0AywPU7QK66p8KAMtyiBbzWQZAb2FhsJYAQBGg8msEXP2xbmtdQL+z53bnnXLbiY8LymIADQA75gDkOY4W/T4gqKq6jioBgL9yDRQnCbIVc4lO9QX79gUQcORXCFj6y6qtxgAzM2KV2ztnuAEAuLeO
-z8oooNPp8E+Ob0vqfDjNpP4fztwDcWnTnICnvjCaNgD8FcwklAIgdKX6FwX8SAICpwN7CUCGwmdfOSYAgPoKANbJGwKAswX5h0/wDjwRNQDgia4WAaBw0kUUAD+sc9t/QXyAK78BoChgLeTepA8fFmmT0Un+QvZG
-1ef3U4FnZooivJ8tANQNSgACeZuKZgBw+fMP9384FQD+WT/BP7Y2AQC/EAHAYcD3/5oAV34CACor9mKRZUr0wyqpjiIAzAr6jMh3foUKDh1BFIB3NrAYAJ0AAHkTAKAXCJY2av4eAH+lr7Ry07AUuA0DQCDISgDI
-tji2LwoAafSShgAAb2R91GbQ7H1RmD34AdgT6wUAHc/kudtEAPJcbbpbywBUtgWOniUOAAmgdQteuUj1AIoAB4A3aiX7IwAoMBQifX29BoDF9A8RENQ/zy+ETQMAnsBRwOwDIEPAbgBIX1HwxYsBtAfQQlvxgILE
-A0DIC23c3qvyEgAYg5Xp9Z0sQfssQwD+s2edqAPIWe7VDgGg7i3QBADlBBgsDNbuALzWk/e1JdK/NgJAXH8dBWgrms8EUjH7hej2asseBuCdSnT2TpFLIeCdWRCATgkA3FIAyNsEgAdxT4gR/Cx5gCoA7GsLgK9/
-XcvL168bAD760b5OdwCY1h5X9AIp+icCkFcDQBFwYV0AxEygGAVIAJ6A+L0nAIQmgeQEQFHouQCZrAiA6gqqAsAj/swAgOVZX9+dd8Y9gBSe+IC6HqCLA/AICIl6odC/IQBCbxR+dgDoMgisA0Chw8CkLqBPRPp9
-d8p9n+r5cY8AOGMAAwCNAZIACMcAna4A5F0BuPDCDyXrnwQAxgC9B6Ao4KcbAHsd6wpAkQqA8ALSFyRb01FAVQeQAsCHHnkk/1AiAAtDJobvMg1LgdtQ1VY9QJHgASoBcLiKB5gLACQ4AIeAD0cI+FCa/mEAKljr
-XcBeAID/l672WFQHgKQYoL61CwCrAcCFH25icwgAJWnpPMC+KgBUHQZSy0pyNgDNrHIP4AJw4YVVJv6SARgBmzUALEn1MMA7IaRiwN4DgAGfXzKjjALwWwGrCUBKD8BsAi4EAC48EY6cWMdARHyEaUD/kRGvfKFb
-vzEAez3LfAKKR9wTwscYgGK2AOA9WF7qAi7k0V5+4YVNAJAPsY0AMBHWX5W3DYAVBsrRv5oPcAeB7QLgNm3l+Gl5AID3vrcJAO99bzkAGI13AYAT0AgA/RhjG4BfBwv4Bqd+uwB4pwMLMh0ExXu9mLFlAApbaKe8
-D98PBaCDADD2W7CoPWMsQfysOwDydGoZAB/60CMfaqD/iQvJg6xtAAq+BHyDU79NAOhcUBY8GWzVanMqOAZA4QCgjtoegAEDAgEJQor+7QDwyCMSgHr6n2g9yjzsASwC3PqtAWC59sg1gX5VAcCf1APgT+wYQLVu
-19WT8ggAqLnYQOtPAyDBA2QpHgAAqK+/DcARbQDA/9UAmPIjbv2WAHC79uBVwSb0cwD4jXoA/EYgCNSt3nH1sbSMAWj7bwUAc4O1LjGAkLG2/jEAjlgeoASAn21oC7wmLRQOfS+ARv+9ASAjAMRF97sA2fKZ9ARJ
-MUAGfYALACPi61vsJQDQxdBBhL1EDADEcGI2ANjny7/XfC3Q2F5n/NcDAMDPF4UPgC6nALziFa2MAs6j1gnfScsFgL4kTX8ufiRODADAKx6RjigZgNeWaPzashKcCNqtbB/Rdq8tv1ac/H3IfpxbXQDgtZPEQFmS
-cLLcOph+BYehM/mKV2BRqwCcl3UngFn6pwGgLhEKAwBX7hKhsSbK/8VOMw/AFf3Zk7p5gN2u7TVNfZ/5WqDkYsK12QWApk+YnD0AsqgDSPYAMQCOhByAAuCLX3T1P+LWL9d/9+7qAHA/oPR39hMhaw0Aruwkb9oe
-AKT8ox81AEBaANDM0gDIGgFwYlz/E4miR1wAAIFfd/R367fvASQCHgATEz0HwGnmjh/gonO37wDwive+91cTLcUDpBBwXnUATozqf+Ldd98tP8m7pVEAJia+qMu1WfW7BXn1ANi9b68LwMQcAID3+yfQLO8GZg2A
-rBEAJ0ZnCrSikIBowAHA15/U7x0AEApYAEzMBgDCbAAyWu5wIrqAVgHoTsB5tQCIzhQIGW+91chLAaDl1Ex5zwDYTYZ9cfl7AUBhpTNaDqbiBAIAbzd886uQMPtuAMip4PMqEnBeTQBOTAYACLj7btS/rz4AP+Fa
-ZQB2GwAm5hIAjqEHQN2Z0F7uEzxAFgaAlRLgVl/pW4ev/StXnrAyxQIACCuKu/uOLQC7DxgrB6C/HgD99jBQf5fRBoCWlwHADABhAsJTwedVcAHM1/+8oKqZxCAdAOz9Hf3vBgKOGQAHXCsDAKyi+GDuPEAQBmM8
-BPQqnhDyAGECAvoHASjrBM5LAuCElY8/Dj6giQeIA8BuZikxgDN7WS0GOBC2UgDSIdDV4wAETc79xbsAFQOwFA8gzwWcV4WA85IAyFbC7SBWNgQAtxQA5SHAV6QEgUn6BwE4ELcuAID9RqlZVfNqAMS7gBZHASUI
-BGuGRMXbwST2AREACglA390eATczVvQUgAMHqhDgAVACgVutLgCv59YWAP8SNujxddcvduGKUf0xEOhut6PdeuvtthUF7vr6SBljN3PxeQ9A67cPwIEDlQgIAhCAIFTl43UA4NojAJKBHgGACFCLVQvpn/EQIHEQ
-sPL2oEn9fQLwni+0ZtsAHOhuiQAQCGKHawBwghIe9yc0PxfwLyXWVf0wACB/agxYEQBP/xIAfjZFfxeAAweqElAKQBerDIAMA/l/pEt6CUCKraxneq4gqGw0z25nJsvaB+DAgcoEzDYAvOGD+rlwAXMBgDxfKTeV
-TM4V3N7QGgNQzFsjWwmfr9hUMjVXcKzf/zwAjQFQl/tUbP9yrmDuACCf8F3Ip39bD33Wq3gseRF4Crh5cnDhPDtcP1FY/YXAq5y/o545rP6m8wxi+h7t19Mnlju/x/ob9J3ohysXmX4H6k3TfLjeSu1mq3kANVcQ
-+DTIJ63/oywLPnu9xDLzqWdF1h2A4FO/s8wu04+lLfmrzu+g5UXktVlgMeVFME9/k/3+nLLg7y8oAKV/vey3QPnKlQ30544g9mkYZPV/VVH/rMun7gGQxQHICgeALAWAzCnPogDoB9+bdmZafGHYdz1RCACnvbqe
-RL+zzHZ9WSn+8XorJQFV9VdzBRHpMhuAIqsMQKafGF36ynIAipgHyFI9QFbNAxTOqzLTeVC3lugB7L+eBX1Tcw+ABFQcApi5gjQPYP1rvfEApTGAeRq5LMtKuDO/xfxh05cVVQGgfVjmt0uHLysGcAGwopMsGEEQ
-z+V6snC9PwXL/7S2lcQAVmRTqwvIsvQYYN7qWYLGea42SQDMDwOPMwAgQhCbP71wDgIw09CWz5JdLM0t37nzOmE7q5h5TR6yL385T7WLGlp/Qzvc0NoF4GJfuGcrqRwtGh2NEABizsy0C8CX8WcegBoe4Nmm7Txc
-PCoMARjtgQfIatk8ALW6gPtDhWOlLxkdjRPQBgBZVpeAL395HoA2bGxsUezQ24n+AgG+tQDQBm9H7FWe7lWOpgQAWW378rwHmGnW6QtbxAFYxEK9wNvBRkfh5DfIzzMXIwemxj33gIyXXy4BGONpsb2c58eWLsXy
-Mb2V5ffcs2jRzp1w1AXAzKGYPJk58DqBFzwAUS+7eHGSM+bef5EG4CBfXPkFAgIClbYBWLp00SKQdecYt3tmZi4f42mOwY18vxTL+X4pAMArKwAgwQFY6gFAZprsvMzMA5AEwOJE/XeC+zcAHDwYkB9l10XLvS4A
-m7ls4ffcA3u53kjSCgBdE51GAIDCAUDNwoUAmO8CIgAsTtL/sAFguQ3AQUd+FF4BoI1JAIysvPVfTkSnMGC5EF0AcOONYQAqeYDjPgjkf6EqAPcL/RerTIoHgDgA5TwozMgv/b5EwAZAdQHYC6hWfjkR/x7S+qF8
-bOxyWZO/hAPAf8IAFD4A+pz8C6kLkH8jEYBPfepTpv0vTh2Q6RGACAJRf9Ps4ZJ85nuC5W4QaAAItX5dLvuLMQBgbAydQLNh4DwAlgf4lNE/HQA1B8C08z9o6e8S4AAgPDkX1AHg8ggAor5+1fxEUHUA8A6OIQCo
-/hUAoD260/enAcB/oCMYw2HgUoj5L+fOHscC0MxhDICjA3y7vLLYclcAfYc3CZw6DSzPF4REZRGrCoAirQoA6u2llpcCcOWV/C9ceaULQKwLqKz/7R4ATuAXAoAQcLsIAlVzlgBg+6fBnoj/xds1MwJi7LC07mkA
-VfF4BuBKZSUOwI0BFld0ABYAXuQfigEcJ2CkXIrzACD92BiWcD8g/Lzo7sfQdHkYgNQTgdpVHMcAXHllkIAYABdTB7D48M77efv+hyoAvD1kdBQQRMA486UwyuM/Ii2nelgXW5rs619wAFx5ZYSAkmHgLbfcUtcD
-vL2ieUGgntsRaTk66AbAzmRfn9gFdPuDvQTAfY/dylsDwJyJW9wVgOsCALDK8hsEhCf3AZAenrFDvISvOw/xo3x/OaZ5nUN4dGeyr08MAl+QAPj6xwBYH/QAb69pEgDh8LkrENP7Ii37BcYWLQIAli5FAJYCADfe
-iAAshaNLk3194gUhxxEA8MTqQmySu4DFdYPAl1U3JwiUU7tL7WE+9wA8jQBAy18KaQ6ATFsAdPH1L0QAtJW4AGtmv34M8LKXRa6gf9mrwkYAoHM7ohcwfQEHIGwMjjB2T7KvTwCAJVo3AGIzT1UBiFlvAJBDgPXr
-19eZCKoNANdaTASJrRgI6OHAPVxmXuEQTx/izuEQlGMChbgxCYD0awKPMwDSggAXAI5AKwCIjyoJACfy5yVj6sTfPRgESpe/FINAEQXy310AADvrXQp6HALgDO/rA7C+Wh8gn5DoA4DDAwQgf1XW/6q84wIgXihE
-p/6fDgwBgLExOgrgwcDQkPEAO+tdDH48AmBk16k/dgAIkeB1Aalh4Pp0ADpZ/1DOK0UAEKcDxChAZ2Wn0C0GWJo3NBeA/8ZNCf0fuKn0/+YG+5O4pQSBKeKXAQB/qwoARQiAArUvDlcCYH0XF/Br1T0AADAysnr1
-ain+0aMGgMAJPlqiRgHS88MYYWgIJwHALcwDcHjB+4QVhdiDxjr1x4WmwDlozI8BuB3ETWtdAAKwWgNwlBsFoMwwBthJV5pJmQl8gQCgzAbgShwBlAIwRcwAcBA3UwkWBUAHgWLSZzV/46u1/kePKgDC33jD5w7i
-LAY7xLd0LYaG9u7dKzI8EpwHoBQAbTUBkJd4JQGAekeHgQDAq0oAMMGslfdigKEhBGCvDARm2gagjSCw7kSQ+3cUCK6VAfA+qrYDQEj/IAAHA3bsABCNfeYQz6H8SADm4Og8AN0BOJwKwFQJAAdTAAjcb0nPA2gA
-7BigGgCFAICXzANQAoCyqh6gFICD3QAgn2oIgA/wRaJw9Gj+Kj8GWLQoEAzYMUBhAMCSeQCSAbBigXoAaAIWNwUAnIEC4KRyIzEAV/wQEnAIVxEDHJJPA4VPKsfPjGGS7xgpY7KaPJ7L8h6fDKpzUWi3QNC7IKQx
-AP/gE3DwYFGINQDAYkv/KfmlTw7AqBZ9NAkA8cLuAPCtXHmrP2lI5/gqAUBB8w0bcrZhA6Y34LoByngR7rEelsljG0TZcQeAGveFAXhfuQeY6uYB8HA9AIzVBaDAfQgAFBQTIs0VxxLV+Jn+QDfgKuocnx6goL7g
-j3UQmAhAOQGLff0NAJWtugfwARgbCwKwQezRN2BDl13ABrpsOC4BKAIAhJUvAyBEwGJFAKn9a9QDRE4Hy3901PnH0wEoMRMDbBAdP2oupGfSE2AckG+gAOSyvO3LwkXUylhMbDgGdbp9MSRlAqhtAK6bmrq4lABR
-5jmAWQDA8wAmy9hJ4qMBfaFJbxBpkd0giuReVBNLLsuPQwDscDABAG/gtZia5fuRAKxznameCAB8LPjByPoagMfKjQPAt3SlWcYea3MYOA+AT8BihwevdhoATH8uo9noUKcTBuAcsK4AzMyEAEBXj8M7mSZDP2t4
-SIaFLxQADlcDoOgtACUeIAxAaQxgzgXAEHCDHOht2KCHeWrIp4aHYqio+oR2vxzaFgDdLgTtsQeIExDQvzIArH80zzIfgE/CCibTlbsAiO104GcauSzTx2SgmM8DUAJA0ToA/epjgbvFdCAkTAagPEKwATAeIFfD
-PDoslB4gpwTMA1CkIiBmB2sCsHr1atg9+fYnn+QA8GjS6wI+qQH45GMVLADABisGUHk9BNygh4XzAMQB8BCIVUsHAAh4khuvfZDv3GHgJ/kPGKZKbdEikjEf0QYzzBNDvw1m6LdhgzMEjHoA+J/UPpbuBkCZpQJQ
-9oXQBAB+ImRxAP6hCwOQ+ali7dq1FQDoCHMA4CVPCg68eYBPLhrDpZv+trU9DHxhApBia4VFAXCvB7EAWM1T2AcgAE8ODQ3NA/A8A2CtsUQAsBwBYAgAJjQAgZlACcBJ8wBUAQAqgJDQ2mAPFyBEAAjUe9/7tqfZ
-Wmr0QAoA/QoA9AD9dQAYG5slAJoGgSnW6k2iwgC8L/jP1gdg7doYAaNicqcLAP0KgFE8KSAAwPt0zTUPcLwA8L5WAVjrWVUAPsAXA8Av9f+SAoCM6CQAjz1Waxj4QgYAzteAsLAHYWEf+mdD9WoCsNZ0AdckBIFB
-APgrrxmdB6AhACFR4ReH1A/Vq9YF0FQtAISFAZAnmHV+ZuZ5BsAxuVHk7ACw3er4aeYaYV2vB+j3rgcQLywB4HnnAeYUAAcT3H8FAKJ2TUObB+AYA7CzoY02tKbPzXvBA2CJzg2+NxEKAmP15gGYB0DZ+efvPB93
-58tVFYu8OC7TFgBZBhux539G5EWRU57JtHpRCICZAu92UcyIjPm6sPne2DwAlQE42B2A8731fOuALjvf9QCZtYzK7ahOYz6z81nUA4jbXQjtJQYyPe8BegqAFvl8s9oAKE+wM+ABaOumHgDLFQBqVTSkAyDugTMP
-QDgIDInvIBCFZKdFgOsFPAAiHmCUtP40D6AICHcBvgeY0el5ABIBiIwOogCIVn++WalnIDFAFwAy4+BV2ngA0lXEPYCKAaQnmPcAswTA/ChgHoB5AJ53APx/XchSzzjMIaEAAAAASUVORK5CYII=""")
+ART_NAMES = """art dates countdown trash package memory match cricket f1 tennis trains house sky flight fun cities game message trippy facts gifs photos guests clock
+scan morning note recap vote wheel door leave focus finds times people follow about google backup health""".split()
+ART = base64.b64decode("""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""")
 ART_MARK = hashlib.sha256(ART).hexdigest()[:8]  # new pictures get a new address, so phones can keep the old ones for good
 
 # A one-button game, drawn in the same pixels as the board.
@@ -11405,10 +10276,11 @@ dialog h3 { margin: 24px 0 10px; }
 <dialog id=d-fly data-title="My flight">
 <label>Flight number<input type=text id=flight maxlength=8 placeholder="AB123"></label><button id=sendf>Track flight</button>
 </dialog>
-<dialog id=d-finds data-title="GIF finds">
+<dialog id=d-finds data-title="GIF collection">
 <p id=fm role=status></p>
+<div class=row style="margin:12px 0"><button id=look>Get 10 new ones</button><button class=q id=gifx hidden>Remove the one on the wall</button></div>
 <div class=t id=fl></div>
-<div class=row style="margin:12px 0"><button id=look>Find some now</button></div>
+<button class=q id=flm style="margin:12px 0" hidden>Show more</button>
 <label>Look for (one per line)<textarea id=topics rows=5></textarea></label><button id=sendq>Save topics</button>
 <p style="margin:12px 0 0">Powered by GIPHY</p>
 </dialog>
@@ -11505,6 +10377,7 @@ const $ = (i) => document.getElementById(i),
     trippy: 'Trippy art',
     facts: 'Fun facts',
     photos: 'Camera roll',
+    gifs: 'GIF collection',
     picture: 'Your photo',
     guests: 'Guest wall',
     clock: 'Clock',
@@ -11518,7 +10391,7 @@ const $ = (i) => document.getElementById(i),
   };
 // the scenes in groups, and the category that plays the whole group
 const G = [
-    ['Fun', ['fun', 'house', 'trippy', 'facts', 'game'], 'mix-fun'],
+    ['Fun', ['fun', 'gifs', 'house', 'trippy', 'facts', 'game'], 'mix-fun'],
     ['Music and photos', ['art', 'photos', 'memory', 'guests'], 'mix-photos'],
     ['Today at home', ['morning', 'clock', 'dates', 'countdown', 'trash', 'package', 'recap']],
     ['Sports', ['match', 'cricket', 'f1', 'tennis'], 'mix-sports'],
@@ -11528,6 +10401,7 @@ const G = [
   WHY = {
     art: 'Plays when Spotify does',
     photos: 'Add photos first',
+    gifs: 'Needs a free GIPHY key',
     memory: 'No photos from this day',
     guests: 'No guest pictures yet',
     dates: 'Not today',
@@ -11625,7 +10499,7 @@ const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's'),
     pack: ['plans', 'package', () => { const h = S.packages.filter((p) => p.here).length; return h ? h + ' at the door' : S.packages.length ? S.packages.length + ' on the way' : 'Nothing coming'; }, () => S.packages.some((p) => p.here)],
     train: ['plans', 'trains', () => (!S.can_train ? 'Needs a free key' : S.coming.length ? 'Next at ' + new Date(S.coming[0].at * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : S.station)],
     fly: ['plans', 'flight', () => S.flight || 'Follow a flight'],
-    finds: ['photos', 'finds', () => (S.finding ? 'Looking for new ones' : S.finds.length ? S.finds.length + ' to choose from' : S.can_find ? 'New ones each night' : 'Needs a free key'), () => S.finds.length],
+    finds: ['photos', 'finds', () => (S.finds.length ? S.finds.length + ' in the shuffle' : S.can_find ? 'Filling up' : 'Needs a free key')],
     times: ['setup', 'times', () => (S.routine ? 'Bedtime ' + clock(S.sleep) : 'Always awake')],
     people: ['setup', 'people', () => S.family.join(', ') || 'Who lives here?'],
     google: ['setup', 'google', () => plural(1 + S.voice.length + Object.keys(S.called).length, 'switch').replace('switchs', 'switches')],
@@ -11639,6 +10513,7 @@ let pins = ['qr', 'msg', 'wheel', 'leave'],
   group = '',
   shot = '',
   photo = '',
+  gifs = 12, // how many of the collection to show
   moved = 0; // when you last touched the brightness, so a refresh does not pull it away from you
 try {
   pins = JSON.parse(localStorage.pins).filter((k) => TOOLS[k]);
@@ -11664,7 +10539,7 @@ const open = (k) => {
   };
 // put the state S of the wall on the page
 const show = () => {
-  $('nowt').textContent = S.dark ? 'Switched off' : (S.picture && S.view === 'picture' && S.called[S.picture]) || S.title || N[S.view] || 'Guest request';
+  $('nowt').textContent = S.dark ? 'Switched off' : (S.picture && S.view === 'picture' && S.called[S.picture]) || N[S.view] || 'Guest request';
   $('now').textContent = [S.motion, S.song && 'Playing ' + S.song, ...S.errors].filter(Boolean).join('. ');
   // Fetch the picture only when there is a new one, or a long loop would start again and again. Once a minute, to be sure.
   const fresh = S.shot + '/' + ((Date.now() / 60000) | 0);
@@ -11962,18 +10837,19 @@ const show = () => {
     ...S.unread.map((n) => el('b', { textContent: 'I could not read "' + n + '". Try: Goa trip 3/14/2027', style: 'display:block' })),
   );
   $('look').disabled = S.finding || !S.can_find;
+  $('gifx').hidden = !S.gif;
   $('fm').textContent = !S.can_find
-    ? 'Add a GIPHY key by running setup on the Pi.'
-    : S.finding
-      ? 'Looking for new ones. This can take a few minutes.'
-      : S.finds.length
-        ? 'Pick the ones you like. The rest disappear by themselves.'
-        : 'Nothing waiting. New ones arrive each night.';
-  const fk = S.finds.map((f) => f.name).join();
+    ? 'Add a free GIPHY key by running setup on the Pi.'
+    : (S.finds.length ? S.finds.length + ' GIFs take turns, and each one waits until all the others were up. ' : '') +
+      (S.finding ? 'Getting new ones right now.' : S.finds.length < 150 ? 'More arrive every few minutes, up to 150.' : 'Every night 20 new ones replace the oldest.');
+  // the newest first, a few at a time, because a small Pi has to send every picture
+  const some = S.finds.slice(-gifs).reverse(),
+    fk = some.map((f) => f.name).join();
+  $('flm').hidden = S.finds.length <= gifs;
   if (fk !== fhad) {
     fhad = fk;
     $('fl').replaceChildren(
-      ...S.finds.map((f) => {
+      ...some.map((f) => {
         const im = el('img', { alt: f.about });
         fetch('/finds/' + f.name, { headers: { 'X-Pin': pin } })
           .then((r) => r.blob())
@@ -11988,8 +10864,8 @@ const show = () => {
           'div',
           {},
           im,
-          el('button', { textContent: 'Add it', onclick: go(true) }),
-          el('button', { textContent: 'No', className: 'q', onclick: go(false) }),
+          el('button', { textContent: 'Keep forever', onclick: go(true) }),
+          el('button', { textContent: 'Remove', className: 'q', onclick: go(false) }),
         );
       }),
     );
@@ -12275,6 +11151,8 @@ $('sendr').onclick = () => set({ wake: $('wake').value, wake_weekend: $('wake_we
 $('up1').onclick = () => set({ up: true }, 'Good morning!');
 $('bed1').onclick = () => set({ bed: true }, 'Good night!');
 $('pow1').onclick = () => set({ power: !!S.dark });
+$('flm').onclick = () => ((gifs += 12), show());
+$('gifx').onclick = () => call('/find', { name: S.gif, ok: false }).then(() => set({ skip: true }, 'Gone for good'));
 $('look').onclick = () => call('/find', { look: true }).then(() => setTimeout(tick, 600));
 $('sendq').onclick = () => set({ topics: $('topics').value.split('\\n') }, 'Topics saved');
 $('sendt').onclick = () => set({ tennis: $('tennis').value.split('\\n') }, 'Players saved');
@@ -12804,7 +11682,7 @@ def setup():
     if new:
         cfg["client_id"] = new
         connect_spotify(cfg)
-    new = input("GIPHY API key for daily finds (Enter to keep or skip): ").strip()
+    new = input("GIPHY API key for the GIF collection (Enter to keep or skip): ").strip()
     if new:
         cfg["giphy_key"] = new
     new = input("511.org key for Caltrain times (Enter to keep or skip): ").strip()
@@ -12882,6 +11760,9 @@ def run():
     """Start the wall: the web server and one thread for each service."""
     cfg = load()
     if liven(cfg):
+        save(cfg)
+    if cfg["topics"] == OLD_TOPICS:  # never changed by the host, so the collection may have more to choose from
+        cfg["topics"] = list(TOPICS)
         save(cfg)
     if not cfg["pin"]:
         cfg["pin"] = f"{secrets.randbelow(10 ** 6):06d}"

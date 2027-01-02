@@ -211,42 +211,43 @@ class T(unittest.TestCase):
             return code[0],json.dumps({"data":[mk("a","https://media1.giphy.com/x.gif"),mk("b","https://evil.example/x.gif"),mk("c","https://media.giphy.com/bad.gif"),mk("d","http://media1.giphy.com/x.gif"),{"id":None}]}).encode(),{}
         f=s.b.finds
         with mock.patch.object(B,"fetch",net):
-            s.assertFalse(f.due()); s.b.cfg["giphy_key"]="secret"; f.look(); w=B.photos(B.FINDS); s.assertTrue(1<=len(w)<=6); s.assertFalse(any("evil" in u or u.startswith("http://") for u in hits)); s.assertTrue(all("rating=g" in u for u in hits if "search" in u)); s.assertFalse(f.due())
+            s.assertFalse(f.due()); s.b.cfg["giphy_key"]="secret"; s.assertTrue(f.due()); f.look(); w=B.photos(B.FINDS); s.assertTrue(1<=len(w)<=10); s.assertFalse(any("evil" in u or u.startswith("http://") for u in hits)); s.assertTrue(all("rating=g" in u for u in hits if "search" in u))
             st=s.b.status(); s.assertNotIn("secret",str(st)); s.assertEqual(len(st["finds"]),len(w)); s.assertEqual(B.photos(),[]); s.assertNotIn("photos",s.b.ready())
             f.decide("../c.json",True); f.decide(w[0],True); s.assertEqual(B.photos(),[w[0]]); s.assertEqual(len(B.load_photo(w[0])),8); s.assertIn("photos",s.b.ready())
             for q in w[1:]: f.decide(q,False)
             s.assertEqual(B.photos(B.FINDS),[]); s.assertEqual(B.Finds(s.b.cfg).book["seen"],f.book["seen"])
             for _ in range(6): f.look()
-            s.assertLessEqual(len(B.photos(B.FINDS)),18); code[0]=403; s.assertFalse(s.b.find_now()); s.assertIn("key",f.error); s.assertNotIn("secret",f.error)
+            f.SIZE=5; f.look(); s.assertEqual(len(B.photos(B.FINDS)),5); s.assertEqual(set(f.book["titles"]),set(B.photos(B.FINDS)))  # the oldest make room
+            f.book["day"]=""; f.book["today"]=0; f.A_DAY=6; before=B.photos(B.FINDS); turns=0; tick=iter(range(2*10**9,2*10**9+9999))
+            with mock.patch.object(B.time,"time",lambda:next(tick)),mock.patch.object(B.time,"localtime",lambda *a:time.struct_time((2030,1,2,5,0,0,0,1,0))):
+                while f.due() and turns<9: f.look(); turns+=1
+                s.assertTrue(2<=turns<=4); s.assertFalse(f.due())
+            s.assertFalse(set(before)&set(B.photos(B.FINDS))); s.assertEqual(len(B.photos(B.FINDS)),5); code[0]=403; s.assertFalse(s.b.find_now()); s.assertIn("key",f.error); s.assertNotIn("secret",f.error)
             s.b.change({"topics":["cats"," "]}); s.assertEqual(s.b.cfg["topics"],["cats"])
     def test_every_scene_comes_up(s):
         s.b.cfg["mode"]="fun"; got=[]
-        with mock.patch.object(B.Board,"INVENTED",0):
-            for _ in range(len(B.FUN)): s.b.start("fun"); got.append(s.b.fun)
+        for _ in range(len(B.FUN)): s.b.start("fun"); got.append(s.b.fun)
         s.assertEqual(set(got),set(B.FUN)); s.assertGreaterEqual(len(got),33)
-    def test_invented_scenes(s):
-        """Every hero, act, place and hat draws, by day and by night, and the caption always fits."""
-        w={**s.b.weather.now(),"sky":"rain"}; H,A,P=list(B.HEROES),list(B.ACTS),list(B.PLACES)
-        for n in range(max(len(H),len(A),len(P)*2)):
-            m=dict(hero=H[n%len(H)],act=A[n%len(A)],place=P[n%len(P)],hat=B.HATS[n%len(B.HATS)],friend=B.FRIENDS[n%len(B.FRIENDS)],passing=B.PASSING[n%len(B.PASSING)],seed=n)
-            f=B.scene_made(m,{**w,"night":n>=len(P)}); s.assertEqual((len(f),{i.size for i in f}),(30,{(64,64)}),m); s.assertGreater(min(B.liveliest(f,4)[1],1),.01,m)
-        for h in H:
-            for a in A:
-                for t in B.made_title(dict(hero=h,act=a,place="moon")): s.assertLessEqual(len(t),15); s.assertEqual(t,B.plain(t))
-        for p in P: s.assertLessEqual(len(B.PLACES[p][0]),15)
     def test_nothing_comes_back_soon(s):
-        """A long evening: no invented scene twice, and a scene drawn by hand only after the others had a turn."""
-        b=s.b; b.cfg["mode"]="auto"; made,drawn=[],[]
-        for _ in range(600):
-            b.start("fun"); b.made and made.append((b.made["hero"],b.made["act"],b.made["place"])); b.made or drawn.append(b.fun)
-        s.assertGreater(len(made),300); s.assertEqual(len(set(made)),len(made)); s.assertEqual({len({x[k] for x in made}) for k in range(3)},{len(B.HEROES),len(B.ACTS),len(B.PLACES)})
-        for k in range(3): s.assertFalse(any(made[n][k] in [x[k] for x in made[max(0,n-8):n]] for n in range(len(made))),k)
+        """A scene that is not made for right now waits until at least ten others were up."""
+        b=s.b; b.cfg["mode"]="auto"; drawn=[]
+        for _ in range(300): b.start("fun"); drawn.append(b.fun)
         made_for_now=[f for f,fit in B.FUN.items() if fit(b.weather.now())>=5]; plain=[f for f in drawn if f not in made_for_now]
         s.assertFalse(any(plain[n] in plain[max(0,n-10):n] for n in range(len(plain))))
+    def test_gif_shuffle(s):
+        """Every GIF has a turn before one comes back, also after a restart. Topics alternate, and a removed one is gone."""
+        B.os.makedirs(B.FINDS); b=s.b; s.assertNotIn("gifs",b.ready()); names=[f"{1000+n}-{n:08x}.png" for n in range(60)]
+        for n,name in enumerate(names): fr=[Image.new("RGB",(64,64),(n*4,k*40,0)) for k in range(5)]; fr[0].save(B.os.path.join(B.FINDS,name),"PNG",save_all=True,append_images=fr[1:]); b.finds.book["titles"][name]=f"T{n%6}"
+        s.assertIn("gifs",b.ready()); b.fill_bag(); s.assertEqual(b.bag.count("gifs"),5); up=[]
+        for n in range(150):
+            if n==30: b.seen_at=0; b.remember(); old=b; b=B.Board(b.cfg); b.finds.book["titles"]=old.finds.book["titles"]
+            b.start("gifs"); up.append(b.gif)
+        s.assertEqual(set(up[:60]),set(names)); s.assertTrue(all(up[n] not in up[max(0,n-19):n] for n in range(150)))
+        s.assertLess(sum(names.index(a)%6==names.index(c)%6 for a,c in zip(up,up[1:])),9)
+        s.assertEqual(len(b.frames()),5); gone=b.gif; b.finds.decide(gone,False); b.cache=None; s.assertEqual(len(b.frames()),5); s.assertNotEqual(b.gif,gone); s.assertEqual(b.status()["gif"],b.gif)
     def test_it_remembers_after_a_restart(s):
         b=s.b; b.seen_at=0
-        with mock.patch.object(B.Board,"INVENTED",0): b.start("fun")
-        b.seen_at=0; b.start("fun"); again=B.Board(b.cfg); s.assertEqual(again.seen,b.seen); s.assertIn("fun",again.seen)
+        b.start("fun"); b.seen_at=0; b.start("fun"); again=B.Board(b.cfg); s.assertEqual(again.seen,b.seen); s.assertIn("fun",again.seen)
         p=B.os.path.join(B.os.path.dirname(B.CONFIG),"seen.json")
         for junk in ("","[]",'{"fun":3}','{"fun":["gone"],"hero":[1]}'):
             open(p,"w").write(junk); x=B.Board(b.cfg); [x.start("fun") for _ in range(9)]
