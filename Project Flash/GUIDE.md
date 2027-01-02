@@ -1,0 +1,153 @@
+# The Project Flash guide
+
+[← Overview](README.md)
+
+1. [Put it on the iPad](#1-put-it-on-the-ipad)
+2. [Try the demo race](#2-try-the-demo-race)
+3. [Connect the game](#3-connect-the-game)
+4. [Your first laps](#4-your-first-laps)
+5. [Give it a better voice](#5-give-it-a-better-voice)
+6. [Talk to it with Siri](#6-talk-to-it-with-siri)
+7. [Use your wheel or controller](#7-use-your-wheel-or-controller)
+8. [Update it and keep your laps](#8-update-it-and-keep-your-laps)
+9. [Fix problems](#9-fix-problems)
+10. [What isn't tested yet](#10-what-isnt-tested-yet)
+
+## 1. Put it on the iPad
+
+1. Install **a-Shell** from the App Store and open it.
+2. Type this line and press return. It downloads the app.
+   ```bash
+   curl -L -o pitwall.py "https://raw.githubusercontent.com/Aash711/Project-boop/main/Project%20Flash/pitwall.py"
+   ```
+3. Start it. This is the only line you need from now on.
+   ```bash
+   python pitwall.py
+   ```
+4. Allow local network access if the iPad asks.
+5. The dashboard opens by itself, full screen. Tap **Start the radio** to turn on the voice.
+
+In the iPad's settings, set **Display & Brightness > Auto-Lock** to **Never** while you race.
+
+**No download?** Copy the whole of [pitwall.py](pitwall.py) on GitHub, then type `pbpaste > pitwall.py` in a-Shell.
+
+## 2. Try the demo race
+
+Open **Setup** and tap **Start demo race**. You join a made-up race on lap 5, with made-up mistakes, so every screen has something to show. Your own laps are kept apart and aren't touched.
+
+## 3. Connect the game
+
+In F1 25, open **Settings > Telemetry Settings** and enter these. Pit Wall's **Setup** page shows your iPad's address.
+
+| Setting | Value |
+|---|---|
+| UDP Telemetry | On |
+| UDP Broadcast Mode | Off |
+| UDP IP Address | Your iPad's address |
+| UDP Port | 20777 |
+| UDP Send Rate | 60 Hz. Use 30 Hz if the picture stutters. |
+| UDP Format | 2026. Format 2025 also works. |
+
+Go out on track. The bar at the top turns green when data arrives. Menus and pauses may send nothing, so the bar can say "Signal lost" there.
+
+![The Setup page](docs/images/setup.png)
+
+## 4. Your first laps
+
+1. Drive **two clean laps**. Comparison needs at least two.
+2. Look at the red card on the **Live** page. It names the corner to work on.
+3. Between runs, open **Debrief**. Tap a corner to see its graphs, and read the training plan underneath.
+
+A lap isn't used for comparison if it:
+
+- was invalid or went through the pits
+- was the first lap of a race, or finished behind a safety car
+- was more than 7% slower than your best
+
+**Time Trial or practice gives the cleanest comparison**, because fuel, tyres and traffic all change lap time.
+
+### How much it talks
+
+| Setting | What you hear |
+|---|---|
+| Full coaching | Everything, including a reminder before your weakest corner |
+| Race calls | Lap times, gaps, tyres and strategy. No corner coaching. |
+| Urgent only | Flags, safety cars, damage and penalties. It still answers questions. |
+
+**Chase my best** compares you with yourself. **Chase the fastest rival** uses the quickest clean lap by another car in this session, once there is one.
+
+## 5. Give it a better voice
+
+Web pages can't use the natural voices you download to an iPad, so Pit Wall asks iPadOS for them directly.
+
+1. In the iPad's settings, go to **Accessibility > Read & Speak > Voices > English**. Older versions call it **Spoken Content**.
+2. Download a voice marked **Premium** or **Enhanced**.
+3. In Pit Wall, open **Setup** and tap **Find natural voices**.
+4. Tap a voice to hear it. Your choice is remembered.
+
+If this ever closes a-Shell, start Pit Wall again. It notices, and goes back to the page's own voice.
+
+## 6. Talk to it with Siri
+
+a-Shell isn't allowed to use the microphone, so Siri does the listening. Build this once in the **Shortcuts** app:
+
+1. Tap **+** and name the shortcut **Pit Wall**.
+2. Add **Dictate Text**.
+3. Add **URL Encode**. It should use the dictated text.
+4. Add **Get Contents of URL**. Type the address below, then add the **URL Encoded Text** variable right after it.
+   ```
+   http://127.0.0.1:8080/talk?text=
+   ```
+5. Add **Speak Text**. It should use the contents of the URL.
+
+Say "Hey Siri, Pit Wall", then ask. Avoid the words "radio" and "play" in the name, because Siri may start Apple Music instead. Keep Pit Wall on the screen. [What you can say](docs/ENGINEER.md)
+
+## 7. Use your wheel or controller
+
+In the game's control settings, give a spare button to each UDP Action you want:
+
+| Button | Does |
+|---|---|
+| UDP Action 1 | Where am I losing? |
+| UDP Action 2 | Gaps |
+| UDP Action 3 | Tyres |
+| UDP Action 4 | Strategy |
+| UDP Action 5 | Say again |
+| UDP Action 6 | Switch between quiet and coaching |
+
+## 8. Update it and keep your laps
+
+1. Swipe a-Shell closed and open it again.
+2. Run the `curl` line from [step 1](#1-put-it-on-the-ipad), then `python pitwall.py`.
+
+Your laps and settings are in the `pitwall_data` folder beside the app, and updating leaves them alone. Pit Wall keeps the last 10 laps for each track, plus your best. Wet and dry laps are kept apart. To start a track again, delete its file from that folder.
+
+## 9. Fix problems
+
+| What you see | What to do |
+|---|---|
+| **The dashboard doesn't open** | Press return in a-Shell. If that fails, put Safari beside a-Shell and open `http://localhost:8080`. |
+| **Waiting for the game** | Check that telemetry is on and the address matches Setup. The iPad and console must share a network. Then get out on track. |
+| **Signal lost** | You may be in a menu. If you're driving, check that the iPad's address hasn't changed. |
+| **It stops when I switch apps** | iPadOS pauses a-Shell when it's hidden. Keep it on the screen. |
+| **Format is not supported** | Set UDP Format to 2026. |
+| **Could not start** | Another copy is running. Swipe a-Shell closed and open it again. |
+| **Command not found** | Type one line at a time. a-Shell may not understand `;` between commands. |
+| **Siri plays music** | Rename the shortcut to **Pit Wall**. Names with "radio" or "play" in them can start Apple Music. |
+| **No voice** | Tap **Start the radio**, check the volume, then try **Radio check** in Setup. |
+| **"Some packets look different"** | The game's data may have changed in an update. Tap **Show report** in Setup and keep the text. It shows which packets to look at. |
+
+**Why not a normal app?** The first version was made for Apple's Swift Playground. Version 4.7 on iPadOS 27 stops with "Prewarm failed" before any app starts, and there was no fix in January 2027. a-Shell avoids it.
+
+## 10. What isn't tested yet
+
+| Part | Status |
+|---|---|
+| Receiving data from a PlayStation 5 on an iPad | Worked with version 0.2 |
+| Corner analysis, answers and wheel buttons | Tested with simulated races only |
+| Opening full screen inside a-Shell | Written from a-Shell's source code, not yet confirmed on an iPad |
+| Natural voices | Tested against a stand-in for Apple's speech engine only |
+| The Siri shortcut | The web address is tested. The shortcut itself isn't. |
+| Xbox and PC | Should work the same way. Not tried. |
+
+When something here is confirmed, or turns out to be broken, update this table.
